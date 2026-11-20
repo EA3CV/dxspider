@@ -1012,14 +1012,16 @@ sub export
 	my $exsth;
 
 	my $fh = new IO::File ">$tmpfn" or return "cannot open $tmpfn ($!)";
-	binmode($fh, ":raw") or die "cannot set raw output for $tmpfn ($!)";
+
 	if ($fh) {
 		my $key = 0;
 		my $val = undef;
 		my $action = R_FIRST;
 		my $t = scalar localtime;
 		my $r;
-				
+
+		binmode($fh, ":raw") or die "cannot set raw output for $tmpfn ($!)";
+		
 		print $fh export_preamble();
 
 		if ($dbh) {
