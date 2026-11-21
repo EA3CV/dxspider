@@ -3521,7 +3521,11 @@ sub _pc92_handle_92_original
 					my $lastchanged = $changed;
 					$user->priv(1), ++$changed unless defined $oldpriv && $oldpriv;
 					$user->lockout(1), ++$changed unless defined $oldlock;
-					dbg(sprintf "PCPROT: PC92 K rec, node $call updated priv: '$oldpriv'->%d lockout: '$oldlock'->%s", $user->priv || 0, $user->lockout || 0) if $lastchanged != $changed;
+					dbg(sprintf "PCPROT: PC92 K rec, node $call updated priv: '%s'->%d lockout: '%s'->%s",
+						defined $oldpriv ? $oldpriv : 'undef',
+						$user->priv || 0,
+						defined $oldlock ? $oldlock : 'undef',
+						$user->lockout || 0) if $lastchanged != $changed;
 				}
 				unless ($user->K) {
 					dbg(sprintf "PCPROT: PC92 K rec, node $call updated - marked as sending PC92 K records priv: %d lockout: %d ", $user->priv || 0, $user->lockout || 0);
@@ -3818,6 +3822,8 @@ sub handle_93
 	}
 
 	my $t = $pc->[2];
+	# Read-only sequence check also survives temporary Route::Node loss.
+	return if _pc92_acd_early_duplicate($pcall, $t);
 	my $parent = check_pc9x_t($pcall, $t, 93, 1) || return;
 
 	my $to = uc $pc->[3];
@@ -3882,6 +3888,9 @@ sub handle_93
 		DXHealth::protocol_logical_origin_line('accepted', $onode, $line);
 	}
 
+	# Keep the accepted PC93 ID after Route::Node deletion; all delivery paths
+	# (directed talk, chat, announce, broadcast) follow this point.
+	_pc92_recent_commit($pcall, $t);
 	$self->populate_routing_table($onode, $from, $ipaddr) if $pc61_extract_route;
 
 	# if it is routeable then then treat it like a talk
