@@ -12,6 +12,7 @@ use DXLog;
 use DB_File;
 use Data::Dumper;
 use Fcntl;
+use Fcntl qw(:flock);
 use IO::File;
 use DXDebug;
 use DXUtil;
@@ -23,6 +24,8 @@ use IO::File;
 use DXChannel;
 use DXJSON;
 use DBI;
+use JSON::PP ();
+use IO::Handle ();
 use Encode ();
 
 use strict;
@@ -135,10 +138,10 @@ sub AUTOLOAD
 {
 	no strict;
 	my $name = $AUTOLOAD;
-  
+
 	return if $name =~ /::DESTROY$/;
 	$name =~ s/^.*:://o;
-  
+
 	confess "Non-existant field '$AUTOLOAD'" if !$valid{$name};
 	# this clever line of code creates a subroutine which takes over from autoload
 	# from OO Perl - Conway
@@ -156,9 +159,9 @@ my $readonly;
 sub init
 {
 	my $mode = shift;
-  
+
 	$json = DXJSON->new->canonical(1);
-	
+
 	my $fn = "users";
 
     my ($user, $pass);
@@ -166,13 +169,17 @@ sub init
 	# initialise the cache
 	$lru = LRU->newbase("DXUser", $lrusize);
 
-	if (defined $main::userdsn && $main::userdsn) { 
+	if (defined $main::userdsn && $main::userdsn) {
 		if ($main::userdsn =~ /:sqlite:/i) {
 
 			my ($db_path) = $main::userdsn =~ /dbname=([^;]+)/;
 			my $db_missing = !-e $db_path;
 
-			
+			# Restore only when SQLite is absent; preserve native users.v3j priority.
+			_restore_from_user_json_if_missing($main::root, $main::userdsn)
+				if $mode != 3 && $db_missing;
+
+
 			$dbh = DBI->connect($main::userdsn, $main::dbuser, $main::dbpass, {
 													 RaiseError     => 1,
 													 AutoCommit     => 1,
@@ -189,7 +196,7 @@ sub init
 
 		} elsif ($main::userdsn =~ /:mysql:/i) {
 			$dbh = open_database($main::userdsn, $main::dbuser, $main::dbpass) or die qw("cannot open $main::userdsn" );
-			
+
 			my $table_exists = _table_exists('users');
 			unless ($table_exists) {
 				print "[DXUser] Creating MySQL table and importing from users.v3j...\n";
@@ -199,10 +206,10 @@ sub init
 		} else {
 			die "Unsupported DXUser SQL DSN '$main::userdsn'";
 		}
-		
+
 	} else {
 		# 'original system'
-	
+
 		$filename = localdata("$fn.v3j");
 
 		unless (-e $filename || $mode == 2 ) {
@@ -222,7 +229,7 @@ sub init
 			}
 		}
 		$readonly = !$mode;
-	
+
 		die "Cannot open $filename ($!)\n" unless $dbm || $mode == 2;
 	}
 
@@ -241,7 +248,7 @@ sub open_database
 	my $dsn = shift  || $main::userdsn;
 	my $user = shift || $main::dbuser;
 	my $pass = shift || $main::dbpass;
-	
+
 	if ($main::userdsn) {
 		$tmp = DBI->connect($dsn, $user, $pass, {
 														   RaiseError => 1,
@@ -355,7 +362,7 @@ sub get
 	if ($ref && ref $ref eq 'DXUser') {
 		return $ref;
 	}
-	
+
 	# search for it in the appropriate source
 	if ($dbh) {
 		unless ($getsth) {
@@ -391,7 +398,7 @@ sub get
 		}
 		return undef;
 	}
-	
+
 	return undef;
 }
 
@@ -407,7 +414,7 @@ sub get_current
 {
 	my $call = uc shift;
 	$call = "$call";
-	  
+
 	my $dxchan = DXChannel::get($call);
 	if ($dxchan) {
 		my $ref = $dxchan->user;
@@ -419,7 +426,7 @@ sub get_current
 }
 
 #
-# get all callsigns in the database 
+# get all callsigns in the database
 #
 
 sub get_all_calls
@@ -449,7 +456,7 @@ sub put
 	my %opt = @_;
 	confess "Trying to put nothing!" unless $self && ref $self;
 	my $call = $self->{call};
-	
+
 	unless ($call) {
 		LogDbg('dxuser', "DXUser::put undefined/zero callsign");
 		return;
@@ -492,7 +499,7 @@ sub interate
 
 	if ($dbh) {
 	} else {
-		
+
 	}
 }
 
@@ -525,7 +532,7 @@ sub del
 		$sth->execute($call);
 		$sth->finish;
 	} else {
-		$dbm->del($call);		
+		$dbm->del($call);
 	}
 	return 1;
 }
@@ -559,7 +566,7 @@ sub sync
 	if ($dbh) {
 		my $t;
 		my $r;
-		
+
 		my $bt = $dbh->{AutoCommit} || 0;
 		unless ($bt) {
 			eval {$r = $dbh->commit };
@@ -568,7 +575,7 @@ sub sync
 			$in_transaction = 0;
 			if ($r == 1) {
 				dbg("SQL commit - \$in_transaction: $in_transaction, sql transaction state: $bt->$t, \$r: $r "  ) if isdbg('sql');
-				++$in_transaction; 
+				++$in_transaction;
 			}
 			else {
 				LogDbg('dxuser',"SQL ERROR commit failed \$r = $r");
@@ -582,7 +589,7 @@ sub sync
 				LogDbg('dxuser',"SQL begin_work - transaction: $in_transaction, t: $bt ->$t,  r:$r, \@: $@") if $@;
 				if ($r == 1) {
 					dbg("SQL begin_work - \$in_transaction: $in_transaction, sql transaction state: $bt->$t, \$r: $r "  ) if isdbg('sql');
-					++$in_transaction; 
+					++$in_transaction;
 				}
 				else {
 					LogDbg('dxuser',"SQL ERROR begin work failed \$r = $r");
@@ -596,6 +603,90 @@ sub sync
 	else {
 		$dbm->sync;
 	}
+}
+
+# Recovery fallback for missing SQLite DB, after native users.v3j precedence.
+sub _restore_from_user_json_if_missing {
+    my ($root, $dsn) = @_;
+    return 'SKIP_NON_SQLITE' unless defined($dsn) && $dsn =~ /^dbi:SQLite:dbname=([^;]+)$/i;
+    my $db = $1;
+    die "DXUser recovery: database outside local_data\n" unless $db eq "$root/local_data/dxusers.db";
+    my $dir = "$root/local_data";
+    my $legacy = "$dir/users.v3j";
+    my $source = "$dir/user_json";
+    # Never touch an existing DB, including corrupt DBs and symlinks.
+    return 'SKIP_DB_EXISTS' if -e $db || -l $db;
+    return 'SKIP_LEGACY' if -e $legacy || -l $legacy;
+    return 'SKIP_NO_EXPORT' unless -f $source && !-l $source;
+    die "DXUser recovery: unsafe destination directory\n" if -l $dir || !-d $dir;
+    my $lock = "$dir/.dxuser-auto-restore.lock";
+    sysopen(my $lf, $lock, O_CREAT|O_RDWR, 0600) or die "DXUser recovery: lock open: $!\n";
+    flock($lf, LOCK_EX) or die "DXUser recovery: lock: $!\n";
+    return 'SKIP_DB_EXISTS' if -e $db || -l $db;
+    return 'SKIP_LEGACY' if -e $legacy || -l $legacy;
+    for my $suffix ('-wal', '-shm', '-journal') {
+        die "DXUser recovery: SQLite sidecar present: $suffix\n" if -e "$db$suffix" || -l "$db$suffix";
+    }
+    my @ss = stat($source);
+    die "DXUser recovery: export unavailable\n" unless @ss && -f $source && !-l $source;
+    open(my $fh, '<:raw', $source) or die "DXUser recovery: export open: $!\n";
+    my $tmp = "$dir/.dxusers.db.restore.$$";
+    die "DXUser recovery: temp exists\n" if -e $tmp || -l $tmp;
+    my ($dbh, $count);
+    my $ok = eval {
+        $dbh = DBI->connect("dbi:SQLite:dbname=$tmp", '', '', {RaiseError=>1, PrintError=>0, AutoCommit=>1, sqlite_unicode=>1}) or die 'DBI connect failed';
+        $dbh->do('PRAGMA journal_mode=DELETE');
+        $dbh->do('PRAGMA synchronous=FULL');
+        $dbh->do('CREATE TABLE users (call TEXT PRIMARY KEY, data TEXT)');
+        $dbh->begin_work;
+        my $sth = $dbh->prepare('INSERT INTO users (call,data) VALUES (?,?)');
+        my $json = JSON::PP->new->utf8;
+        my ($in_data, %seen) = (0);
+        $count = 0;
+        while (my $line = <$fh>) {
+            if (!$in_data) { $in_data = 1 if $line =~ /^__DATA__\s*$/; next; }
+            $line =~ s/\r?\n\z//;
+            die "DXUser recovery: blank record\n" unless length $line;
+            my ($call, $raw) = split(/\t/, $line, 2);
+            die "DXUser recovery: malformed record\n" unless defined $raw && length($call) && !$seen{$call}++;
+            my $decoded = eval { $json->decode($raw) };
+            die "DXUser recovery: invalid JSON record\n" if $@ || ref($decoded) ne 'HASH';
+            die "DXUser recovery: record callsign mismatch\n"
+                if exists $decoded->{call} && $decoded->{call} ne $call;
+            $sth->execute($call, $raw);
+            $count++;
+        }
+        die "DXUser recovery: missing DATA marker or empty export\n" unless $in_data && $count;
+        $sth->finish;
+        $dbh->commit;
+        my ($integrity) = $dbh->selectrow_array('PRAGMA integrity_check');
+        die "DXUser recovery: integrity failed\n" unless defined $integrity && $integrity eq 'ok';
+        my ($readback) = $dbh->selectrow_array('SELECT COUNT(*) FROM users');
+        die "DXUser recovery: count mismatch\n" unless $readback == $count;
+        $dbh->disconnect; undef $dbh;
+        close($fh) or die "DXUser recovery: export close failed\n";
+        my @now = stat($source);
+        die "DXUser recovery: source changed during read\n" unless @now && $ss[0] == $now[0] && $ss[1] == $now[1] && $ss[7] == $now[7] && $ss[9] == $now[9];
+        open(my $syncfh, '<', $tmp) or die "DXUser recovery: temp open for sync: $!\n";
+        $syncfh->sync or die "DXUser recovery: temp fsync: $!\n";
+        close $syncfh;
+        die "DXUser recovery: DB appeared during rebuild\n" if -e $db || -l $db;
+        die "DXUser recovery: legacy appeared during rebuild\n" if -e $legacy || -l $legacy;
+        for my $suffix ('-wal','-shm','-journal') { die "DXUser recovery: sidecar appeared\n" if -e "$db$suffix" || -l "$db$suffix"; }
+        link($tmp, $db) or die "DXUser recovery: publish failed: $!\n";
+        unlink($tmp) or die "DXUser recovery: cannot remove temporary hardlink: $!\n";
+        # Sync the directory for durability. Failure is reported, not silently ignored.
+        sysopen(my $dfh, $dir, O_RDONLY) or die "DXUser recovery: directory open: $!\n";
+        $dfh->sync or die "DXUser recovery: directory fsync: $!\n";
+        close $dfh;
+        1;
+    };
+    my $error = $@;
+    eval { $dbh->rollback if $dbh && !$dbh->{AutoCommit}; $dbh->disconnect if $dbh; };
+    close($fh) if fileno($fh);
+    unlink($tmp) if -f $tmp && !-l $tmp;
+    die $error unless $ok;
+    return "RESTORED:$count";
 }
 
 sub _import_from_v3j {
@@ -628,15 +719,15 @@ sub _import_from_v3j {
 		LogDbg("dxuser", sprintf("[DXUser] Import $count users finished in %d secs", time - $secs));
 		untie %u;
 
-		# start normal work 
+		# start normal work
 		$dbh->begin_work;
 	}
 }
 
 
 #
-# return a list of valid elements 
-# 
+# return a list of valid elements
+#
 
 sub fields
 {
@@ -663,9 +754,9 @@ sub del_group
 	my $self = shift;
 	my $ref = $self->{group} || [ 'local' ];
 	my @in = @_;
-	
+
 	$self->{group} = $ref if !$self->{group};
-	
+
 	@$ref = map { my $a = $_; return (grep { uc $_ eq uc $a } @in) ? () : $a } @$ref;
 }
 
@@ -690,7 +781,7 @@ sub in_group
 	my $self = shift;
 	my $s = shift;
 	my $ref = $self->{group};
-	
+
 	return 0 if !$ref;
 	return grep {uc $_ eq uc $s} @$ref;
 }
@@ -714,7 +805,7 @@ sub new_buddies
 #
 
 sub field_prompt
-{ 
+{
 	my ($self, $ele) = @_;
 	return $valid{$ele};
 }
@@ -972,7 +1063,7 @@ sub lastping
 	$self->{lastping} = {} unless ref $self->{lastping};
 	my $b = $self->{lastping};
 	$b->{$call} = shift if @_;
-	return $b->{$call};	
+	return $b->{$call};
 }
 
 #
@@ -984,7 +1075,7 @@ sub export
 	my $name = shift || 'user_json';
 
 	my $fn = $name ne 'user_json' ? $name : "$main::local_data/$name";                       # force use of local
-	
+
 	# Publish the new export only after SQL cleanup succeeds.
 	my $tmpfn = "$fn.tmp.$$";
 
@@ -1005,7 +1096,7 @@ sub export
 	my %rename;
 	my %source_data;
 	my %delete_reason;
-	
+
 	my $exsth;
 
 	my $fh = new IO::File ">$tmpfn" or return "cannot open $tmpfn ($!)";
@@ -1016,6 +1107,7 @@ sub export
 		my $action = R_FIRST;
 		my $t = scalar localtime;
 		my $r;
+
 
 		binmode($fh, ":raw") or die "cannot set raw output for $tmpfn ($!)";
 		
@@ -1050,7 +1142,7 @@ sub export
 			my $ref;
 			$source_data{$key} = $val if $dbh;
 			eval {$ref = decode($val); };
-			
+
 			if ($ref) {
 				# #WEB-n are internal web channels, not amateur callsigns.
 				# Q-prefix calls are invalid regardless of stored administrative fields.
@@ -1058,10 +1150,10 @@ sub export
 				if ($key =~ /^(?:Q|0)/i || (!$internal_web && (!is_callsign($key) || $key =~ /^\d+$/))) {
 					my $eval = $val;
 					my $ekey = $key;
-					$eval =~ s/([\%\x00-\x1f\x7f-\xff])/sprintf("%%%02X", ord($1))/eg; 
+					$eval =~ s/([\%\x00-\x1f\x7f-\xff])/sprintf("%%%02X", ord($1))/eg;
 					$ekey =~ s/([\%\x00-\x1f\x7f-\xff])/sprintf("%%%02X", ord($1))/eg;
 					LogDbg('dxuser', "Export Error1: invalid call '$key' => '$val'");
-					
+
 					$del{$key} = $ref;
 					++$del unless $dbh && $main::userdsn =~ /:sqlite:/i;
 					++$err;
@@ -1079,7 +1171,7 @@ sub export
 #					$del{$key} = $ref;
 #					next;
 #				}
-				
+
 				my $t = 0;
 				my $flag ;
 				if (exists $ref->{lastseen} && $ref->{lastseen})  {
@@ -1095,7 +1187,7 @@ sub export
 					$t = $ref->{lastoper};
 				}
 				dbg(sprintf ("EXPORT:  call=$ref->{call} time=$t  flag: $flag diff=%d", $main::systime-$t) ) if isdbg('export');
-				
+
 				if ($internal_web) {
 					# Preserve special internal web channels, including their export row.
 				} elsif ($ref->is_user && $ref->{call} ne $main::myalias) {
@@ -1143,7 +1235,7 @@ sub export
 								$del{$key} = $ref;
 								next;
 							}
-						
+
 						}
 
 	#					if (exists $ref->{lockout} && $ref->{lockout} == 1 && exists $ref->{priv} && $ref->{priv} == 1) {
@@ -1152,7 +1244,7 @@ sub export
 	#						$ref->put;
 	#						++$unlocked;
 	#					}
-					
+
 						my $normcall = normalise_call($key);
 						if (!defined($normcall) || !is_callsign($normcall) || $normcall =~ /^\d+$/) {
 							LogDbg('dxuser', "Export: invalid normalised call for '$key', keeping original record");
@@ -1197,12 +1289,12 @@ sub export
 				++$err;
 				next;
 			}
-			
+
 			# only store users that are reasonably active or have useful information
 			print $fh "$key\t" . Encode::encode("UTF-8", encode($ref)) . "\n";
 			++$count;
 		}
-	} 
+	}
 	unless ($fh->close) { unlink $tmpfn; return "cannot close $tmpfn ($!)"; }
 
 	if ($dbh && $main::userdsn =~ /:sqlite:/i) {
@@ -1366,21 +1458,21 @@ sub export_preamble
 # Input file: $filename
 #       Time: $t
 #
-			
+
 package main;
-			
+
 # search local then perl directories
 BEGIN {
 	umask 002;
-				
+
 	# root of directory tree for this system
-	$root = "/spider"; 
+	$root = "/spider";
 	$root = $ENV{'DXSPIDER_ROOT'} if $ENV{'DXSPIDER_ROOT'};
-	
+
 	unshift @INC, "$root/perl";	# this IS the right way round!
 	unshift @INC, "$root/local";
-	
-	# try to detect a lockfile (this isn't atomic but 
+
+	# try to detect a lockfile (this isn't atomic but
 	# should do for now
 	$lockfn = "$root/local_data/cluster.lck";       # lock file name
 	if (-e $lockfn) {
@@ -1404,7 +1496,7 @@ our $json = JSON->new->canonical(1);
 
 my $ta = [gettimeofday];
 our $filename = "$main::local_data/users.v3j";
-my $exists = -e $filename ? "OVERWRITING" : "CREATING"; 
+my $exists = -e $filename ? "OVERWRITING" : "CREATING";
 print "perl user_json $exists $filename\n";
 
 del_file();
@@ -1448,7 +1540,7 @@ sub recover
 	my $name = shift || 'recover_json';
 
 	my $fn = $name ne 'recover_json' ? $name : "$main::local_data/$name";                       # force use of local
-	
+
 	# save old ones
 	move "$fn.oooo", "$fn.ooooo" if -e "$fn.oooo";
 	move "$fn.ooo", "$fn.oooo" if -e "$fn.ooo";
@@ -1460,7 +1552,7 @@ sub recover
 	my $count = 0;
 	my $errs = 0;
 	my $total = 0;
-		
+
 	my $strings = "strings $filename";
 	my $ifh = new IO::File "$strings |" or return "cannot open input $filename ($!)";
 	my $fh = new IO::File ">$fn" or return "cannot open output $fn ($!)";
@@ -1482,7 +1574,7 @@ sub recover
 			my $data = $l;
 			if ($data) {
 				my $v;
-				
+
 				eval{ $v = decode($data); };
 				if ($@) {
 					++$errs;
