@@ -28,18 +28,20 @@ use warnings;
 
 use DXDebug;
 use DXLog ();
-use DXJSON;
 use DXUtil;
 use DXUser;
 use DXChannel;
 
-use Fcntl qw(:flock);
+use Fcntl qw(:flock O_RDONLY O_WRONLY O_CREAT O_NOFOLLOW O_NONBLOCK O_DIRECTORY);
+use File::Temp qw(tempfile);
+use File::Basename qw(dirname);
+use IO::Handle ();
+use JSON::PP ();
 use Encode qw(encode);
 use MIME::Base64 qw(encode_base64);
 
-our $VERSION = '1.7';
+our $VERSION = '1.9';
 
-my $json = DXJSON->new->canonical(1)->pretty(1);
 
 my @requests;
 my %by_id;
@@ -65,6 +67,10 @@ my $telegram_ua;
 
 sub init
 {
+    # Replay before reading history, even if registration was disabled since
+    # the last start. A failed replay must not expose an inconsistent node.
+    $ready = 0;
+    _recover_history_outbox();
     return 1 unless $main::reg_enable;
 
     $main::reqreg    = 1;
@@ -508,39 +514,15 @@ sub accept_request
     my %update_profile = map { $_ => 1 }
         ($base, map { "$base-$_" } @$clean_requested);
 
-    # Snapshot all affected DXUser records so we can restore them
-    # if any put() or registration.json persistence fails.
-    my @snapshots;
-
-    for my $call (@calls) {
-        my $ref = DXUser::get_current($call);
-
-        push @snapshots, {
-            call               => $call,
-            existed            => $ref ? 1 : 0,
-            data               => $ref ? { %$ref } : undef,
-        };
-    }
-
-    # Preserve request state for rollback.
-    my %old_request = (
-        status         => $request->{status},
-        accepted_ssids => $request->{accepted_ssids},
-        processed_at   => $request->{processed_at},
-        processed_by   => $request->{processed_by},
-        note           => $request->{note},
-        sp_pending     => $request->{sp_pending},
-    );
-
-    my $dx_ok  = 0;
-    my $dx_err = '';
-
-    eval {
+    # Stage detached copies; neither cache nor session objects change yet.
+    my @changes;
+    my @revoke;
+    my %old_request = %$request;
+    my $dx_ok = eval {
         for my $call (@calls) {
-            my $ref = DXUser::get_current($call);
-
-            # alloc() avoids the intermediate put() done by DXUser->new().
-            $ref = DXUser->alloc($call) unless $ref;
+            my $live = DXUser::get_current($call);
+            my $ref = $live ? bless({%$live}, 'DXUser') : DXUser->alloc($call);
+            push @revoke, $call if ($ref->passwd // '') ne $password;
 
             # Keep the profile of pre-existing, unrequested SSIDs intact.
             if ($update_profile{$call}) {
@@ -577,36 +559,11 @@ sub accept_request
             }
             $ref->registered(1);
             $ref->passwd($password);
-            $ref->put();
+            push @changes, [$call, $live, $ref];
         }
-
-        $dx_ok = 1;
+        1;
     };
-
-    unless ($dx_ok) {
-        $dx_err = $@ || 'unknown DXUser update error';
-        $dx_err =~ s/\s+$//;
-
-        my ($rollback_ok, $rollback_errors) = _rollback_dxusers(\@snapshots);
-        unless ($rollback_ok) {
-            DXLog::LogDbg('err',
-                'DXReg: incomplete acceptance rollback for request #' . $id .
-                ': ' . join('; ', @$rollback_errors));
-            return (0, "unable to update DXUser records: $dx_err; rollback incomplete (manual reconciliation required)");
-        }
-
-        DXLog::LogDbg(
-            'err',
-            sprintf(
-                'DXReg: cannot accept request #%d %s: %s',
-                $id,
-                $request->{call},
-                $dx_err
-            )
-        );
-
-        return (0, "unable to update DXUser records: $dx_err");
-    }
+    return (0, 'unable to stage registration records') unless $dx_ok;
 
     $request->{status}         = 'ACCEPTED';
     $request->{accepted_ssids} = [ map { int($_) } @accepted ];
@@ -615,38 +572,20 @@ sub accept_request
     $request->{note}           = $note;
 
     $request->{sp_pending} = 'ACCEPTED';
-    my ($saved, $save_err) = _save();
+    my $status = _commit_registration_family(\@changes);
+    unless ($status eq 'ok') {
+        %$request = %old_request;
+        return _registration_failure($status, 'acceptance');
+    }
 
-    unless ($saved) {
-        $request->{status}         = $old_request{status};
-        $request->{accepted_ssids} = $old_request{accepted_ssids};
-        $request->{processed_at}   = $old_request{processed_at};
-        $request->{processed_by}   = $old_request{processed_by};
-        $request->{note}           = $old_request{note};
-        $request->{sp_pending}     = $old_request{sp_pending};
-
-        my ($rollback_ok, $rollback_errors) = _rollback_dxusers(\@snapshots);
-        unless ($rollback_ok) {
-            DXLog::LogDbg('err',
-                'DXReg: incomplete acceptance rollback for request #' . $id .
-                ': ' . join('; ', @$rollback_errors));
-            return (0, "unable to save accepted registration request: $save_err; rollback incomplete (manual reconciliation required)");
+    # Only integrated sessions with effectively changed credentials are revoked.
+    # A direct web registration request can also be its own origin.
+    my @disconnect_failed;
+    for my $call (@revoke) {
+        unless (eval { _revoke_registration_session($call, $sysop); 1 }) {
+            push @disconnect_failed, $call;
+            DXLog::LogDbg('err', "DXReg: credential revocation failed for $call after committed acceptance");
         }
-
-        DXLog::LogDbg(
-            'err',
-            sprintf(
-                'DXReg: DXUser changes rolled back for request #%d %s because registration history could not be saved: %s',
-                $id,
-                $request->{call},
-                $save_err
-            )
-        );
-
-        return (
-            0,
-            "unable to save accepted registration request: $save_err"
-        );
     }
 
     DXLog::LogDbg(
@@ -670,6 +609,7 @@ sub accept_request
             password        => $password,
             password_source => $password_source,
             calls           => \@calls,
+            disconnect_failed => \@disconnect_failed,
         }
     );
 }
@@ -740,46 +680,13 @@ sub remove_registration
     return (0, "no DXUser records found for $base")
         unless @affected;
 
-    # Snapshot only the fields that this operation changes.
-    my @snapshots;
-
+    my @changes;
     for my $call (@affected) {
-        my $ref = DXUser::get_current($call);
-
-        push @snapshots, {
-            call              => $call,
-            registered_exists => exists $ref->{registered} ? 1 : 0,
-            registered        => $ref->{registered},
-            passwd_exists     => exists $ref->{passwd} ? 1 : 0,
-            passwd            => $ref->{passwd},
-        };
-    }
-
-    my $dx_ok = eval {
-        for my $call (@affected) {
-            my $ref = DXUser::get_current($call)
-                or die "DXUser $call disappeared during remove";
-
-            $ref->registered(0);
-            $ref->unset_passwd();
-            $ref->put();
-        }
-
-        1;
-    };
-
-    unless ($dx_ok) {
-        my $err = $@ || 'unknown DXUser update error';
-        $err =~ s/\s+$//;
-
-        _rollback_remove_dxusers(\@snapshots);
-
-        DXLog::LogDbg(
-            'err',
-            "DXReg: remove failed for $base: $err"
-        );
-
-        return (0, "unable to remove registration for $base: $err");
+        my $live = DXUser::get_current($call) or return (0, 'registration record disappeared');
+        my $ref = bless {%$live}, 'DXUser';
+        $ref->registered(0);
+        $ref->unset_passwd();
+        push @changes, [$call, $live, $ref];
     }
 
     # Preserve the most recent useful metadata when available.
@@ -811,28 +718,12 @@ sub remove_registration
     push @requests, $record;
     _index_request($record);
 
-    my ($saved, $save_err) = _save();
-
-    unless ($saved) {
+    my $status = _commit_registration_family(\@changes);
+    unless ($status eq 'ok') {
         pop @requests;
         --$next_id if $next_id > 1;
         _rebuild_indexes();
-
-        _rollback_remove_dxusers(\@snapshots);
-
-        DXLog::LogDbg(
-            'err',
-            sprintf(
-                'DXReg: remove for %s rolled back because registration history could not be saved: %s',
-                $base,
-                $save_err
-            )
-        );
-
-        return (
-            0,
-            "unable to save registration removal history: $save_err"
-        );
+        return _registration_failure($status, 'removal');
     }
 
     DXLog::LogDbg(
@@ -855,7 +746,7 @@ sub remove_registration
         next unless $chan;
 
         my $ok = eval {
-            $chan->disconnect();
+            $chan->disconnect() unless _revoke_registration_session($call, $sysop);
             1;
         };
 
@@ -867,8 +758,7 @@ sub remove_registration
                 "registration: disconnected $call after registration removal"
             );
         } else {
-            my $err = $@ || 'unknown disconnect error';
-            $err =~ s/\s+$//;
+            my $err = 'disconnect failed';
 
             push @disconnect_failed, $call;
 
@@ -898,8 +788,8 @@ sub remove_registration
 #
 # The operation refuses to run while any affected callsign has a
 # live DXChannel.  A DELETED historical entry is appended only for
-# a completed operation.  If history persistence fails, deleted
-# DXUser records are restored best-effort from their snapshots.
+# a completed operation.  If history persistence fails, the original stored records are restored
+# with checked compensation; an uncertain result disables registration.
 # ------------------------------------------------------------
 
 sub delete_user_family
@@ -951,34 +841,10 @@ sub delete_user_family
         'cannot delete connected DXUser record(s): ' . join(', ', @online)
     ) if @online;
 
-    # Keep complete in-memory snapshots.  DXUser records are plain blessed
-    # hashes; a shallow copy preserves all persisted scalar/array/hash values
-    # without modifying the originals before deletion.
-    my @snapshots;
+    my @changes;
     for my $call (@affected) {
-        my $ref = DXUser::get_current($call)
-            or return (0, "DXUser $call disappeared before delete");
-        push @snapshots, { call => $call, data => { %$ref } };
-    }
-
-    my @deleted;
-    my $delete_ok = eval {
-        for my $call (@affected) {
-            my $ref = DXUser::get_current($call)
-                or die "DXUser $call disappeared during delete";
-            $ref->del()
-                or die "DXUser delete returned failure for $call";
-            push @deleted, $call;
-        }
-        1;
-    };
-
-    unless ($delete_ok) {
-        my $err = $@ || 'unknown DXUser delete error';
-        $err =~ s/\s+$//;
-        _rollback_deleted_dxusers(\@snapshots, \@deleted);
-        DXLog::LogDbg('err', "DXReg: delete failed for $base: $err");
-        return (0, "unable to delete DXUser records for $base: $err");
+        my $live = DXUser::get_current($call) or return (0, 'registration record disappeared');
+        push @changes, [$call, $live, undef];
     }
 
     my @history = sort {
@@ -1008,24 +874,12 @@ sub delete_user_family
     push @requests, $record;
     _index_request($record);
 
-    my ($saved, $save_err) = _save();
-
-    unless ($saved) {
+    my $status = _commit_registration_family(\@changes);
+    unless ($status eq 'ok') {
         pop @requests;
         --$next_id if $next_id > 1;
         _rebuild_indexes();
-        _rollback_deleted_dxusers(\@snapshots, \@deleted);
-
-        DXLog::LogDbg(
-            'err',
-            sprintf(
-                'DXReg: delete for %s rolled back because history could not be saved: %s',
-                $base,
-                $save_err
-            )
-        );
-
-        return (0, "unable to save user deletion history: $save_err");
+        return _registration_failure($status, 'deletion');
     }
 
     DXLog::LogDbg(
@@ -1245,10 +1099,13 @@ sub _load
     %by_call  = ();
     $next_id  = 1;
 
-    return (1, undef) unless -e $file;
+    return (1, undef) unless -e $file || -l $file;
 
-    open my $fh, '<', $file
-        or return (0, "cannot open $file: $!");
+    sysopen my $fh, $file, O_RDONLY|O_NOFOLLOW|O_NONBLOCK
+        or return (0, "cannot open registration history");
+    my @st = stat($fh);
+    return (0, 'unsafe registration history') unless @st && -f $fh && $st[3] == 1;
+    binmode $fh, ':raw';
 
     local $/;
     my $raw = <$fh>;
@@ -1261,15 +1118,14 @@ sub _load
 
     my $data;
 
-    eval {
-        $data = $json->decode($raw);
-    };
-
-    if ($@) {
-        my $err = $@;
-        $err =~ s/\s+$//;
-        return (0, "invalid JSON in $file: $err");
+    my $decoded = eval { $data = JSON::PP->new->utf8(1)->decode($raw); 1 };
+    if (!$decoded) {
+        # The legacy writer emitted raw Perl strings, which could contain
+        # single-byte Latin-1 characters. Preserve the old byte semantics
+        # only for such files; every subsequent save emits ASCII JSON.
+        $decoded = eval { $data = JSON::PP->new->decode($raw); 1 };
     }
+    return (0, 'invalid registration history JSON (contents omitted)') unless $decoded;
 
     return (0, "invalid JSON structure in $file")
         unless ref($data) eq 'HASH';
@@ -1355,12 +1211,10 @@ sub _load
 }
 
 
-sub _save
+# Build the same registration history as before, but serialize safely to
+# ASCII to avoid leaking contents on encoding errors or Unicode IO ambiguity.
+sub _history_payload
 {
-    my $file = _data_file();
-    my $tmp  = "$file.tmp";
-    my $lock = "$file.lock";
-
     # Build a clean structure so numeric values are encoded as JSON numbers.
     my @out_requests;
 
@@ -1402,61 +1256,108 @@ sub _save
         requests => \@out_requests,
     };
 
-    my $raw;
+    return JSON::PP->new->canonical(1)->pretty(1)->ascii(1)->encode($data);
+}
 
-    eval {
-        $raw = $json->encode($data);
+# Return (durably saved, generic error, rename already published).
+# Unique staging on the target filesystem, no link following, fsync data
+# and directory. No temporary filename can overwrite a pre-existing object.
+sub _publish_history
+{
+    my ($raw) = @_;
+    my $file = _data_file();
+    my $lock = "$file.lock";
+    my $dir = dirname($file);
+    my ($lfh,$dfh,$fh,$tmp,$published);
+    my $ok = eval {
+        die "invalid history payload" unless defined $raw && length $raw && !utf8::is_utf8($raw);
+        sysopen($lfh, $lock, O_WRONLY|O_CREAT|O_NOFOLLOW|O_NONBLOCK, 0600) or die 'lock open';
+        my @ls = stat($lfh);
+        die 'unsafe lock' unless @ls && -f $lfh && $ls[3]==1;
+        flock($lfh, LOCK_EX|LOCK_NB) or die 'lock failed';
+        if (-e $file || -l $file) {
+            my @s = lstat($file);
+            die 'unsafe destination' unless @s && -f _ && !-l _ && $s[3]==1;
+        }
+        sysopen($dfh,$dir,O_RDONLY|O_DIRECTORY|O_NOFOLLOW) or die 'directory open';
+        ($fh,$tmp) = tempfile('registration.json.new-XXXXXX',DIR=>$dir,UNLINK=>0);
+        binmode($fh, ':raw') or die 'raw mode';
+        print {$fh} $raw or die 'history write';
+        $fh->flush or die 'history flush';
+        $fh->sync or die 'history sync';
+        close($fh) or die 'history close'; undef $fh;
+        rename($tmp,$file) or die 'history rename';
+        $published = 1; undef $tmp;
+        $dfh->sync or die 'directory sync';
+        1;
     };
+    close $fh if $fh;
+    unlink $tmp if defined $tmp;
+    close $dfh if $dfh;
+    close $lfh if $lfh;
+    return ($ok ? 1 : 0, $ok ? undef : 'registration history publication failed', $published ? 1 : 0);
+}
 
-    if ($@) {
-        my $err = $@;
-        $err =~ s/\s+$//;
-        return (0, "cannot encode registration data: $err");
-    }
-
-    return (0, 'cannot encode registration data')
-        unless defined $raw && length $raw;
-
-    open my $lfh, '>>', $lock
-        or return (0, "cannot open lock file $lock: $!");
-
-    unless (flock($lfh, LOCK_EX)) {
-        my $err = $!;
-        close $lfh;
-        return (0, "cannot lock $lock: $err");
-    }
-
-    my $ok  = 0;
-    my $err = '';
-
-    eval {
-        open my $fh, '>', $tmp
-            or die "cannot open $tmp: $!";
-
-        print {$fh} $raw
-            or die "cannot write $tmp: $!";
-
-        close $fh
-            or die "cannot close $tmp: $!";
-
-        rename $tmp, $file
-            or die "cannot rename $tmp to $file: $!";
-
-        $ok = 1;
+sub _recover_history_outbox
+{
+    my $payload;
+    my $read = eval { $payload = DXUser::registration_outbox_pending(); 1 };
+    die "DXReg: cannot read recovery intent; stop and reconcile\n" unless $read;
+    return 1 unless defined $payload;
+    utf8::downgrade($payload,1) or die "DXReg: invalid recovery encoding\n";
+    my $valid = eval {
+        die "invalid history encoding" if $payload =~ /[^\x00-\x7f]/;
+        my $data = JSON::PP->new->utf8(1)->decode($payload);
+        die 'invalid history' unless ref($data) eq 'HASH' && ($data->{version}//0)==1 && ref($data->{requests}) eq 'ARRAY';
+        1;
     };
+    die "DXReg: invalid recovery intent; stop and reconcile\n" unless $valid;
+    my ($ok) = _publish_history($payload);
+    die "DXReg: history recovery failed; stop and reconcile\n" unless $ok && DXUser::registration_outbox_clear();
+    DXLog::LogDbg('registration','DXReg: committed registration history recovered');
+    return 1;
+}
 
-    if ($@) {
-        $err = $@;
-        $err =~ s/\s+$//;
-        unlink $tmp if -e $tmp;
+sub _save
+{
+    my $pending;
+    my $read = eval { $pending = DXUser::registration_outbox_pending(); 1 };
+    return (0,'registration recovery required') unless $read && !defined($pending);
+    my $raw = eval { _history_payload() };
+    return (0,'cannot encode registration history') unless defined $raw;
+    my ($ok,$err,$published) = _publish_history($raw);
+    # Non-family writes have no database mutation to compensate. Once rename
+    # succeeded the visible file is the new state; report durability warning.
+    if (!$ok && $published) {
+        DXLog::LogDbg('err','DXReg: history published but directory sync failed');
+        return (1,undef);
     }
+    return ($ok,$err);
+}
 
-    flock($lfh, LOCK_UN);
-    close $lfh;
-
-    return $ok
-        ? (1, undef)
-        : (0, $err || 'unknown write error');
+sub _commit_registration_family
+{
+    my ($changes) = @_;
+    my $status = DXUser::registration_batch($changes, sub {
+        my ($payload) = @_;
+        $payload = _history_payload() unless defined $payload;
+        my ($ok,$err,$published) = _publish_history($payload);
+        # Non-SQLite cannot replay an intent. Once the file was published,
+        # don't compensate the DB into a contradictory state.
+        if (!$ok && $published && !DXUser::registration_outbox_supported()) {
+            DXLog::LogDbg('err','DXReg: history published but directory sync failed');
+            return (1,1);
+        }
+        return ($ok,$published);
+    }, sub { _history_payload() });
+    if ($status eq 'ok_pending') {
+        # Family commit succeeded; callers must perform normal revocation.
+        # Other registration operations are refused until restart/replay.
+        $ready = 0;
+        DXLog::LogDbg('err','DXReg: family committed; registration disabled pending history recovery on restart');
+        return 'ok';
+    }
+    return $status;
 }
 
 
@@ -2496,124 +2397,24 @@ sub _generate_password
 
 
 # ------------------------------------------------------------
-# _rollback_dxusers
-#
-# Best-effort rollback for accept_request().
-# Password values are never logged.
-# ------------------------------------------------------------
-
-sub _rollback_dxusers
+# Never expose driver errors or credential-bearing record data in diagnostics.
+sub _registration_failure
 {
-    my ($snapshots) = @_;
-    my @errors;
-
-    for my $s (reverse @$snapshots) {
-        my $ok = eval {
-            if ($s->{existed}) {
-                my $ref = DXUser::get_current($s->{call});
-                $ref ||= DXUser->alloc($s->{call});
-
-                # Restore the original profile and lastseen without changing
-                # the live DXUser object's identity when a session owns it.
-                %$ref = %{ $s->{data} };
-                $ref->put(preserve_lastseen => 1)
-                    or die 'DXUser::put returned false';
-            } else {
-                # A newly allocated object might have reached SQLite even if
-                # put() threw later (for example, during channel refresh).
-                # Delete by callsign, not by a potentially missing cache ref.
-                DXUser::del($s->{call})
-                    or die 'DXUser::del returned false';
-            }
-            1;
-        };
-
-        unless ($ok) {
-            my $err = $@ || 'unknown rollback error';
-            $err =~ s/\s+$//;
-            push @errors, "$s->{call}: $err";
-            DXLog::LogDbg('err', "DXReg: rollback failed for $s->{call}: $err");
-        }
+    my ($status, $operation) = @_;
+    if ($status eq 'uncertain') {
+        $ready = 0;
+        DXLog::LogDbg('err', "DXReg: $operation storage outcome uncertain; registration disabled; manual reconciliation required");
+        return (0, 'registration storage outcome uncertain; stop and reconcile before reuse');
     }
-
-    return (@errors ? 0 : 1, \@errors);
+    DXLog::LogDbg('err', "DXReg: $operation failed ($status)");
+    return (0, $status eq 'history_failed' ? 'registration history save failed; database restored' : 'registration database update failed');
 }
 
-
-
-# ------------------------------------------------------------
-# _rollback_remove_dxusers
-# ------------------------------------------------------------
-
-sub _rollback_remove_dxusers
+sub _revoke_registration_session
 {
-    my ($snapshots) = @_;
-
-    for my $s (reverse @$snapshots) {
-        eval {
-            my $ref = DXUser::get_current($s->{call})
-                or die "DXUser $s->{call} missing during rollback";
-
-            if ($s->{registered_exists}) {
-                $ref->{registered} = $s->{registered};
-            } else {
-                delete $ref->{registered};
-            }
-
-            if ($s->{passwd_exists}) {
-                $ref->{passwd} = $s->{passwd};
-            } else {
-                delete $ref->{passwd};
-            }
-
-            $ref->put();
-        };
-
-        if ($@) {
-            my $err = $@;
-            $err =~ s/\s+$//;
-
-            DXLog::LogDbg(
-                'err',
-                "DXReg: remove rollback failed for $s->{call}: $err"
-            );
-        }
-    }
-
-    return;
-}
-
-
-# ------------------------------------------------------------
-# _rollback_deleted_dxusers
-# ------------------------------------------------------------
-
-sub _rollback_deleted_dxusers
-{
-    my ($snapshots, $deleted) = @_;
-    my %deleted = map { $_ => 1 } @{ $deleted || [] };
-
-    for my $s (reverse @{ $snapshots || [] }) {
-        next unless $deleted{$s->{call}};
-
-        eval {
-            my $ref = DXUser::get_current($s->{call});
-            $ref ||= DXUser->alloc($s->{call});
-            %$ref = %{ $s->{data} };
-            $ref->put();
-        };
-
-        if ($@) {
-            my $err = $@;
-            $err =~ s/\s+$//;
-            DXLog::LogDbg(
-                'err',
-                "DXReg: delete rollback failed for $s->{call}: $err"
-            );
-        }
-    }
-
-    return;
+    my ($call, $sysop) = @_;
+    return 0 unless defined &Web::revoke_password_session;
+    return Web::revoke_password_session($call, DXChannel::get($sysop));
 }
 
 

@@ -31,6 +31,12 @@ foreach $call (@args) {
 			$ref->priv($priv);
 			$ref->user->priv($priv);
 			$ref->user->put();
+			# Revoke the administrative browser generation after persistence.
+			if ($priv < 9 && $ref->isa('Web::UserChannel')
+			    && $ref->{web_owner}
+			    && ($ref->{web_owner}{web_role} || '') eq 'dxweb-admin') {
+				$ref->disconnect();
+			}
 		}
 		if (!$ref && ($user = DXUser::get($call))) {
 			$user->priv($priv);

@@ -392,7 +392,7 @@ sub get
 		return $ref;
 	} else {
 		if ($@) {
-			LogDbg('dxuser', "DXUser::get decode error on $call: '$@'");
+			LogDbg('dxuser', "DXUser::get decode error on $call (record omitted)");
 		} else {
 			dbg("DXUser::get: no reference returned from decode of $call $!");
 		}
@@ -488,6 +488,275 @@ sub put
 	return $self;
 }
 
+# Registration is infrequent and synchronous. Stage all changes, commit the
+# family as one SQL transaction, then save its separate history file. On a
+# history failure compensate with the exact original stored bytes. Only publish
+# live objects after persistence. SQLite stores the history intent in the same
+# transaction as the family; DXReg publishes it durably and clears it.
+sub _registration_read
+{
+    my ($call) = @_;
+    if ($dbh) {
+        my $sth = $dbh->prepare('SELECT data FROM users WHERE call = ?')
+            or die "registration read prepare failed\n";
+        $sth->execute($call) or die "registration read failed\n";
+        my $row = $sth->fetchrow_arrayref;
+        die "registration fetch failed\n" if $sth->err;
+        my $data = $row ? $row->[0] : undef;
+        $sth->finish;
+        return $data;
+    }
+    my $data;
+    my $rc = $dbm->get($call, $data);
+    die "registration DBM read failed\n" unless $rc == 0 || $rc == 1;
+    return $rc == 0 ? $data : undef;
+}
+
+sub _registration_equal
+{
+    my ($a, $b) = @_;
+    return defined($a) == defined($b) && (!defined($a) || $a eq $b);
+}
+
+# Entries: [exact call, expected stored bytes or undef, desired bytes or undef].
+# Return ok, failed (verified no mutation), or uncertain (manual recovery).
+# SQLite-only recovery outbox. The history payload is ASCII JSON (no DXUser
+# records). The existing users table and DB_File/MySQL semantics are unchanged.
+sub registration_outbox_supported
+{
+    return $dbh && ($dbh->{Driver}{Name} // '') eq 'SQLite';
+}
+
+sub registration_outbox_pending
+{
+    return undef unless registration_outbox_supported();
+    local $dbh->{PrintError} = 0;
+    local $dbh->{RaiseError} = 1;
+    my ($exists) = $dbh->selectrow_array(q{SELECT 1 FROM sqlite_master WHERE type='table' AND name='dxreg_pending_history'});
+    return undef unless $exists;
+    my ($payload) = $dbh->selectrow_array('SELECT payload FROM dxreg_pending_history WHERE id=1');
+    return $payload;
+}
+
+sub registration_outbox_clear
+{
+    return 0 unless registration_outbox_supported() && $dbh->{AutoCommit};
+    local $dbh->{PrintError} = 0;
+    local $dbh->{RaiseError} = 1;
+    return eval { my $n = $dbh->do('DELETE FROM dxreg_pending_history WHERE id=1'); defined($n) && $n == 1 } || 0;
+}
+
+sub _registration_write
+{
+    my ($rows, $outbox) = @_;
+    my ($own, $committing, @touched);
+    local $dbh->{RaiseError} = 1 if $dbh;
+    my $ok = eval {
+        if ($dbh) {
+            die "registration transaction barrier missing\n" unless $dbh->{AutoCommit};
+            $dbh->begin_work or die "registration begin failed\n";
+            $own = 1;
+        }
+        for my $r (@$rows) {
+            my ($call, $old, $new) = @$r;
+            die "registration source changed\n" unless _registration_equal(_registration_read($call), $old);
+            next if _registration_equal($old, $new);
+            if ($dbh) {
+                my $n = !defined($new) ? $dbh->do('DELETE FROM users WHERE call = ?', undef, $call)
+                    : defined($old) ? $dbh->do('UPDATE users SET data = ? WHERE call = ?', undef, $new, $call)
+                    : $dbh->do('INSERT INTO users (call, data) VALUES (?, ?)', undef, $call, $new);
+                die "registration SQL write failed\n" unless defined($n) && $n == 1;
+            } else {
+                push @touched, $r; # include a failed write in verification
+                my $rc = defined($new) ? $dbm->put($call, $new) : $dbm->del($call);
+                die "registration DBM write failed\n" unless $rc == 0;
+            }
+            die "registration write verification failed\n" unless _registration_equal(_registration_read($call), $new);
+        }
+        if ($dbh) {
+            if ($outbox) {
+                die "registration outbox backend mismatch\n" unless registration_outbox_supported();
+                if ($outbox->[0] eq 'put') {
+                    my $n = $dbh->do('INSERT INTO dxreg_pending_history (id,payload) VALUES (1,?)',undef,$outbox->[1]);
+                    die "registration outbox insert failed\n" unless defined($n) && $n == 1;
+                } elsif ($outbox->[0] eq 'clear') {
+                    my $n = $dbh->do('DELETE FROM dxreg_pending_history WHERE id=1');
+                    die "registration outbox absent\n" unless $n == 1;
+                } else { die "invalid registration outbox action\n"; }
+            }
+            $committing = 1;
+            $dbh->commit or die "registration commit failed\n";
+            $own = 0;
+        } else {
+            die "registration DBM sync failed\n" unless $dbm->sync == 0;
+        }
+        1;
+    };
+    return 'ok' if $ok;
+    if ($dbh) {
+        return 'uncertain' if $own && !eval { !$dbh->{AutoCommit} && $dbh->rollback };
+        return 'uncertain' if $committing; # driver commit failure may be ambiguous
+        return 'failed';
+    }
+    my $restored = eval {
+        for my $r (reverse @touched) {
+            my ($call, $old) = @$r;
+            my $current = _registration_read($call);
+            next if _registration_equal($old, $current);
+            my $rc = defined($old) ? $dbm->put($call, $old) : $dbm->del($call);
+            die "registration DBM recovery failed\n" unless $rc == 0;
+        }
+        die "registration DBM recovery sync failed\n" if @touched && $dbm->sync != 0;
+        for my $r (@touched) {
+            die "registration DBM recovery verification failed\n" unless _registration_equal(_registration_read($r->[0]), $r->[1]);
+        }
+        1;
+    };
+    return $restored ? 'failed' : 'uncertain';
+}
+
+sub registration_batch
+{
+    my ($changes, $save_history, $prepare_history) = @_;
+    return 'failed' unless ref($changes) eq 'ARRAY' && @$changes && ref($save_history) eq 'CODE';
+    return 'failed' unless $dbh || $dbm;
+    # Never roll back unrelated native batched writes. A successful barrier
+    # ends batching until the next regular DXUser::sync.
+    local $dbh->{PrintError} = 0 if $dbh;
+    if ($dbh && !$dbh->{AutoCommit}) {
+        return 'uncertain' unless eval { $dbh->commit };
+    }
+    my (@rows, %seen);
+    my $staged = eval {
+        for my $c (@$changes) {
+            my ($call, $live, $next) = @$c;
+            die "invalid registration change\n" unless $call && !$seen{$call}++
+                && (!$live || (ref($live) eq 'DXUser' && $live->{call} eq $call))
+                && (!$next || (ref($next) eq 'DXUser' && $next->{call} eq $call));
+            my $old = _registration_read($call);
+            die "registration record mismatch\n" unless defined($old) == !!$live;
+            my $new;
+            if ($next) {
+                $next->{lastseen} = $main::systime;
+                $new = JSON::PP->new->canonical(1)->ascii(1)->encode({%$next});
+            }
+            push @rows, [$call, $old, $new];
+        }
+        1;
+    };
+    return 'failed' unless $staged;
+    my $outbox;
+    if (registration_outbox_supported()) {
+        # Never overwrite an earlier committed intent. If it cannot be
+        # recovered, registration is disabled until a clean restart.
+        my $ready = eval {
+            die "pending registration recovery\n" if defined registration_outbox_pending();
+            if ($prepare_history) {
+                local $dbh->{RaiseError} = 1;
+                my $payload = $prepare_history->();
+                die "invalid history payload\n" unless defined($payload) && length($payload) && $payload !~ /[^\x00-\x7f]/;
+                $dbh->do('CREATE TABLE IF NOT EXISTS dxreg_pending_history (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL)');
+                $outbox = ['put', $payload];
+            }
+            1;
+        };
+        return 'uncertain' unless $ready;
+    }
+    my $status = _registration_write(\@rows, $outbox);
+    return $status unless $status eq 'ok';
+    my ($saved, $published);
+    my $called = eval { ($saved, $published) = $save_history->($outbox ? $outbox->[1] : undef); 1 };
+    my $pending = 0;
+    if (!$called || !$saved) {
+        if ($outbox && (!$called || $published)) {
+            # Rename may already have occurred. The committed SQLite intent
+            # is authoritative. Publish live objects and revoke sessions;
+            # retain the intent and stop further registration until recovery.
+            $pending = 1;
+        } else {
+            my @inverse = map { [$_->[0], $_->[2], $_->[1]] } @rows;
+            return _registration_write(\@inverse, $outbox ? ['clear'] : undef) eq 'ok' ? 'history_failed' : 'uncertain';
+        }
+    } elsif ($outbox) {
+        $pending = 1 unless registration_outbox_clear();
+    }
+    for my $c (@$changes) {
+        my ($call, $live, $next) = @$c;
+        if ($next) {
+            if ($live) { %$live = %$next; } # preserve session's object identity
+            $lru->put($call, $live || $next);
+        } else {
+            $lru->remove($call);
+        }
+    }
+    return $pending ? 'ok_pending' : 'ok';
+}
+
+
+# Persist an explicit password mutation before publishing it in RAM.  Do not
+# use put(): its normal write is batched and updates the live object early.
+# Return (success, effective credential changed); never log driver arguments.
+sub change_password
+{
+    my ($self, $new) = @_;
+    return (0, 0) unless ref($self) eq 'DXUser' && $self->{call};
+    return (0, 0) if ref($new);
+    my $old = $self->{passwd};
+    my $changed = ($old // '') ne ($new // '');
+    return (1, 0) if !$changed && (defined($old) == defined($new));
+
+    my $call = $self->{call};
+    my $copy = bless { %$self }, ref($self);
+    if (defined $new) { $copy->{passwd} = $new; }
+    else { delete $copy->{passwd}; }
+    $copy->{lastseen} = $main::systime;
+    my $own_transaction = 0;
+    my ($legacy_old, $legacy_written);
+    my $ok = eval {
+        my $data = JSON::PP->new->canonical(1)->encode({%$copy});
+        die "credential encoding failed\n" unless defined($data) && length($data);
+        if ($dbh) {
+            local $dbh->{PrintError} = 0;
+            # Finish unrelated pending work first.  Never roll back the shared
+            # transaction on failure of that barrier.  The periodic sync will
+            # restart normal batching after this operation.
+            unless ($dbh->{AutoCommit}) {
+                $dbh->commit or die "credential commit barrier failed\n";
+            }
+            $dbh->begin_work or die "credential begin failed\n";
+            $own_transaction = 1;
+            my $rows = $dbh->do('UPDATE users SET data = ? WHERE call = ?',
+                                 undef, $data, $call);
+            die "credential record update failed\n" unless defined($rows) && $rows == 1;
+            $dbh->commit or die "credential commit failed\n";
+            $own_transaction = 0;
+        } else {
+            die "credential DBM unavailable\n" unless $dbm;
+            die "credential record missing\n" unless $dbm->get($call, $legacy_old) == 0;
+            die "credential DBM write failed\n" unless $dbm->put($call, $data) == 0;
+            $legacy_written = 1;
+            die "credential DBM sync failed\n" unless $dbm->sync == 0;
+        }
+        1;
+    };
+    unless ($ok) {
+        my $recovered = 1;
+        if ($own_transaction) {
+            $recovered = eval { !$dbh->{AutoCommit} && $dbh->rollback ? 1 : 0 } || 0;
+        } elsif ($legacy_written) {
+            $recovered = eval { $dbm->put($call, $legacy_old) == 0 && $dbm->sync == 0 } || 0;
+        }
+        LogDbg('err', "DXUser credential persistence failed for $call" .
+                       ($recovered ? '' : ' (storage outcome uncertain; reconcile)'));
+        return (0, 0);
+    }
+    if (defined $new) { $self->{passwd} = $new; }
+    else { delete $self->{passwd}; }
+    $self->{lastseen} = $copy->{lastseen};
+    $lru->put($call, $self);
+    return (1, $changed ? 1 : 0);
+}
+
 # iterate through the complete users file
 #
 # This expects a reference to a function with the shape &process([decoded] DXUser reference)
@@ -506,13 +775,13 @@ sub interate
 # thaw the user
 sub decode
 {
-	return eval {$json->decode(shift, __PACKAGE__)};
+	return eval {$json->decode(shift, __PACKAGE__, 1)};
 }
 
 # freeze the user
 sub encode
 {
-	return $json->encode(shift);
+	return $json->encode(shift, 1);
 }
 
 
@@ -705,7 +974,7 @@ sub _import_from_v3j {
 		my ($mod, $last);
 		$dbh->begin_work if $dbh->{AutoCommit};
 		foreach my $call (keys %u) {
-			my $data = eval { $json->decode($u{$call}) };
+			my $data = eval { $json->decode($u{$call}, undef, 1) };
 			next unless $data && ref $data eq 'HASH';
 			my $u = bless $data, 'DXUser';
 			$u->put(preserve_lastseen => 1);
@@ -1149,7 +1418,7 @@ sub export
 					my $ekey = $key;
 					$eval =~ s/([\%\x00-\x1f\x7f-\xff])/sprintf("%%%02X", ord($1))/eg;
 					$ekey =~ s/([\%\x00-\x1f\x7f-\xff])/sprintf("%%%02X", ord($1))/eg;
-					LogDbg('dxuser', "Export Error1: invalid call '$key' => '$val'");
+					LogDbg('dxuser', "Export Error1: invalid call (record omitted)");
 
 					$del{$key} = $ref;
 					++$del unless $dbh && $main::userdsn =~ /:sqlite:/i;
@@ -1281,7 +1550,7 @@ sub export
 					}
 				}
 			} else {
-				LogDbg('dxuser', "Export Error3: '$key' decode error: $@");
+				LogDbg('dxuser', "Export Error3: '$key' decode error (record omitted)");
 #				$del{$key} = $ref;
 				++$err;
 				next;
@@ -1407,9 +1676,9 @@ sub export
 		$failed ||= "unable to restart transaction: $@" unless $restart_ok;
 		if (!$failed) { $lru->remove($_) for @cache_remove; }
 		if ($failed) {
-			LogDbg('dxuser', "Export: SQLite cleanup aborted: $failed");
+			LogDbg('dxuser', "Export: SQLite cleanup aborted (driver details omitted)");
 			unlink $tmpfn;
-			return "Export failed during SQLite cleanup: $failed";
+			return "Export failed during SQLite cleanup (driver details omitted)";
 		}
 	} else {
 		while (my ($k, $v) = each %del) {
@@ -1419,7 +1688,7 @@ sub export
 				eval {$dbm->del($k)};
 				$v = "undef" unless $v;
 			}
-			LogDbg('dxuser', "Error deleting key: $k value: $v error: $@") if $@;
+			LogDbg('dxuser', "Error deleting key: $k (record and driver error omitted)") if $@;
 			undef $@;
 		}
 		sync() if $dbh;
@@ -1566,7 +1835,7 @@ sub recover
 		my $last = '';
 		while (defined ($l = $ifh->getline)) {
 			next unless  $l =~ /^{"call":"[-\d\w\/]+"/;
-			dbg("recover: $l");
+			dbg("recover: record length=" . length($l));
 			$l =~ s/[^}]+$//;
 			my $data = $l;
 			if ($data) {

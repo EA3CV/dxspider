@@ -446,7 +446,7 @@ sub send_now
 		for (@lines) {
 			$conn->send_now("$sort$call|$_");
 			# debug log it, but not if it is a log message
-			dbg("-> $sort $self->{dcall} $_") if $sort ne 'L' && (($self->{call} || '') =~ /^#WEB-\d+$/ ? isdbg('web') : isdbg('chan'));
+			dbg("-> $sort $self->{dcall} " . $self->_debug_output_text($sort, $_)) if $sort ne 'L' && (($self->{call} || '') =~ /^#WEB-\d+$/ ? isdbg('web') : isdbg('chan'));
 		}
 	}
 	$self->{t} = time;
@@ -471,7 +471,7 @@ sub send_later
 		for (@lines) {
 			$conn->send_later("$sort$call|$_");
 			# debug log it, but not if it is a log message
-			dbg("-> $sort $self->{dcall} $_") if $sort ne 'L' && (($self->{call} || '') =~ /^#WEB-\d+$/ ? isdbg('web') : isdbg('chan'));
+			dbg("-> $sort $self->{dcall} " . $self->_debug_output_text($sort, $_)) if $sort ne 'L' && (($self->{call} || '') =~ /^#WEB-\d+$/ ? isdbg('web') : isdbg('chan'));
 		}
 	}
 	$self->{t} = time;
@@ -495,7 +495,7 @@ sub send						# this is always later and always data
 				DXHealth::protocol_physical_out_line($self->{call}, $_);
 				DXHealth::pc92_physical_out_line($self->{call}, $_);
 				$conn->send_later("D$call|$_");
-				dbg("-> D $self->{dcall} $_") if (($self->{call} || '') =~ /^#WEB-\d+$/ ? isdbg('web') : isdbg('chan'));
+				dbg("-> D $self->{dcall} " . $self->_debug_output_text('D', $_)) if (($self->{call} || '') =~ /^#WEB-\d+$/ ? isdbg('web') : isdbg('chan'));
 			}
 		}
 	}
@@ -589,6 +589,22 @@ sub closeall
 #
 # Tell all the users that we have come in or out (if they want to know)
 #
+# Integrated Web::UserChannel recipients also receive the authoritative
+# grouped user_notice below. Never send a second direct copy to those exact
+# owned generations. External webcluster and native users use native delivery.
+sub _grouped_web_notice_recipient
+{
+    my ($c) = @_;
+    return 0 unless $c->isa('Web::UserChannel') && !$c->{web_released}
+        && !$c->{web_disconnecting} && Web->can('publish_user_notice');
+    my $owner = $c->{web_owner} or return 0;
+    return 0 unless ($owner->{web_role} || '') =~ /\A(?:dxweb|dxweb-admin)\z/;
+    my $u = $owner->{web_users}{$c->{call}} or return 0;
+    return $u->{authenticated} && $u->{channel} && $u->{channel} == $c
+        && defined($u->{generation}) && defined($c->{web_generation})
+        && $u->{generation} == $c->{web_generation} ? 1 : 0;
+}
+
 sub tell_login
 {
 	my ($self, $m, $call, $origin) = @_;
@@ -601,6 +617,7 @@ sub tell_login
 	foreach $dxchan (@dxchan) {
 		next if $dxchan == $self;
 		next if $dxchan->{call} eq $main::mycall;
+		next if _grouped_web_notice_recipient($dxchan);
 		if ($dxchan->{logininfo}) {
 			my $message = $dxchan->msg($m, $call);
 			$message .= " from WEB" if defined $origin && $origin eq "WEB";
@@ -628,7 +645,8 @@ sub tell_buddies
 	foreach $dxchan (@dxchan) {
 		next if $dxchan == $self;
 		next if $dxchan->{call} eq $main::mycall;
-		$dxchan->send($dxchan->msg($m, $call, $node)) if grep $_ eq $call, @{$dxchan->{user}->{buddies}} ;
+		next if _grouped_web_notice_recipient($dxchan);
+		$dxchan->send($dxchan->msg($m, $call, $node)) if grep $_ eq $call, @{$dxchan->{user}->{buddies} || []} ;
 	}
 	Web::publish_user_notice('buddy', $m, $call, $node)
 		if Web->can('publish_user_notice');
@@ -667,7 +685,7 @@ sub decode_input
 	# the above regexp must work
 	unless (defined $sort && defined $call && defined $line) {
 #		$data =~ s/([\x00-\x1f\x7f-\xff])/uc sprintf("%%%02x",ord($1))/eg;
-		dbg("DUFF Line on $chcall: $data");
+		dbg("DUFF Line on $chcall: length=" . length($data));
 		return ();
 	}
 
@@ -770,6 +788,31 @@ sub broadcast_list
 	}
 }
 
+# Input may contain a password before command or JSON decoding.  Preserve
+# direction, identity and length in chan/web, without copying the input text.
+# Node protocol diagnostics and Msg.pm's explicitly enabled raw are unchanged.
+sub _debug_output_text
+{
+    my ($self, $sort, $line) = @_;
+    return '[REDACTED control length=' . length($line) . ']'
+        if ($self->{call} || '') =~ /^#WEB-\d+$/ && $sort eq 'D'
+            && $line =~ /^\s*\{/;
+    # accept/register intentionally returns a password to the SYSOP. Keep
+    # that response on the wire, but never repeat it in chan diagnostics.
+    return '[REDACTED registration credential]'
+        if $sort eq 'D' && $self->is_user && $line =~ /^\s*Password:\s/i;
+    return $line;
+}
+
+sub _debug_input_text
+{
+    my ($self, $sort, $line) = @_;
+    return $line unless $sort eq 'I' || $sort eq 'G';
+    return '[REDACTED input length=' . length($line) . ']'
+        if ($self->{call} || '') =~ /^#WEB-\d+$/ || $self->is_user;
+    return $line;
+}
+
 sub process_one
 {
 	my $self = shift;
@@ -780,10 +823,10 @@ sub process_one
 
 		if ($sort ne 'D') {
 			if (($self->{call} || '') =~ /^#WEB-\d+$/) {
-				dbg("<- $sort $self->{dcall} $line") if isdbg('web');
+				dbg("<- $sort $self->{dcall} " . $self->_debug_input_text($sort, $line)) if isdbg('web');
 			} elsif (isdbg('chan')) {
 				if (($self->is_rbn && isdbg('rbnchan')) || !$self->is_rbn) {
-					dbg("<- $sort $self->{dcall} $line") if isdbg('chan'); # you may think this is tautology, but it's needed get the correct label on the debug line
+					dbg("<- $sort $self->{dcall} " . $self->_debug_input_text($sort, $line)) if isdbg('chan'); # you may think this is tautology, but it's needed get the correct label on the debug line
 				}
 			}
 		}

@@ -12,6 +12,7 @@ use DXDebug;
 use DXChannel;
 use DXLog;
 use DXJSON;
+use JSON::PP ();
 use DXUtil;
 use DXUser;
 use DXCIDR;
@@ -23,6 +24,7 @@ use DXSubprocess;
 use Filter;
 use Scalar::Util qw(weaken);
 use Mojo::IOLoop;
+use DXWeb::Admission ();
 
 
 # One-request execution context for a logical WebCluster user.
@@ -81,7 +83,7 @@ sub local_send
         ['text', $message], ['targets', [$call]],
     ]);
     return unless defined $payload;
-    my $wire_bytes = length($payload) + length($owner->{call} || '') + 4;
+    my $wire_bytes = $owner->_web_wire_bytes($payload);
     return unless $owner->_web_feed_can_write($wire_bytes);
     return $owner->local_send('B', $payload);
 }
@@ -132,8 +134,13 @@ sub disconnect
         # Tell the exact browser generation before removing its logical session.
         # This is an unsolicited control message, not a generic user_notice.
         $owner->_send_json({type => 'session_evicted', call => $call,
-                            generation => $generation, reason => 'replaced'})
-            if ($self->{web_takeover_reason} || '') eq 'replaced';
+                            generation => $generation, reason =>
+                                (($self->{web_takeover_reason} || '') eq 'replaced'
+                                 ? 'replaced' : $self->{web_credential_revoked}
+                                 ? 'credential_changed' : 'authorization_revoked')})
+            if ($self->{web_takeover_reason} || '') eq 'replaced'
+                || $self->{web_credential_revoked}
+                || ($owner->{web_role} || '') eq 'dxweb-admin';
         $owner->_remove_user($call, 'CHANNEL_DISCONNECT');
     } else {
         # A stale channel must never tear down a replacement session.
@@ -192,10 +199,13 @@ sub web_command_begin
     # Never start a command through a retained reference to a disconnected
     # channel.  The normal request dispatcher checks ownership too, but the
     # channel must enforce its own lifetime boundary.
-    return if $self->{web_released} || $self->{web_disconnecting};
+    return if $self->{web_released} || $self->{web_disconnecting} || $self->{web_credential_revoked};
     return if $self->{_web_command_capture} || $self->{_async_pending};
     $self->{_web_command_generation} = ($self->{_web_command_generation} || 0) + 1;
     $self->{_web_command_capture} = 1;
+    $self->{_web_command_display} = '[REDACTED]';
+    $self->{_web_command_recall} = 0;
+    delete $self->{_web_command_display_set};
     $self->{_web_command_output} = [];
     $self->{_command_returned} = [];
     return 1;
@@ -207,7 +217,8 @@ sub web_command_end
     my @messages = (@{$self->{_command_returned} || []},
                     @{$self->{_web_command_output} || []});
     delete @{$self}{qw(_web_command_capture _web_command_output
-                       _command_returned _async_completion)};
+                       _command_returned _async_completion _web_command_display
+                       _web_command_recall _web_command_display_set)};
     return grep { defined $_ && length $_ } @messages;
 }
 
@@ -260,10 +271,13 @@ sub web_release
     my ($self) = @_;
     return if $self->{web_released}++;
     $self->{web_disconnecting} = 1;
+    $self->{_web_command_generation} = ($self->{_web_command_generation} || 0) + 1;
+    $self->{_async_pending} = 0;
     # Invalidate in-flight command output and callbacks before dropping the
     # owner reference.  A subprocess may still finish after this release.
     delete @{$self}{qw(_web_command_capture _web_command_output
-                       _command_returned _async_completion)};
+                       _command_returned _async_completion _web_command_display
+                       _web_command_recall _web_command_display_set)};
     DXHealth::connection_down($self);
     $self->del();
     delete $self->{web_owner};
@@ -507,10 +521,16 @@ our $maxssid = 64;
 our $web_hwm = 64 * 1024;          # disposable feed/backlog limit
 our $web_hwm_resume = 32 * 1024;
 our $web_control_max = 512 * 1024; # bounded single control response/socket HWM
+use bytes ();
+our $web_input_max = 256 * 1024; # decoded negotiated request, not the pre-line IntMsg buffer
+# Legacy is default to avoid silently breaking existing external integrations.
+our $web_external_policy = $ENV{DXSPIDER_WEB_EXTERNAL_POLICY} // 'legacy';
+die 'Invalid DXSPIDER_WEB_EXTERNAL_POLICY (legacy, local, disabled, hmac)' unless $web_external_policy =~ /\A(?:legacy|local|disabled|hmac)\z/;
+my $web_external_key = $web_external_policy eq 'hmac' ? DXWeb::Admission::load_external_key($ENV{DXSPIDER_WEB_EXTERNAL_KEY_FILE}) : undef;
 our $web_generation_seq = 0;
 our $web_user_generation_seq = 0;
 
-my $json = DXJSON->new;
+my $json = JSON::PP->new; # Do not dump invalid credential-bearing input on decode failure
 my $web_wire_json = DXJSON->new->ascii(1); # Keep #WEB lines 7-bit clean
 
 sub is_webcall
@@ -602,6 +622,16 @@ sub _enable_webcluster_backpressure
 	$self->{web_feed_saturated} = 0;
 }
 
+# Bound the actual IntMsg frame, not just the pre-escaped JSON. All Web
+# protocol JSON is ASCII; IntMsg::enqueue expands '%' to three bytes.
+# Retain the previous conservative +4 framing allowance.
+sub _web_wire_bytes
+{
+    my ($self, $payload) = @_;
+    my $escaped = ($payload =~ tr/%\x00-\x1f\x7f-\xff//);
+    return bytes::length($payload) + 2 * $escaped + length($self->{call} || '') + 4;
+}
+
 sub _web_output_state
 {
 	my ($self, $bytes) = @_;
@@ -612,6 +642,7 @@ sub _web_output_state
 	return (0, 0) unless $sock->can('can_write') && $sock->can('bytes_waiting');
 
 	my $waiting = $sock->bytes_waiting;
+	$waiting += length($_) for @{$conn->{outqueue} || []};
 	my $can_write = $sock->can_write ? 1 : 0;
 	return ($can_write, $waiting);
 }
@@ -653,8 +684,8 @@ sub _web_feed_can_write
 
 sub _web_control_can_write
 {
-	my ($self, $bytes) = @_;
-	return 1 unless $self->is_webcluster;
+	my ($self, $bytes, $force) = @_;
+	return 1 unless $force || $self->is_webcluster;
 
 	my ($can_write, $waiting) = $self->_web_output_state($bytes);
 	$bytes ||= 0;
@@ -813,7 +844,7 @@ sub wcy
 sub _encode_protocol_value
 {
 	my ($value) = @_;
-	my $wrapped = $web_wire_json->encode({v => $value});
+	my $wrapped = $web_wire_json->encode({v => $value}, 1);
 	return unless defined $wrapped;
 
 	# DXJSON is canonical, and a one-key object is always {"v":<value>}.
@@ -867,14 +898,21 @@ sub local_send
 				return;
 			}
 
-			# Conservatively include framing, call and line ending.
-			my $wire_bytes = length($payload) + length($self->{call} || '') + 4;
+			# Include IntMsg escaping and framing before admitting the feed.
+			my $wire_bytes = $self->_web_wire_bytes($payload);
 			return unless $self->_web_feed_can_write($wire_bytes);
 
 			return $self->SUPER::local_send($let, $payload);
 		}
 	}
 
+	# Negotiated non-feed output must not bypass the control budget. The
+	# superclass splits lines before sending, so account for every frame.
+	if ($self->is_webcluster && defined $buf) {
+		my $bytes=0;
+		$bytes += $self->_web_wire_bytes($_) for split /\n/, $buf;
+		return unless $self->_web_control_can_write($bytes);
+	}
 	return $self->SUPER::local_send($let, $buf);
 }
 
@@ -917,7 +955,7 @@ sub publish_user_notice
                 ['type','user_notice'], ['category', $family eq 'buddy' ? 'buddy' : $key =~ /n\z/ ? 'node' : 'user'], ['text',$message], ['targets',$targets],
             ]);
             next unless defined $payload;
-            unless ($channel->_web_feed_can_write(length($payload) + length($channel->{call} || '') + 4)) {
+            unless ($channel->_web_feed_can_write($channel->_web_wire_bytes($payload))) {
                 next;
             }
             $channel->SUPER::local_send('B', $payload);
@@ -943,7 +981,7 @@ sub _web_initial_buddies
                 ['type','user_notice'], ['category','buddy'], ['text',$message], ['targets',[$recipient]],
             ]);
             next unless defined $payload;
-            next unless $self->_web_feed_can_write(length($payload) + length($self->{call} || '') + 4);
+            next unless $self->_web_feed_can_write($self->_web_wire_bytes($payload));
             $self->SUPER::local_send('B', $payload);
         }
     }
@@ -974,7 +1012,7 @@ sub publish_network_chat
             ['targets', \@targets],
         ]);
         next unless defined $payload;
-        next unless $channel->_web_feed_can_write(length($payload) + length($channel->{call} || '') + 4);
+        next unless $channel->_web_feed_can_write($channel->_web_wire_bytes($payload));
         $channel->SUPER::local_send('C', $payload);
     }
 }
@@ -994,6 +1032,7 @@ sub _send_json
 		push @pairs, ['status', $data->{status}] if exists $data->{status};
 		push @pairs, ['error', $data->{error}] if exists $data->{error};
 		push @pairs, ['supported', $data->{supported}] if exists $data->{supported};
+		push @pairs, ['nonce', $data->{nonce}] if exists $data->{nonce};
 		$s = _encode_protocol_object(\@pairs);
 	}
 	elsif ($data && ref $data eq 'HASH' && ($data->{type} || '') eq 'response') {
@@ -1014,7 +1053,7 @@ sub _send_json
 		$s = _encode_protocol_object(\@pairs);
 	}
 	else {
-		$s = $web_wire_json->encode($data);
+		$s = $web_wire_json->encode($data, 1);
 	}
 
 	unless (defined $s) {
@@ -1022,7 +1061,7 @@ sub _send_json
 		return;
 	}
 
-	my $wire_bytes = length($s) + length($self->{call} || '') + 4;
+	my $wire_bytes = $self->_web_wire_bytes($s);
 
 	# A single oversized control response is a producer/protocol error, not
 	# backpressure.  Do not sacrifice the #WEB control channel (and all logical
@@ -1036,10 +1075,12 @@ sub _send_json
 			['action',$data->{action}], ['error','response_too_large'],
 		]);
 		return unless defined $s;
-		$wire_bytes = length($s) + length($self->{call} || '') + 4;
+		$wire_bytes = $self->_web_wire_bytes($s);
 	}
 
-	return unless $self->_web_control_can_write($wire_bytes);
+    # HELLO errors and challenges are also bounded before role activation.
+    my $hello = ref($data) eq 'HASH' && ($data->{type} || '') eq 'hello';
+	return unless $self->_web_control_can_write($wire_bytes,$hello);
 	$self->send_now('D', $s);
 }
 
@@ -1109,13 +1150,13 @@ sub _admin_peer_is_loopback
 
 	# This is the peer of the technical #WEB-n TCP connection as recorded by
 	# DXChannel::alloc(), not an address supplied in Web JSON.
-	for my $peer ($self->{hostname}, $self->{sockhost}) {
+	for my $peer ($self->{hostname}) {
 		next unless defined $peer && !ref $peer;
 		my $ip = lc $peer;
 		$ip =~ s/^\[|\]$//g;
 		$ip =~ s/^::ffff://;
-		return 1 if $ip eq '::1' || $ip eq 'localhost';
-		return 1 if $ip =~ /^127(?:\.\d{1,3}){3}$/;
+		return 1 if $ip eq '::1';
+		return 1 if $ip =~ /^127(?:\.\d{1,3}){3}$/ && !grep { $_ > 255 } split /\./, $ip;
 	}
 	return 0;
 }
@@ -1658,6 +1699,46 @@ sub _feed_request
 }
 
 
+# Revoke only the exact integrated Web session after a committed password
+# mutation.  A self-issued synchronous command gets its normal result first;
+# all new requests are rejected immediately, and the captured channel (not
+# a subsequent login with the same callsign) is disconnected on next tick.
+sub revoke_password_session
+{
+    my ($call, $origin) = @_;
+    my $channel = DXChannel::get($call) or return 0;
+    return 0 unless $channel->isa('Web::UserChannel');
+    my $owner = $channel->{web_owner} or return 0;
+    return 0 unless ($owner->{web_role} || '') =~ /\A(?:dxweb|dxweb-admin)\z/
+        && ($owner->{web_auth} || '') eq 'dxspider';
+    my $owned = $owner->{web_users}{$call} or return 0;
+    return 0 unless ($owned->{auth_source} || '') eq 'dxspider'
+        && $owned->{channel} && $owned->{channel} == $channel
+        && defined($owned->{generation}) && defined($channel->{web_generation})
+        && $owned->{generation} == $channel->{web_generation}
+        && !$channel->{web_released} && !$channel->{web_disconnecting};
+    return 1 if $channel->{web_credential_revoked}++;
+    if ($origin && $origin == $channel) {
+        # A direct registration request can coexist with an older asynchronous
+        # console command. Invalidate that command now, while preserving the
+        # response of a synchronous self-issued credential command.
+        if ($channel->{_async_pending}) {
+            $channel->{_web_command_generation} = ($channel->{_web_command_generation} || 0) + 1;
+            $channel->{_async_pending} = 0;
+            delete @{$channel}{qw(_web_command_capture _web_command_output _command_returned _async_completion _web_command_display
+                       _web_command_recall _web_command_display_set)};
+        }
+        Mojo::IOLoop->next_tick(sub {
+            my $current = DXChannel::get($call);
+            $channel->disconnect if $current && $current == $channel
+                && !$channel->{web_released};
+        });
+    } else {
+        $channel->disconnect;
+    }
+    return 1;
+}
+
 # Resolve a WC-owned logical user into its permanent command channel.
 sub _actor_for_call
 {
@@ -1680,7 +1761,8 @@ sub _actor_for_call
 		unless defined $owned->{generation} && defined $channel->{web_generation}
 		&& $owned->{generation} == $channel->{web_generation}
 		&& $channel->{web_owner} && $channel->{web_owner} == $self
-		&& !$channel->{web_released} && !$channel->{web_disconnecting};
+		&& !$channel->{web_released} && !$channel->{web_disconnecting}
+        && !$channel->{web_credential_revoked};
 
 	return (undef, $call, 'not_present')
 		unless $main::routeroot->is_user($call);
@@ -1757,6 +1839,10 @@ sub _registration_admin
 	return (undef, 'not_authenticated') unless $owned->{authenticated};
 	return (undef, 'password_required') unless $owned->{password_used};
 	return (undef, 'admin_privilege_required') unless ($owned->{priv} || 0) >= $minimum_priv;
+	my ($actor, undef, $err) = $self->_actor_for_call($call);
+	return (undef, $err) unless $actor;
+	return (undef, 'admin_privilege_required')
+		unless $actor->priv >= $minimum_priv && $actor->user->priv >= $minimum_priv;
 	return ($call, undef);
 }
 
@@ -1982,14 +2068,13 @@ sub _profile_request
                 $new !~ /[\x00-\x20\x7f]/ && length($stored) && $old eq $stored) {
             $self->_error($id,'profile','password_verification_failed'); return;
         }
-        $user->passwd($new);
-        $user->put();
-        my $persisted = DXUser::get_current($call);
-        unless ($persisted && ($persisted->passwd || '') eq $new) {
+        my ($saved, $changed) = $user->change_password($new);
+        unless ($saved) {
             $self->_error($id,'profile','update_not_persisted'); return;
         }
         dbg("web: Web profile password changed for $call") if isdbg('web');
         $self->_response($id,'ok','profile',{call=>$call, action=>'password'});
+        revoke_password_session($call) if $changed;
         return;
     } elsif ($action ne 'get') {
         $self->_error($id,'profile','invalid_action'); return;
@@ -2097,16 +2182,18 @@ sub _command_request
         my $current = $web && $web->isa('Web') &&
             $web->_web_command_session_current(
                 $call, $generation, $user_generation, $done_channel);
+        my %presentation = (command_display => $done_channel->{_web_command_display},
+                            command_recall => $done_channel->{_web_command_recall} || 0);
         my @messages = $done_channel->web_command_end();
         return unless $current;
         $web->_web_refresh_all_filters();
-        $web->_response($id, 'ok', 'command', {call => $call, messages => \@messages});
+        $web->_response($id, 'ok', 'command', {call => $call, messages => \@messages, %presentation});
     });
 
     my (@returned, $ok);
     $ok = eval { @returned = $channel->run_cmd($command); 1 };
     unless ($ok) {
-        LogDbg('err', "Web $self->{call}: command failed: $@");
+        LogDbg('err', "Web $self->{call}: command failed (details suppressed)");
         $channel->web_command_end();
         return unless $self->_web_command_session_current(
             $call, $generation, $user_generation, $channel);
@@ -2122,11 +2209,13 @@ sub _command_request
     $channel->{_command_returned} = [@returned];
     return if $channel->async_pending;
 
+    my %presentation = (command_display => $channel->{_web_command_display},
+                        command_recall => $channel->{_web_command_recall} || 0);
     my @messages = $channel->web_command_end();
     return unless $self->_web_command_session_current(
         $call, $generation, $user_generation, $channel);
     $self->_web_refresh_all_filters();
-    $self->_response($id, 'ok', 'command', {call => $call, messages => \@messages});
+    $self->_response($id, 'ok', 'command', {call => $call, messages => \@messages, %presentation});
 }
 
 # Fixed WebCluster actions share the permanent channel and the same
@@ -2240,10 +2329,17 @@ sub normal
 {
 	my ($self, $line) = @_;
 
+    # Bound decoded input also before role negotiation. Msg's pre-line buffer
+    # is intentionally unchanged; this is not a pre-framing limit.
+    if (bytes::length($line) > $web_input_max) {
+        LogDbg('err', "Web $self->{call}: oversized input; disconnecting");
+        $self->disconnect unless $self->{disconnecting};
+        return;
+    }
 	# Before WebCluster negotiation, preserve Dirk's existing Web/CLI behaviour.
 	unless ($self->is_webcluster) {
 		local $@;
-		my $req = $line =~ /^\s*\{/ ? $json->decode($line) : undef;
+		my $req = $line =~ /^\s*\{/ ? eval { $json->decode($line) } : undef;
 
 		if ($req && ref $req eq 'HASH' && ($req->{type} || '') eq 'hello' &&
 			(($req->{role} || '') eq 'webcluster' || ($req->{role} || '') eq 'dxweb' || ($req->{role} || '') eq 'dxweb-admin')) {
@@ -2275,6 +2371,35 @@ sub normal
 				return;
 			}
 
+			if ($role eq 'webcluster' && ($web_external_policy eq 'disabled' ||
+			    ($web_external_policy eq 'local' && !$self->_admin_peer_is_loopback))) {
+				$self->_send_json({type=>'hello',role=>$role,version=>$version,status=>'error',error=>'external_role_forbidden'});
+				return;
+			}
+            if ($role eq 'webcluster' && $web_external_policy eq 'hmac') {
+                # Consume the nonce before validation. A proof cannot be retried
+                # or used on a replacement channel, even after failed validation.
+                if ($version != 2) {
+                    $self->_send_json({type=>'hello',role=>$role,version=>$version,status=>'error',error=>'external_hmac_requires_v2'});
+                    return;
+                }
+                if (!exists $req->{proof}) {
+                    my $challenge = eval { DXWeb::Admission::external_challenge() };
+                    unless ($challenge) {
+                        $self->_send_json({type=>'hello',role=>$role,version=>$version,status=>'error',error=>'external_auth_unavailable'});
+                        return;
+                    }
+                    $self->{web_external_challenge}=$challenge;
+                    $self->_send_json({type=>'hello',role=>$role,version=>$version,status=>'challenge',auth=>'hmac-sha256',nonce=>$challenge->{nonce}});
+                    return;
+                }
+                my $challenge=delete $self->{web_external_challenge};
+                unless (DXWeb::Admission::external_proof_ok($challenge,$web_external_key,$req->{proof})) {
+                    $self->_send_json({type=>'hello',role=>$role,version=>$version,status=>'error',error=>'external_auth_failed'});
+                    return;
+                }
+            }
+            delete $self->{web_external_challenge};
 			$self->{web_role} = $role;
 			$self->{web_auth} = $expected_auth;
 			$self->{web_version} = $version;
@@ -2298,7 +2423,7 @@ sub normal
 		return $self->SUPER::normal($line);
 	}
 
-	my $req = $json->decode($line);
+	my $req = eval { $json->decode($line) };
 
 	unless ($req && ref $req eq 'HASH') {
 		$self->_send_json({
@@ -2310,7 +2435,7 @@ sub normal
 	}
 
 	my $id = $req->{id};
-	my $type = lc($req->{type} || '');
+	my $type = defined($req->{type}) && !ref($req->{type}) && $req->{type} =~ /\A[a-zA-Z_]{1,64}\z/ ? lc($req->{type}) : '';
 
 	unless (defined $id && !ref $id && length "$id") {
 		$self->_send_json({

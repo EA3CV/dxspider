@@ -25,6 +25,7 @@ use DXWeb::TurnstileGate;
 use lib "$FindBin::Bin/../perl";
 use DXWeb::Admission;
 use JSON::PP ();
+use Encode ();
 
 
 # Session policy shared with DXWeb Admin (read-only in this process).
@@ -85,6 +86,13 @@ $SIG{HUP} = 'IGNORE';
 my $DXS_HOST          = $ENV{DXS_HOST}          // '127.0.0.1';
 my $DXS_PORT          = $ENV{DXS_PORT}          // 27754;
 my $RECONNECT         = $ENV{RECONNECT_SEC}     // 3;
+my $DXS_OUTBOUND_MAX = 512 * 1024;
+my $DXS_FRAME_MAX = 256 * 1024;
+# Preserve local nginx deployments; direct installations may disable header trust.
+my $TRUST_LOCAL_PROXY = $ENV{DXWEB_TRUST_LOOPBACK_PROXY} // 1;
+die 'DXWEB_TRUST_LOOPBACK_PROXY must be 0 or 1' unless $TRUST_LOCAL_PROXY =~ /\A[01]\z/;
+my $CSP_ENFORCE = $ENV{DXWEB_CSP_ENFORCE} // 0;
+die 'DXWEB_CSP_ENFORCE must be 0 or 1' unless $CSP_ENFORCE =~ /\A[01]\z/;
 my $MAX_INPUT_BYTES   = $ENV{MAX_INPUT_BYTES}   // 262144;
 my $MAX_HISTORY       = $ENV{MAX_HISTORY}       // 250;
 my $MAX_HISTORY_BYTES = $ENV{MAX_HISTORY_BYTES} // 524288;
@@ -119,6 +127,12 @@ my $ORPHAN_AUTH_TIMEOUT_SEC = $ENV{ORPHAN_AUTH_TIMEOUT_SEC} // 120;
 my $WS_PING_INTERVAL_SEC = $ENV{WS_PING_INTERVAL_SEC} // 30;
 my $WS_PONG_GRACE_SEC    = $ENV{WS_PONG_GRACE_SEC}    // 90;
 
+# Security headers also apply to static files and handshake responses.
+app->max_request_size(262144);
+hook before_dispatch => sub($c) {
+    my $headers=DXWeb::Admission::security_headers(0,$CSP_ENFORCE);
+    $c->res->headers->header($_ => $headers->{$_}) for keys %$headers;
+};
 app->static->paths->[0] = app->home->rel_file('public');
 app->secrets( [ $ENV{DXWEB_SECRET} // 'dxspider-dxweb-v2' ] );
 
@@ -172,7 +186,7 @@ my ( %clients,       %pending );
 my ( @history,       @fanout );
 my ( $history_bytes, $fanout_bytes, $fanout_scheduled ) = ( 0, 0, 0 );
 my %counters = map { $_ => 0 }
-  qw(human rbn ann wwv wcy wx total reconnects input_overflow fanout_dropped ws_sent ws_dropped ws_slow_disconnects replay_pauses replay_stalls replay_completed auth_ok auth_failed commands);
+  qw(human rbn ann wwv wcy wx total reconnects input_overflow transport_output_overflow fanout_dropped ws_sent ws_dropped ws_slow_disconnects replay_pauses replay_stalls replay_completed auth_ok auth_failed commands);
 my $last_feed_at;
 
 sub ws_stream($tx) {
@@ -367,11 +381,21 @@ sub push_feed( $kind, $raw ) {
     history_add( { %$o, _targets => $targets }, $j );
     queue_fanout( $kind, $j, $targets );
 }
-sub send_line($l) { return unless $stream; $stream->write( $l . "\n" ) }
+sub send_line($l) {
+    my $s=$stream or return 0;
+    my $n=length($l)+1; # ASCII protocol, including the terminating newline
+    unless (DXWeb::Admission::transport_can_write($s,$n,$DXS_OUTBOUND_MAX,$DXS_FRAME_MAX)) {
+        ++$counters{transport_output_overflow};
+        $s->close; # fail closed: existing close handler reconciles all requests
+        return 0;
+    }
+    $s->write($l."\n");
+    return 1;
+}
 
 sub send_dxs($o) {
     return unless $state{web_call};
-    send_line( 'I' . $state{web_call} . '|' . encode_json($o) );
+    send_line( 'I' . $state{web_call} . '|' . JSON::PP->new->ascii(1)->encode($o) );
 }
 
 sub has_pending_action( $cid, $action ) {
@@ -413,7 +437,9 @@ sub dxs_request( $cid, $action, $o ) {
         client     => $cid,
         action     => $action,
         created_at => time,
-        call       => ( $action eq 'auth' ? $o->{call} : undef )
+        call       => ( $action eq 'auth' ? $o->{call} : undef ),
+        generation => ($clients{$cid} && $clients{$cid}{authenticated}
+                        ? $clients{$cid}{generation} : undef)
     };
     send_dxs($o);
     return $id;
@@ -547,6 +573,12 @@ sub replay_history( $id, $pos = 0 ) {
     weaken($pump);    # scheduled callbacks own the pump; no self-reference leak
 }
 
+sub request_session_current($cl, $p) {
+    return 1 unless defined $p->{generation};
+    return 0 unless $cl && $cl->{authenticated} && defined $cl->{generation};
+    return "$cl->{generation}" eq "$p->{generation}";
+}
+
 sub handle_response($msg) {
     my $id  = $msg->{id};
     my $p   = delete $pending{$id} or return;
@@ -568,7 +600,7 @@ sub handle_response($msg) {
         );
         return;
     }
-    return unless $cl;
+    return unless $cl && request_session_current($cl, $p);
     if ( $p->{action} eq 'auth' ) {
         if ( ( $msg->{status} // '' ) eq 'ok' ) {
             $cl->{authenticated} = 1;
@@ -648,21 +680,25 @@ sub handle_response($msg) {
         @chunks = ( [] ) unless @chunks;
         my $i = 0;
         my $send_chunk;
+        my $weak_chunk;
         $send_chunk = sub {
-            return unless $clients{$cid};
+            return unless $clients{$cid} && request_session_current($clients{$cid}, $p);
             my $json = encode_json(
                 {
                     type     => 'command_result',
                     status   => $msg->{status} // 'error',
                     messages => $chunks[$i],
+                    command_display => ($i == 0 ? $msg->{command_display} : undef),
+                    command_recall => ($i == 0 && $msg->{command_recall} ? \1 : \0),
                     error    => $msg->{error},
                     final    => ( $i == $#chunks ? \1 : \0 )
                 }
             );
             return unless ws_send_guarded( $cid, $json );
             $i++;
-            Mojo::IOLoop->timer( 0.02, $send_chunk ) if $i < @chunks;
+            Mojo::IOLoop->timer(0.02,$weak_chunk) if $i < @chunks && $weak_chunk;
         };
+        $weak_chunk=$send_chunk; weaken($weak_chunk);
         $send_chunk->();
         return;
     }
@@ -672,6 +708,7 @@ sub handle_response($msg) {
         if ($ok) {
             $cl->{authenticated} = 0;
             delete $cl->{call};
+            delete $cl->{generation};
             delete $cl->{registered};
             delete $cl->{password_used};
         }
@@ -810,7 +847,9 @@ sub handle_line($line) {
                     encode_json(
                         {
                             type   => 'session_evicted',
-                            reason => 'replaced'
+                            reason => (($m->{reason} // '') eq 'replaced' ? 'replaced'
+                                : ($m->{reason} // '') eq 'credential_changed' ? 'credential_changed'
+                                : 'authorization_revoked')
                         }
                     )
                 );
@@ -863,10 +902,9 @@ sub connect_dxs() {
             }
             $stream = $s;
             $s->timeout(0);
+            $s->high_water_mark($DXS_OUTBOUND_MAX);
             $buffer = '';
             set_state('tcp_connected');
-            send_line('A#WEB|dxweb enhanced');
-            set_state('wait_assignment');
             $s->on(
                 read => sub( $this, $bytes ) {
                     return unless $stream && $this == $stream;
@@ -883,6 +921,7 @@ sub connect_dxs() {
                         my $l = substr( $buffer, 0, $n, '' );
                         substr( $buffer, 0, 1, '' );
                         handle_line($l);
+                        return unless $stream && $this == $stream;
                     }
                 }
             );
@@ -892,9 +931,11 @@ sub connect_dxs() {
                     $stream  = undef;
                     $buffer  = '';
                     %pending = ();
-                    for my $id ( keys %clients ) {
-                        $clients{$id}{authenticated} = 0;
-                        delete $clients{$id}{call};
+                    for my $id (keys %clients) {
+                        my $cl=delete $clients{$id} or next;
+                        $admission->disconnect($cl->{ip});
+                        $cl->{authenticated}=0;
+                        eval { $cl->{tx}->finish(1012 => 'DXSpider connection lost') };
                     }
                     $counters{reconnects}++;
                     set_state( 'disconnected', 'DXSpider connection closed' );
@@ -907,6 +948,8 @@ sub connect_dxs() {
                     $this->close;
                 }
             );
+            set_state('wait_assignment');
+            send_line('A#WEB|dxweb enhanced');
         }
     );
 }
@@ -972,59 +1015,25 @@ any [qw(POST PUT PATCH DELETE)] => '/*whatever' => sub($c) {
 # Browser WebSocket handshake: reject cross-origin requests before allocating
 # a client slot. Nginx forwards the original Host header to Mojolicious.
 # Compare scheme, hostname and port, not suffixes or substring matches.
+sub websocket_peer($c) {
+    my $tx=$c->tx;
+    my $http=$tx->is_websocket ? $tx->handshake : $tx;
+    return $http->original_remote_address;
+}
 sub websocket_origin_allowed($c) {
-    my $origin = $c->req->headers->origin // '';
-    return 0 if !$origin || $origin eq 'null';
-    return 0 if $origin =~ /[\s,]/;
-    my $url = Mojo::URL->new($origin);
-    return 0 unless $url->scheme && $url->host;
-    return 0
-      if $url->userinfo
-      || $url->path->to_string ne ''
-      || defined( $url->query ) && $url->query->to_string ne ''
-      || defined( $url->fragment );
-    my $host = $c->req->headers->host // '';
-    return 0 unless $host;
-    my $expected_scheme = $c->req->is_secure ? 'https' : 'http';
-
-    # Only the trusted local reverse proxy may supply X-Forwarded-Proto.
-    my $remote = $c->tx->remote_address // '';
-    if ( $remote eq '127.0.0.1' || $remote eq '::1' ) {
-        my $forwarded = $c->req->headers->header('X-Forwarded-Proto') // '';
-        $expected_scheme = lc($forwarded) if $forwarded =~ /\Ahttps?\z/i;
-    }
-    return 0 unless lc( $url->scheme ) eq $expected_scheme;
-    my $authority = lc( $url->host );
-    $authority = "[$authority]" if $authority =~ /:/;
-    $authority .= ':' . $url->port if defined $url->port;
-
-    # Explicit default ports are equivalent to their implicit form.
-    my $expected = lc($host);
-    $authority =~ s/:443\z// if $expected_scheme eq 'https';
-    $authority =~ s/:80\z//  if $expected_scheme eq 'http';
-    $expected  =~ s/:443\z// if $expected_scheme eq 'https';
-    $expected  =~ s/:80\z//  if $expected_scheme eq 'http';
-    return $authority eq $expected;
+    my $h=$c->req->headers;
+    my $s=ws_stream($c->tx) or return 0;
+    my $handle=$s->handle or return 0;
+    my $secure=$handle->isa('IO::Socket::SSL') ? 1 : 0;
+    return DXWeb::Admission::origin_allowed($h->origin,$h->host,$secure,
+        websocket_peer($c),$h->header('X-Forwarded-Proto'),$TRUST_LOCAL_PROXY);
 }
 
 # Only Nginx on loopback may supply the browser address. Never trust
 # X-Forwarded-For from an arbitrary WebSocket client (or its first hop).
 sub websocket_client_ip($c) {
-    my $remote = $c->tx->remote_address // '';
-    $remote =~ s/^::ffff://i;
-    if ( $remote eq '127.0.0.1' || $remote eq '::1' ) {
-        my $real = $c->req->headers->header('X-Real-IP') // '';
-        if (
-               $real
-            && $real !~ /[\s,]/
-            && (   defined inet_pton( AF_INET, $real )
-                || defined inet_pton( AF_INET6, $real ) )
-          )
-        {
-            return $real;
-        }
-    }
-    return $remote;
+    return DXWeb::Admission::client_ip(websocket_peer($c),
+        $c->req->headers->header('X-Real-IP'),$TRUST_LOCAL_PROXY);
 }
 
 websocket '/ws' => sub($c) {
@@ -1039,6 +1048,7 @@ websocket '/ws' => sub($c) {
     }
     my $id = $next_client_id++;
     my $tx = $c->tx;
+    $tx->max_websocket_size($MAX_WS_MSG_BYTES);
     my $s  = ws_stream($tx);
     unless ( $s
         && $s->can('high_water_mark')
@@ -1050,8 +1060,7 @@ websocket '/ws' => sub($c) {
     }
     $s->high_water_mark($WS_HIGH_WATER);
     my $ip = websocket_client_ip($c);
-    $ip =~ s/^::ffff://i;
-    unless ( $admission->connect($ip) ) {
+    unless ( length($ip) && $admission->connect($ip) ) {
         $c->finish( 1013 => 'per-IP connection limit' );
         return;
     }
@@ -1079,8 +1088,7 @@ websocket '/ws' => sub($c) {
         $WS_PING_INTERVAL_SEC => sub {
             return unless exists $clients{$id};
             if (   !$clients{$id}{authenticated}
-                && time - $clients{$id}{opened_at} > $WS_UNVERIFIED_SEC
-                && !$clients{$id}{turnstile_ok} )
+                && time - $clients{$id}{opened_at} > $WS_UNVERIFIED_SEC )
             {
                 $c->finish( 1008 => 'authentication deadline' );
                 return;
@@ -1109,14 +1117,28 @@ websocket '/ws' => sub($c) {
     # History is replayed only after an accepted login.
     $c->on(
         message => sub( $c, $raw ) {
-            if ( length($raw) > $MAX_WS_MSG_BYTES ) {
+            return unless $clients{$id} && !$clients{$id}{closing};
+            my $octets = eval { Encode::encode('UTF-8', $raw,
+                Encode::FB_CROAK() | Encode::LEAVE_SRC()) };
+            if ($@ || !defined $octets) {
+                $c->finish(1007 => 'invalid message encoding');
+                return;
+            }
+            if ( length($octets) > $MAX_WS_MSG_BYTES ) {
                 $c->finish( 1009 => 'message too large' );
                 return;
             }
             my $m;
-            eval { $m = decode_json $raw };
-            return if $@ || ref $m ne 'HASH';
-            my $t = lc( $m->{type} // '' );
+            eval { $m = decode_json $octets };
+            if ($@ || ref $m ne 'HASH') {
+                $c->finish(1007 => 'invalid JSON message');
+                return;
+            }
+            if (!defined($m->{type}) || ref($m->{type}) || $m->{type} !~ /\A[a-zA-Z_]{1,64}\z/) {
+                $c->finish(1007 => 'invalid message type');
+                return;
+            }
+            my $t = lc($m->{type});
             if (operator_idle_expired($clients{$id}, 'dxweb')) {
                 $c->finish(1008 => 'operator idle timeout');
                 return;
@@ -1434,7 +1456,7 @@ websocket '/ws' => sub($c) {
         finish => sub {
             Mojo::IOLoop->remove($idle_timer);
             Mojo::IOLoop->remove($heartbeat);
-            $turnstile_gate->release($id);
+            # Reservation is released by the actual Siteverify completion.
             my $cl = delete $clients{$id};
             $admission->disconnect( $cl->{ip} ) if $cl;
             if ( $cl && $cl->{authenticated} && $state{state} eq 'ready' ) {
@@ -1448,8 +1470,9 @@ websocket '/ws' => sub($c) {
                 );
             }
             for my $rid ( keys %pending ) {
-                next unless $pending{$rid}{client} == $id;
-                if ( ( $pending{$rid}{action} // '' ) eq 'auth' ) {
+                my $entry=$pending{$rid} or next;
+                next unless defined($entry->{client}) && $entry->{client} == $id;
+                if ( ( $entry->{action} // '' ) eq 'auth' ) {
                     cancel_pending_auth($rid);
                 }
                 else {

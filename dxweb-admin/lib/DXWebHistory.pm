@@ -2002,7 +2002,7 @@ sub _history_collect_safe_files {
     my @out;
     if ( -f $path ) {
         my ($name) = $path =~ m{/([^/]+)$};
-        return () if _history_active_basename( $family, $year, $name );
+        return () if $name =~ /\A\.dxweb-gzip-/ || _history_active_basename( $family, $year, $name );
         return ($rel);
     }
     return () unless -d $path;
@@ -2014,7 +2014,7 @@ sub _history_collect_safe_files {
                 die "symlink_rejected:$_" if -l _;
                 return unless -f _;
                 my ($name) = $_ =~ m{/([^/]+)$};
-                return if _history_active_basename( $family, $year, $name );
+                return if $name =~ /\A\.dxweb-gzip-/ || _history_active_basename( $family, $year, $name );
                 my $r = $_;
                 $r =~ s/^\Q$root\E\///;
                 push @out, $r;
@@ -2026,36 +2026,64 @@ sub _history_collect_safe_files {
     return @out;
 }
 
+# Snapshot identity and metadata from lstat/fstat. nlink==1 prevents
+# compress/delete of hard-linked files (and copying unrelated content).
+sub _history_file_identity {
+    my (@st)=@_;
+    return unless @st && ($st[2] & 0170000)==0100000 && $st[3]==1;
+    return join(':',@st[0,1,2,3,4,5,7,9,10]);
+}
 sub _gzip_file_safe {
-    my ( $src, $dst, $label ) = @_;
+    my ($src,$dst,$label,$expected)=@_;
     require Fcntl;
     require IO::Compress::Gzip;
-    my $nofollow = eval { Fcntl::O_NOFOLLOW() } || 0;
-    my ( $in, $out );
-    sysopen( $in, $src, Fcntl::O_RDONLY() | $nofollow )
-      or die "compress_open_failed:$label:$!";
-    my @before = stat($in);
-    die "compress_stat_failed:$label" unless @before;
-    sysopen( $out, $dst,
-        Fcntl::O_WRONLY() | Fcntl::O_CREAT() | Fcntl::O_EXCL() | $nofollow,
-        0600 )
-      or die "compress_create_failed:$label.gz:$!";
-    my $ok    = IO::Compress::Gzip::gzip( $in => $out, -Level => 9 );
-    my $gzerr = $IO::Compress::Gzip::GzipError;
-    close($out) or $ok = 0;
-    close($in);
-    unless ($ok) { unlink($dst); die "compress_failed:$label:$gzerr" }
-    my @after = lstat($src);
-
-    unless ( @after
-        && !-l _
-        && $after[0] == $before[0]
-        && $after[1] == $before[1] )
-    {
-        unlink($dst);
-        die "compress_source_changed:$label";
+    require File::Temp;
+    require File::Basename;
+    my $nofollow=Fcntl::O_NOFOLLOW();
+    sysopen(my $in,$src,Fcntl::O_RDONLY()|Fcntl::O_NONBLOCK()|$nofollow)
+        or die "compress_open_failed:$label:$!";
+    my $identity=_history_file_identity(stat($in));
+    die "compress_stat_failed:$label" unless defined $identity;
+    die "compress_source_changed:$label" if defined($expected) && $identity ne $expected;
+    my ($out,$tmp)=File::Temp::tempfile('.dxweb-gzip-XXXXXX',DIR=>File::Basename::dirname($dst),UNLINK=>0);
+    my @temp_stat=stat($out);
+    my $published=0;
+    my $same_inode=sub {
+        my ($path)=@_;
+        my @st=lstat($path);
+        return @st && !-l _ && $st[0]==$temp_stat[0] && $st[1]==$temp_stat[1];
+    };
+    my ($family,$year)=split m{/},$label,3;
+    my ($name)=$label =~ m{/([^/]+)\z};
+    my $source_current=sub {
+        my $now=_history_file_identity(lstat($src));
+        return defined($now) && $now eq $identity && !_history_active_basename($family,$year,$name);
+    };
+    my $ok=eval {
+        IO::Compress::Gzip::gzip($in=>$out,-Level=>9) or die "compress_failed:$label";
+        close($out) or die "compress_close_failed:$label";
+        close($in) or die "compress_input_close_failed:$label";
+        die "compress_source_changed:$label" unless $source_current->();
+        die "compress_temp_changed:$label" unless $same_inode->($tmp);
+        link($tmp,$dst) or die "compress_publish_failed:$label:$!";
+        $published=1;
+        die "compress_destination_changed:$label" unless $same_inode->($dst);
+        die "compress_temp_cleanup_failed:$label" unless $same_inode->($tmp) && unlink($tmp);
+        # Recheck source immediately before deletion. This does not claim to
+        # eliminate pathname races with an untrusted local writer.
+        die "compress_source_changed:$label" unless $source_current->();
+        die "compress_destination_changed:$label" unless $same_inode->($dst);
+        unlink($src) or die "compress_unlink_failed:$label:$!";
+        1;
+    };
+    my $err=$@;
+    unless ($ok) {
+        close($out) if defined(fileno($out));
+        close($in) if defined(fileno($in));
+        unlink($tmp) if $same_inode->($tmp);
+        unlink($dst) if $published && $same_inode->($dst);
+        die $err;
     }
-    unlink($src) or do { unlink($dst); die "compress_unlink_failed:$label:$!" };
     return 1;
 }
 
@@ -2084,7 +2112,7 @@ sub limit_apply_async {
     $self->{limit_busy}=1;
     my ($path,$file)=@$self{qw(path limit_file)};
     my $sp=Mojo::IOLoop::Subprocess->new;
-    $sp->run(sub {
+    my $started=eval { $sp->run(sub {
         require DBI;
         my $db=DBI->connect("dbi:SQLite:dbname=$path",'','',{RaiseError=>1,PrintError=>0,AutoCommit=>1,sqlite_busy_timeout=>2000});
         $db->begin_work;
@@ -2114,7 +2142,12 @@ sub limit_apply_async {
         }
         $db->disconnect;
         return {limit=>0+$limit,deleted=>0+$remove};
-    },sub {my ($sp,$err,$r)=@_;$self->{limit_busy}=0;$self->{max_rows}=0+$limit unless $err;$cb->($err?"$err":undef,$r);Mojo::IOLoop->next_tick(sub{$self->_flush_async}) if @{$self->{queue}}});
+    },sub {my ($sp,$err,$r)=@_;$self->{limit_busy}=0;$self->{max_rows}=0+$limit unless $err;$cb->($err?"$err":undef,$r);Mojo::IOLoop->next_tick(sub{$self->_flush_async}) if @{$self->{queue}}}); 1; };
+    unless ($started) {
+        $self->{limit_busy}=0;
+        $cb->('history_apply_launch_failed',undef);
+        Mojo::IOLoop->next_tick(sub{$self->_flush_async}) if @{$self->{queue}};
+    }
 }
 
 sub maintenance_async {
@@ -2228,6 +2261,32 @@ sub maintenance_async {
     );
 }
 
+sub _history_cancel_pipe {
+    require IO::Select;
+    pipe(my $reader,my $writer) or die 'history_cancel_pipe_failed';
+    my $cancel=sub {
+        return unless defined fileno($writer);
+        local $SIG{PIPE}='IGNORE';
+        my $n;
+        do { $n=syswrite($writer,"x",1); } while (!defined($n) && $!{EINTR});
+        close $writer;
+    };
+    my $worker=sub {
+        close $writer if defined fileno($writer);
+        my $select=IO::Select->new($reader);
+        my $cancelled=0;
+        return sub {
+            return 1 if $cancelled;
+            return 0 unless $select->can_read(0);
+            my $n=sysread($reader,my $byte,1);
+            return 0 if !defined($n) && $!{EINTR};
+            $cancelled=1; # signal, EOF or read error: stop before next mutation
+            return 1;
+        };
+    };
+    return ($cancel,$worker);
+}
+
 sub history_maintenance_action_async {
     my ( $self, %opt ) = @_;
     my $cb = delete $opt{cb};
@@ -2240,14 +2299,20 @@ sub history_maintenance_action_async {
     return $cb->( 'invalid_targets', undef )
       unless ref($ids) eq 'ARRAY' && @$ids && @$ids <= 100;
     my $root = $self->{local_data_root};
+    my ($cancel,$worker)=_history_cancel_pipe();
     my $sp   = Mojo::IOLoop::Subprocess->new;
     $sp->run(
         sub {
+            my $is_cancelled=$worker->();
+            my @results;
+            my $result=sub { return {schema_version=>5,collected_at=>time,action=>$action,results=>\@results,cancelled=>$_[0]?1:0}; };
             my @families = qw(debug log spots wcy wwv);
             my %family   = map { $_ => 1 } @families;
             my @targets;
             my %seen;
+            my %batch_files;
             for my $id (@$ids) {
+                return $result->(1) if $is_cancelled->();
                 die 'invalid_target' unless defined $id && !ref $id;
                 next if $seen{$id}++;
                 my ( $kind, $year, $fam, $tail ) = split /:/, $id, 4;
@@ -2298,6 +2363,7 @@ sub history_maintenance_action_async {
                 my %f;
                 @files = grep { !$f{$_}++ } @files;
                 die "active_item_only:$id" unless @files;
+                @files = grep { !$batch_files{$_}++ } @files;
                 push @targets,
                   { id => $id, year => 0 + $year, files => \@files };
             }
@@ -2305,12 +2371,14 @@ sub history_maintenance_action_async {
  # Full batch preflight before the first destructive mutation.  This cannot make
  # filesystem operations transactional, but predictable missing/replaced targets
  # and gzip collisions fail before any selected file is changed.
+            my %identities;
             for my $t (@targets) {
                 for my $rel ( @{ $t->{files} } ) {
+                    return $result->(1) if $is_cancelled->();
                     my $p  = _history_assert_no_symlink_path( $root, $rel );
-                    my @st = lstat($p);
-                    die "target_changed_before_action:$rel"
-                      unless @st && !-l _ && -f _;
+                    my $identity=_history_file_identity(lstat($p));
+                    die "target_changed_before_action:$rel" unless defined $identity;
+                    $identities{$rel}=$identity;
                     if ( $action eq 'compress' && $rel !~ /\.gz\z/i ) {
                         my $dest = "$p.gz";
                         die "compressed_target_exists:$rel.gz"
@@ -2318,17 +2386,23 @@ sub history_maintenance_action_async {
                     }
                 }
             }
-            my @results;
             for my $t (@targets) {
+                return $result->(1) if $is_cancelled->();
+                my $stopped=0;
                 if ( $action eq 'compress' ) {
                     my ( @compressed, @skipped );
                     for my $rel ( @{ $t->{files} } ) {
+                        if ($is_cancelled->()) { $stopped=1; last; }
                         my $p = _history_assert_no_symlink_path( $root, $rel );
-                        die "target_changed_during_action:$rel" unless -f $p;
+                        my $identity=_history_file_identity(lstat($p));
+                        die "target_changed_during_action:$rel" unless defined($identity) && $identity eq $identities{$rel};
+                        my ($family, $year) = split m{/}, $rel, 3;
+                        my ($name) = $rel =~ m{/([^/]+)\z};
+                        die "active_item:$rel" if _history_active_basename($family, $year, $name);
                         if ( $p =~ /\.gz\z/i ) { push @skipped, $rel; next }
                         my $dest = "$p.gz";
                         die "compressed_target_exists:$rel.gz" if -e $dest;
-                        _gzip_file_safe( $p, $dest, $rel );
+                        _gzip_file_safe( $p, $dest, $rel, $identities{$rel} );
                         die "compress_output_missing:$rel.gz" unless -f $dest;
                         my $new = $rel . '.gz';
                         push @compressed, { from => $rel, to => $new };
@@ -2345,10 +2419,15 @@ sub history_maintenance_action_async {
                 else {
                     my @removed;
                     for my $rel ( @{ $t->{files} } ) {
+                        if ($is_cancelled->()) { $stopped=1; last; }
                         my $p = _history_assert_no_symlink_path( $root, $rel );
-                        die "target_changed_during_action:$rel" unless -f $p;
-                        my @before = lstat($p);
-                        die "delete_stat_failed:$rel" unless @before && !-l _;
+                        my $identity=_history_file_identity(lstat($p));
+                        die "target_changed_during_action:$rel" unless defined($identity) && $identity eq $identities{$rel};
+                        my ($family, $year) = split m{/}, $rel, 3;
+                        my ($name) = $rel =~ m{/([^/]+)\z};
+                        die "active_item:$rel" if _history_active_basename($family, $year, $name);
+                        my $before=_history_file_identity(lstat($p));
+                        die "delete_stat_failed:$rel" unless defined($before) && $before eq $identities{$rel};
                         unlink $p or die "delete_failed:$rel:$!";
                         push @removed, $rel;
                     }
@@ -2363,6 +2442,7 @@ sub history_maintenance_action_async {
                     }
                     for my $d ( sort { length($b) <=> length($a) } keys %dirs )
                     {
+                        if ($stopped || $is_cancelled->()) { $stopped=1; last; }
                         my $p = "$root/$d";
                         next unless -d $p && !-l $p;
                         rmdir $p;
@@ -2374,16 +2454,13 @@ sub history_maintenance_action_async {
                         removed => \@removed
                       };
                 }
+                return $result->(1) if $stopped;
             }
-            return {
-                schema_version => 5,
-                collected_at   => time,
-                action         => $action,
-                results        => \@results
-            };
+            return $result->(0);
         },
         sub { my ( $sp, $err, $r ) = @_; $cb->( $err ? "$err" : undef, $r ) }
     );
+    return $cancel;
 }
 
 1;

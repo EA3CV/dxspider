@@ -1,3 +1,29 @@
+30Nov26======================================================================
+1. Strengthened authentication, dynamic privilege enforcement and immediate
+   session revocation following password, privilege or registration changes.
+2. Improved credential persistence, Unicode support and protection of
+   sensitive information in debug logs and web command histories.
+3. Implemented transactional multi-SSID updates in DXReg, including recovery
+   from process interruptions and reconciliation of registration history with
+   SQLite.
+4. Hardened #WEB transport with bounded queues, backpressure, frame size
+   limits and optional HMAC-SHA256 authentication.
+5. Added concurrent connection limits and authentication rate limiting per
+   source IP address.
+6. Strengthened Origin validation and trusted proxy handling.
+7. Added HTTP security headers, CSP policies and Subresource Integrity (SRI)
+   verification for external JavaScript and CSS dependencies.
+8. Improved SSH terminal isolation, session lifecycle management and cleanup
+   of residual processes.
+9. Hardened maintenance operations with execution timeouts, cooperative
+   cancellation and concurrency control.
+10.Improved historical file deletion and compression safety, including
+   protection against symbolic links, hard links and operations on active periods.
+11.Fixed duplicate user login and logout notifications.
+12.Eliminated duplicate web user entries in Connections and Users.
+13.Excluded technical #WEB-n channels from the Online Users count in Overview.
+14.Validated slow-client isolation and transport saturation handling.
+   Updated DXWeb to version 4.0.7 and DXWeb Admin to version 2.0.20.
 27Nov26======================================================================
 1. Restrict session takeover to the local console and DXWeb Admin.
 2. Make duplicate login rejection logging optional via the duplogin debug.

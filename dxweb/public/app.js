@@ -37,7 +37,7 @@ if(window.matchMedia){const media=window.matchMedia('(prefers-color-scheme: dark
  if(media.addEventListener)media.addEventListener('change',()=>{if(themeChoice==='auto')themeApply('auto')});}
 
 function send(o){if(!(ws&&ws.readyState===WebSocket.OPEN))return false;ws.send(JSON.stringify(o));return true}
-function esc(v){return String(v??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function setCount(k,n){const e=document.querySelector(`[data-count="${k}"]`);if(e)e.textContent=String(n)}
 // Spot font preference is per authenticated callsign and per web application.
 const spotFontKeyBase='dxspider.dxweb.spotFont.';
@@ -160,8 +160,9 @@ function sysopDisconnect(reason='SYSOP'){
  clearSessionData();
  loginState(false);
  $('loginDialog').close();
- $('status').textContent=reason==='SYSOP'?'disconnected by SYSOP':'session replaced';
- $('sysopDisconnectDialog').querySelector('p').textContent=reason==='SYSOP'?'Disconnected by SYSOP':'Session replaced by another authenticated connection';
+ const message=reason==='SYSOP'?'Disconnected by SYSOP':reason==='replaced'?'Session replaced by another authenticated connection':reason==='credential_changed'?'Password changed or removed. Sign in again.':'Authorization revoked. Sign in again.';
+ $('status').textContent=message;
+ $('sysopDisconnectDialog').querySelector('p').textContent=message;
  $('sysopDisconnectDialog').showModal();
 }
 $('sysopDisconnectDialog').addEventListener('cancel',e=>e.preventDefault());
@@ -245,8 +246,8 @@ function clearSessionData(){
 }
 function connect(){
  const proto=location.protocol==='https:'?'wss':'ws'; ws=new WebSocket(`${proto}://${location.host}${new URL("./ws",location.href).pathname}`);
- ws.onmessage=e=>{try{handle(JSON.parse(e.data))}catch(err){console.error('dxweb message handler error',err,e.data);$('status').textContent='ui-error'}};
- ws.onclose=()=>{turnstilePassed=false;if(turnstileReady)window.turnstile.reset(turnstileWidget);logoutPending=false;$('loginSubmit').disabled=false;$('status').textContent='disconnected';clearSessionData();loginState(false);setTimeout(connect,2000)};
+ ws.onmessage=e=>{try{handle(JSON.parse(e.data))}catch(err){console.error('dxweb message handler failed');$('status').textContent='ui-error'}};
+ ws.onclose=()=>{takeoverLogin=null;turnstilePassed=false;if(turnstileReady)window.turnstile.reset(turnstileWidget);logoutPending=false;$('loginSubmit').disabled=false;$('status').textContent='disconnected';clearSessionData();loginState(false);setTimeout(connect,2000)};
 }
 function selectTab(id){
  activeTab=id; document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('active',b.dataset.tab===id));
@@ -267,7 +268,7 @@ $('loginForm').addEventListener('submit',e=>{
  $('loginSubmit').disabled=true;
  takeoverLogin={call,password:$('loginPass').value};
  if(turnstileEnabled && !turnstilePassed && (!turnstileReady || !window.turnstile || !window.turnstile.getResponse(turnstileWidget))){$('loginSubmit').disabled=false;$('loginError').textContent='Complete human verification before login.';return}
- if(!send({type:'auth',call,password:takeoverLogin.password,turnstile_token:turnstileEnabled&&!turnstilePassed?window.turnstile.getResponse(turnstileWidget):''})){$('loginSubmit').disabled=false;$('loginError').textContent='DXSpider connection is not ready';return}
+ if(!send({type:'auth',call,password:takeoverLogin.password,turnstile_token:turnstileEnabled&&!turnstilePassed?window.turnstile.getResponse(turnstileWidget):''})){takeoverLogin=null;$('loginSubmit').disabled=false;$('loginError').textContent='DXSpider connection is not ready';return}
  $('loginPass').value='';
 });
 function spotCancelPending(){const d=$('spotDialog');d.close();$('spotResult').textContent='';$('spotForm').reset()}
@@ -292,17 +293,23 @@ function dispatchNextPanelCommand(){
  const next=queuedPanelCommands[0];
  if(!send({type:'command',command:next.cmd}))return;
  queuedPanelCommands.shift();
- pendingCommandTargets.push(next.target);pendingCommandNames.push(next.cmd);
+ pendingCommandTargets.push(next.target);pendingCommandNames.push({display:"",echo:next.echo,seen:false});
 }
 
 function command(cmd,target='console'){
  if(!authenticated)return;
  cmd=cmd.trim();if(!cmd)return;
- if(!cmdHistory.length||cmdHistory[cmdHistory.length-1]!==cmd)cmdHistory.push(cmd);
- historyPos=cmdHistory.length;
- if(target==='console'){const line=document.createElement('div');line.className='consoleCommandLine';line.textContent=`> ${cmd}`;$('consoleOutput').appendChild(line);$('consoleOutput').scrollTop=$('consoleOutput').scrollHeight}
- queuedPanelCommands.push({cmd,target});
- dispatchNextPanelCommand();
+ let echo=null;
+ if(target==='console'){echo=document.createElement('div');echo.className='consoleCommandLine';echo.textContent='> [command submitted]';$('consoleOutput').appendChild(echo);$('consoleOutput').scrollTop=$('consoleOutput').scrollHeight}
+ queuedPanelCommands.push({cmd,target,echo});dispatchNextPanelCommand();
+}
+function receiveCommandPresentation(m){
+ const entry=pendingCommandNames[0];if(!entry)return '';
+ if(!entry.seen){entry.seen=true;entry.display=typeof m.command_display==='string'?m.command_display:'[REDACTED]';
+  if(entry.echo)entry.echo.textContent='> '+entry.display;
+  if(m.command_recall===true&&typeof m.command_display==='string'){if(cmdHistory.at(-1)!==entry.display)cmdHistory.push(entry.display);if(cmdHistory.length>200)cmdHistory.shift();historyPos=cmdHistory.length;}
+ }
+ return entry.display;
 }
 $('consoleForm').addEventListener('submit',e=>{e.preventDefault();const v=$('consoleCommand').value; $('consoleCommand').value='';command(v,'console')});
 $('filterForm').addEventListener('submit',e=>{e.preventDefault();const v=$('filterCommand').value;$('filterCommand').value='';command(v,'filters')});
@@ -710,7 +717,7 @@ function handle(m){
  if(m.type==='status'){if(sysopDisconnected){$('status').textContent='disconnected by SYSOP';return} $('status').textContent=m.state||'';if(m.node_call)$('nodeCall').textContent=m.node_call;if(m.authenticated===true)loginState(true,m);else if(m.authenticated===false&&!logoutPending)loginState(false);return}
  if(m.type==='logout_result'){logoutPending=false;if(m.status==='ok'){loginState(false);clearSessionData()}else notice(`Logout failed: ${m.error||'unknown error'}`);return}
  if(m.type==='session_evicted'){
-   sysopDisconnect('replaced');
+   sysopDisconnect(m.reason==='replaced'?'replaced':m.reason==='credential_changed'?'credential_changed':'authorization_revoked');
    return;
  }
  if(m.type==='auth'||m.type==='auth_result'){
@@ -738,7 +745,7 @@ function handle(m){
    const target=pendingCommandTargets[0]||activeTab;const t=responseText(m);
    if(logs[target]){if(t){for(const line of t.split('\n'))logs[target].push(line);if(logs[target].length>500)logs[target]=logs[target].slice(-500);renderLog(target)}}
    else{const out=target==='console'?$('consoleOutput'):document.querySelector(`#${target} .commandOutput`);if(out&&t){if(target==='console'){const block=document.createElement('div');block.className='consoleResponse';block.textContent=t;out.appendChild(block)}else out.textContent+=t+'\n';out.scrollTop=out.scrollHeight}}
-   const issued=pendingCommandNames[0]||'';
+   const issued=receiveCommandPresentation(m);
    const isFilterRead=target==='filters'&&/^show\/filter(?:\s|$)/i.test(issued);
    if(isFilterRead){if(!vfReadActive){vfReadActive=true;vfReadLines=[]}if(t)vfReadLines.push(...t.split('\n'))}
    if(m.final!==false){

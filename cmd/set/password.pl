@@ -27,8 +27,10 @@ if ($call) {
 	}
 	return (1, $self->msg('e29')) unless @args;
 	if ($ref = DXUser::get_current($call)) {
-		$ref->passwd($args[0]);
-		$ref->put();
+		my ($saved, $changed) = $ref->change_password($args[0]);
+		return (1, 'Password update failed') unless $saved;
+		Web::revoke_password_session($ref->call, $self)
+			if $changed && defined &Web::revoke_password_session;
 		push @out, $self->msg("password", $call);
 		Log('DXCommand', $self->call . " changed password for $call");
 	} else {
