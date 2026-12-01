@@ -47,6 +47,8 @@ sub dequeue
 			$conn->{linesin} += @lines;
 			$Msg::total_lines_in += @lines;
 			for (@lines) {
+				# The previous frame may have rejected or closed this connection.
+				last if $conn->{disconnecting} || $conn->{disable_read};
 				if (defined $_) {
 					s/\%([0-9A-F][0-9A-F])/chr(hex($1))/eg;
 				}

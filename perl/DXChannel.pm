@@ -565,7 +565,7 @@ sub disconnect
 	# the higher-level user/node disconnect hooks.
 	DXHealth::connection_down($self);
 	
-	$user->close($self->{startt}, $self->{hostname}) if defined $user;
+	$user->close($self->{startt}, $self->{hostname}, $self->{tml_local_sysop_console}) if defined $user;
 	$self->{conn}->disconnect if $self->{conn};
 	$self->del();
 }

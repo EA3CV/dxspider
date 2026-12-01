@@ -1,3 +1,11 @@
+01Dec26======================================================================
+1. Exempted the configured SYSOP ($myalias, priv == 9) from TML when
+   connecting through a trusted local connection.
+2. Prevented multiple TML penalties caused by queued messages following a
+   rejected connection, as well as duplicate connection history updates.
+3. Eliminated spurious connection history entries when TML penalties expire.
+4. Improved console.pl to display connection rejection reasons and
+   communication errors instead of silently exiting.
 30Nov26======================================================================
 1. Strengthened authentication, dynamic privilege enforcement and immediate
    session revocation following password, privilege or registration changes.

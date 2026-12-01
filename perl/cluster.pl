@@ -265,6 +265,8 @@ sub already_conn
 sub new_channel
 {
 	my ($conn, $msg) = @_;
+	# A rejected admission must not be re-entered by queued input.
+	return if $conn->{disconnecting} || $conn->{disable_read};
 	my ($sort, $call, $line) = DXChannel::decode_input(0, $msg);
 	return unless defined $sort;
 
@@ -458,13 +460,26 @@ sub new_channel
             DXChannel::get($call) && DXChannel::get($call) == $conn->{session_takeover_target} &&
             DXChannel::get($call)->is_user;
 
+        # Only the configured privileged SYSOP on the trusted internal
+        # loopback listener may bypass rapid reconnect throttling.
+        my $local_sysop_console = $conn->isa('IntMsg') &&
+            ($conn->{sort} || '') eq 'Incoming' && $sort eq 'A' &&
+            ($host eq '127.0.0.1' || $host eq '::1') &&
+            (($conn->sockhost || '') eq '127.0.0.1' || ($conn->sockhost || '') eq '::1') &&
+            $line =~ /^local(?:\s|$)/ && $call eq $myalias &&
+            $user && $user->is_user && ($user->priv || 0) == 9;
+
 		# If this user has a nextlogin time, is it > now?
-		if ($tmlinterval && $user && !$takeover) {
+		if ($tmlinterval && $user && !$takeover && !$local_sysop_console) {
 			my $nextlogin = $user->{nextlogin} || 0;
 			my $atmax = $user->{nextloginatmax} || 0;
 			my $n =  $user->{connlist} ? @{$user->{connlist}} : 0;
 			my $firstconn = 0;
+			# lastin also records local SYSOP console activity. Use the end
+			# of the counted connection history for TML, not that activity.
 			my $lastconn = $user->{lastin} || $systime;
+			$lastconn = $user->{connlist}->[-1]->[1] || $lastconn
+				if $call eq $myalias && $n;
 			if ($n >= $DXUser::maxconnlist) {
 				$firstconn = $user->connlist->[0]->[0] || 0;
 			} 
@@ -476,7 +491,11 @@ sub new_channel
 				my $diff = $systime - $nextlogin;
 				dbg(sprintf "$call on $host nextlogin max $call nextlogin %s still greater than systime %s ($diff secs), disconnect and wait", htime($nextlogin), htime($systime)) if isdbg('chan');
 				$user->close;
-				$conn->disconnect;
+				if ($conn->isa('IntMsg')) {
+					already_conn($conn, $call, "Login delayed until " . htime($nextlogin));
+				} else {
+					$conn->disconnect;
+				}
 				return;
 			} elsif ($nextlogin > $systime) {
 				my $l = $nextlogin - $systime;
@@ -491,9 +510,7 @@ sub new_channel
 				$user->close;
 				eval { DXHealth::connection_rapid_throttled($call); 1 };
 				LogDbg('*', sprintf("$call on $host nextlogin \$nextlogin > \$systime $call logging in too quickly, banned for $l seconds until %s CLOSING", htime($user->{nextlogin})));
-				$user->close;
 				already_conn($conn, $call, "new_channel nextlogin $call on $host is not allowed to login for another $l secs, disconnected" );
-				$conn->disconnect;
 				return;
 			} 	else {
 
@@ -504,14 +521,20 @@ sub new_channel
 					# in the list
 					my $diff = $lastconn - $firstconn; 
 					dbg(sprintf "$call on $host nextlogin check connlist $call nextlogin: %s first: %s last: %s av: $diff tmlinterval: $tmlinterval systime: %s", htime($nextlogin), htime($firstconn), htime($lastconn), htime($systime)) if isdbg('chan');
-					if ( $diff <  $tmlinterval) {
+					# A quiet interval after the last counted connection must not
+					# re-trigger an expired penalty from stale history.
+					if ($diff < $tmlinterval && $systime - $lastconn < $tmlinterval) {
 						my $l = $diff + $tmlinterval;
 						$user->nextlogin($l + $systime);
 						LogDbg('*', sprintf("$call on $host nextlogin $call  tmlinterval: $tmlinterval secs diff: $diff secs login delayed for $l secs till %s CLOSING", htime($user->nextlogin)));
 						#						already_conn($conn, $call, "new_channel nextlogin starting to exceed 3 attempts in $tmlinterval secs at $diff secs login delayed for $l secs till " . cldatetime($user->nextlogin));
 						$user->close;
 						$tmlinplay{$call} = $user->{nextlogin};
-						$conn->disconnect;
+						if ($conn->isa('IntMsg')) {
+							already_conn($conn, $call, "Login delayed until " . htime($user->{nextlogin}));
+						} else {
+							$conn->disconnect;
+						}
 						return;
 					}
 				}
@@ -635,6 +658,8 @@ sub new_channel
 			$dxchan = RBN->new($newcall, $conn, $user);
 		} elsif ($user->is_user) {
 			$dxchan = DXCommandmode->new($newcall, $conn, $user);
+			# Store the admission decision on the actual accepted channel.
+			$dxchan->{tml_local_sysop_console} = 1 if $local_sysop_console && $newcall eq $myalias;
 		} else {
 			die "Invalid sort of user on $call = $sort";
 		}
@@ -668,7 +693,7 @@ sub clear_tml_stuff
 			LogDbg('*', sprintf("clear_tml_stuff: $call with nextlogin at %s cleared at %s next possible at %s", htime($user->nextlogin), htime($systime), htime($nextpossible)) );
 			$user->{nextlogin} = 0;
 			$user->{nextloginatmax} = 0;
-			$user->close;
+			$user->put(preserve_lastseen => 1);
 			delete $tmlinplay{$call};
 		} else {
 		#	dbg(sprintf "nextlogin call: $call time: %s atmax: %s", htime($user->{nextlogin} || 0), htime($user->{nextuseratmax} || 0)) if isdbg('chan');

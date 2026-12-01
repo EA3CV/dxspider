@@ -815,12 +815,16 @@ sub close
 	my $self = shift;
 	my $startt = shift;
 	my $ip = shift;
-	# add a record to the connect list
+	my $skip_connlist = shift;
+	# Preserve last activity and persistence, but do not feed TML with
+	# trusted local SYSOP console sessions.
 	$self->{lastin} = $main::systime;
-	my $ref = [$self->{startt} || $startt, $main::systime];
-	push @$ref, $ip if $ip;
-	push @{$self->{connlist}}, $ref;
-	shift @{$self->{connlist}} if @{$self->{connlist}} > $maxconnlist;
+	unless ($skip_connlist) {
+		my $ref = [$self->{startt} || $startt, $main::systime];
+		push @$ref, $ip if $ip;
+		push @{$self->{connlist}}, $ref;
+		shift @{$self->{connlist}} if @{$self->{connlist}} > $maxconnlist;
+	}
 	$self->put();
 }
 
