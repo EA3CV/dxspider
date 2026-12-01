@@ -21,52 +21,159 @@ use JSON::PP;
 use Fcntl qw(:flock);
 use HTTP::Tiny;
 use POSIX qw(strftime);
+use Time::HiRes ();
 
-# Bounded stop: do not let a systemd stop timeout hold a transaction for 90s.
-# Never edit unit files while a stop is still pending.
+# Service operations shared by install and both recovery paths.
+# A missing unit is a valid stopped state, not a successful failed query.
+sub command_output {
+    my (@cmd) = @_;
+    open my $fh, '-|', @cmd or return (undef, 0);
+    local $/;
+    my $out = <$fh> // '';
+    my $ok = close $fh;
+    return ($out, $ok ? 1 : 0);
+}
+
+sub service_property {
+    my ($svc, $prop) = @_;
+    my ($value, $ok) = command_output('systemctl', 'show',
+        "--property=$prop", '--value', $svc);
+    return undef unless $ok;
+    chomp $value;
+    return $value;
+}
+
+sub service_stopped_or_absent {
+    my ($svc) = @_;
+    my $load = service_property($svc, 'LoadState') // '';
+    my $state = service_property($svc, 'ActiveState') // '';
+    return 0 unless ($load eq 'loaded' || $load eq 'not-found')
+        && $state eq 'inactive';
+    return service_has_no_jobs($svc);
+}
+
+sub service_has_no_jobs {
+    my ($svc) = @_;
+    my ($jobs, $ok) = command_output('systemctl', 'list-jobs', '--no-legend', '--no-pager');
+    return $ok && $jobs !~ /(?:^|\s)\Q$svc\E(?:\s|$)/m;
+}
+
 sub stop_service_bounded {
-    my ( $svc, $seconds ) = @_;
-    $seconds //= 15;
+    my ($svc, $seconds) = @_;
+    $seconds //= 30; # New Admin units allow 20s for their own stop.
+    return 1 if service_stopped_or_absent($svc);
     print STDERR "STOP REQUEST: $svc (limit ${seconds}s)\n";
-    system( 'systemctl', '--no-block', 'stop', $svc ) == 0 or return 0;
-    for ( 1 .. $seconds * 5 ) {
-        my $state =
-          `systemctl show --property=ActiveState --value $svc 2>/dev/null`;
-        chomp $state;
-        if ( $state eq 'inactive' ) {
-
-     # A stop job may still be queued; do not mutate unit files until it clears.
-            my $jobs = `systemctl list-jobs --no-legend --no-pager 2>/dev/null`;
-            return 1 unless $jobs =~ /\Q$svc\E/;
+    system('systemctl', '--no-block', 'stop', $svc) == 0
+        or return service_stopped_or_absent($svc);
+    my $deadline = Time::HiRes::clock_gettime(Time::HiRes::CLOCK_MONOTONIC()) + $seconds;
+    while (Time::HiRes::clock_gettime(Time::HiRes::CLOCK_MONOTONIC()) < $deadline) {
+        return 1 if service_stopped_or_absent($svc);
+        my $state = service_property($svc, 'ActiveState') // '';
+        if ($state eq 'failed' && service_has_no_jobs($svc)
+            && (service_property($svc, 'MainPID') // '') eq '0'
+            && (service_property($svc, 'ControlPID') // '') eq '0') {
+            # A failed process can remain in failed state after stop. Clear
+            # that state only after verifying no job or main/control process.
+            system('systemctl', 'reset-failed', $svc) == 0
+                or return 0;
+            return service_stopped_or_absent($svc);
         }
-        if ( $state eq 'failed' ) {
-            warn "STOP FAILED: $svc entered failed state\n";
-            return 0;
-        }
-        select( undef, undef, undef, 0.2 );
+        select(undef, undef, undef, 0.2);
     }
     warn "STOP TIMEOUT: $svc did not reach inactive within ${seconds}s\n";
     return 0;
 }
 
-# Verify a stopped unit without issuing a second stop after its unit file
-# has intentionally been removed by rollback. A queued job is never success.
-sub service_stopped_or_absent {
-    my ($svc) = @_;
-    my $load  = `systemctl show --property=LoadState --value $svc 2>/dev/null`;
-    my $load_rc = $?;
-    my $state =
-      `systemctl show --property=ActiveState --value $svc 2>/dev/null`;
-    my $state_rc = $?;
-    chomp( $load, $state );
-    return 0 if $load_rc || $state_rc;
-    return 0
-      unless ( $load eq 'not-found' && $state eq 'inactive' )
-      || ( $state eq 'inactive' && $load eq 'loaded' );
-    my $jobs = `systemctl list-jobs --no-legend --no-pager 2>/dev/null`;
-    return 0 if $?;
-    return $jobs !~ /\Q$svc\E/;
+sub restore_enabled_state {
+    my ($svc, $enabled) = @_;
+    my $load = service_property($svc, 'LoadState') // '';
+    return !$enabled && service_stopped_or_absent($svc) if $load eq 'not-found';
+    return 0 unless $load eq 'loaded';
+    my $current = service_property($svc, 'UnitFileState') // '';
+    return 1 if ($enabled && $current eq 'enabled')
+        || (!$enabled && $current eq 'disabled');
+    return 0 unless system('systemctl', $enabled ? 'enable' : 'disable', $svc) == 0;
+    $current = service_property($svc, 'UnitFileState') // '';
+    return $enabled ? $current eq 'enabled' : $current eq 'disabled';
 }
+
+sub restore_service_state {
+    my ($svc, $active, $enabled) = @_;
+    return 0 unless restore_enabled_state($svc, $enabled);
+    return service_stopped_or_absent($svc) unless $active;
+    return system('systemctl', 'start', $svc) == 0
+        && (service_property($svc, 'ActiveState') // '') eq 'active';
+}
+
+# Drop proxies only for our own listener checks, not for other applications.
+sub direct_http_get {
+    my ($url) = @_;
+    local %ENV = %ENV;
+    delete @ENV{qw(http_proxy HTTP_PROXY https_proxy HTTPS_PROXY all_proxy ALL_PROXY no_proxy NO_PROXY)};
+    return HTTP::Tiny->new(timeout => 5, verify_SSL => 1, max_redirect => 0,
+        max_size => 65536, proxy => undef, http_proxy => undef, https_proxy => undef)->get($url);
+}
+
+sub release_version {
+    my ($path) = @_;
+    my $v = read_file($path);
+    $v =~ s/\s+\z//;
+    die "Invalid version file: $path\n" unless $v =~ /\A\d+(?:\.\d+)+\z/;
+    return $v;
+}
+
+sub probe_service {
+    my ($svc, $url, $kind, $expected, $peer_expected) = @_;
+    my $reason = 'not attempted';
+    for (1 .. 8) {
+        sleep 1;
+        my $state = service_property($svc, 'ActiveState') // 'unknown';
+        if ($state ne 'active') { $reason = "service state=$state"; next; }
+        my $pid = service_property($svc, 'MainPID') // '';
+        unless ($pid =~ /\A[1-9]\d*\z/) { $reason = 'no MainPID'; next; }
+        my $r = eval { direct_http_get($url) };
+        unless ($r && $r->{success}) {
+            $reason = $r ? "HTTP " . ($r->{status} // '?') . ' ' . ($r->{reason} // '') : 'HTTP client exception';
+            # HTTP::Tiny 599 carries its local exception in content, not a remote body.
+            $reason .= ': ' . substr($r->{content} // '', 0, 240) if $r && ($r->{status} // 0) == 599;
+            next;
+        }
+        my $j = eval { decode_json($r->{content}) };
+        unless (ref($j) eq 'HASH') { $reason = 'invalid JSON object'; next; }
+        my ($running, $peer);
+        if ($kind eq 'admin') { $running = $j->{version}; }
+        elsif ($kind eq 'combined') {
+            $running = $j->{admin}{running} if ref($j->{admin}) eq 'HASH';
+            $peer = $j->{dxweb}{running} if ref($j->{dxweb}) eq 'HASH';
+        } else { $running = $j->{running}; }
+        unless (defined($running) && !ref($running) && $running =~ /\A\d+(?:\.\d+)+\z/
+            && (!defined($expected) || $running eq $expected)) {
+            $reason = 'missing or unexpected running version'; next;
+        }
+        if ($kind eq 'combined' && (!defined($peer) || ref($peer) || $peer !~ /\A\d+(?:\.\d+)+\z/
+            || (defined($peer_expected) && $peer ne $peer_expected))) {
+            $reason = 'DXWeb running version unavailable or unexpected'; next;
+        }
+        unless ((service_property($svc, 'MainPID') // '') eq $pid
+            && (service_property($svc, 'ActiveState') // '') eq 'active') {
+            $reason = 'service restarted during probe'; next;
+        }
+        print "HEALTH OK: $svc $url running=$running\n";
+        return 1;
+    }
+    # Do not log response bodies or arbitrary configuration values.
+    $reason =~ s/[\r\n\x00-\x1f]/ /g;
+    die "Health check failed: $url ($reason)\n";
+}
+
+sub service_diagnostics {
+    my ($svc) = @_;
+    warn "SERVICE DIAGNOSTICS (before recovery): $svc\n";
+    system('systemctl', 'show', '-p', 'LoadState', '-p', 'ActiveState', '-p', 'SubState',
+        '-p', 'Result', '-p', 'MainPID', '-p', 'ExecMainStatus', $svc);
+    system('journalctl', '-u', $svc, '-n', '30', '--no-pager');
+}
+
 my %o = (
     root       => '/spider',
     components => 'both',
@@ -93,7 +200,7 @@ GetOptions(
 ) or die "Invalid options\n";
 if ( $o{help} ) {
     print <<'HELP';
-DXWeb Installer v0.51
+DXWeb Installer v0.52
   --action plan|install|rollback|status    Default: plan
   --root /spider                    Installation root
   --components dxweb|admin|both     Default: both
@@ -157,7 +264,7 @@ if ( $o{action} eq 'rollback' ) {
       && ref( $m->{journal} ) eq 'ARRAY'
       && ref( $m->{initial_active} ) eq 'HASH'
       && ref( $m->{initial_enabled} ) eq 'HASH';
-    die "Empty rollback journal\n" unless @{ $m->{journal} };
+    die "Empty rollback journal\n" unless @{ $m->{journal} } || $m->{nginx_link_created};
 
     # Older transactions did not record root; they were valid only for /spider.
     # New transactions bind every application destination to their actual root.
@@ -218,13 +325,26 @@ if ( $o{action} eq 'rollback' ) {
         }
         else { die "Unexpected backup reference\n" if defined $e->{backup}; }
         $affected{dxweb} = 1
-          if $dest =~ m{^\Q$transaction_root\E/dxweb/|/dxweb\.service$};
+          if $dest =~ m{^\Q$resolved_transaction_root\E/dxweb/|/dxweb\.service$};
         $affected{admin} = 1
           if $dest =~
-          m{^\Q$transaction_root\E/dxweb-admin/|/dxweb-admin\.service$};
+          m{^\Q$resolved_transaction_root\E/dxweb-admin/|/dxweb-admin\.service$};
         $nginx_config = 1
           if $dest eq '/etc/nginx/sites-available/dxweb-installer.conf';
     }
+    # New manifests record selected services even when only the proxy changed.
+    if (exists $m->{components}) {
+        die "Invalid manifest components\n" unless ref($m->{components}) eq 'ARRAY'
+            && @{ $m->{components} } && @{ $m->{components} } <= 2;
+        for my $c (@{ $m->{components} }) {
+            die "Invalid manifest component\n" unless defined($c) && !ref($c) && $c =~ /\A(?:dxweb|admin)\z/;
+            $affected{$c} = 1;
+        }
+    } elsif ($nginx_config || $m->{nginx_link_created}) {
+        # Legacy manifests have initial state for all selected components.
+        for my $c (qw(dxweb admin)) { $affected{$c} = 1 if exists $m->{initial_active}{$c}; }
+    }
+    $nginx_config = 1 if $m->{nginx_link_created};
     for my $c ( keys %affected ) {
         for my $key (qw(initial_active initial_enabled)) {
             die "Missing or invalid $key for $c\n"
@@ -235,10 +355,11 @@ if ( $o{action} eq 'rollback' ) {
     my $link              = '/etc/nginx/sites-enabled/dxweb-installer.conf';
     my $remove_nginx_link = $nginx_config && $m->{nginx_link_created};
     if ($remove_nginx_link) {
-        die "Unexpected Nginx link; refusing removal\n"
-          unless -l $link
-          && readlink($link) eq
-          '/etc/nginx/sites-available/dxweb-installer.conf';
+        if (!-e $link && !-l $link) { $remove_nginx_link = 0; }
+        else {
+            die "Unexpected Nginx link; refusing removal\n"
+                unless -l $link && readlink($link) eq '/etc/nginx/sites-available/dxweb-installer.conf';
+        }
     }
     print "ROLLBACK PLAN: $o{backup}\n";
     print "RESTORE $_->{dest}\n" for reverse @{ $m->{journal} };
@@ -303,11 +424,16 @@ if ( $o{action} eq 'rollback' ) {
  # original unit and checkpoint untouched; do not enter recovery and stop again.
     for my $c ( keys %affected ) {
         my $svc = $c eq 'dxweb' ? 'dxweb.service' : 'dxweb-admin.service';
-        stop_service_bounded( $svc, 15 )
+        stop_service_bounded( $svc, 30 )
           or die
 "ROLLBACK ABORTED: $svc did not stop cleanly; no files restored. Checkpoint: $safety\n";
     }
     my $ok = eval {
+        for my $e (@{ $m->{journal} }) {
+            next if $e->{existed};
+            next unless $e->{dest} =~ m{^/etc/systemd/system/(dxweb(?:-admin)?\.service)$};
+            restore_enabled_state($1, 0) or die "Cannot disable $1 before removing unit\n";
+        }
         for my $e ( reverse @{ $m->{journal} } ) {
             if ( $e->{existed} ) {
                 write_atomic( $e->{dest}, read_file( $e->{backup} ),
@@ -330,17 +456,8 @@ if ( $o{action} eq 'rollback' ) {
         }
         for my $c ( keys %affected ) {
             my $svc = $c eq 'dxweb' ? 'dxweb.service' : 'dxweb-admin.service';
-            system( 'systemctl',
-                $m->{initial_enabled}{$c} ? 'enable' : 'disable', $svc ) == 0
-              or die "Cannot restore enable state for $svc\n";
-            ( $m->{initial_active}{$c}
-                ? system( 'systemctl', 'start', $svc ) == 0
-                : service_stopped_or_absent($svc) )
-              or die "Cannot restore active state for $svc\n";
-            if ( $m->{initial_active}{$c} ) {
-                system( 'systemctl', 'is-active', '--quiet', $svc ) == 0
-                  or die "Service not active after rollback: $svc\n";
-            }
+            restore_service_state($svc, $m->{initial_active}{$c}, $m->{initial_enabled}{$c})
+              or die "Cannot restore service state for $svc\n";
         }
         1;
     };
@@ -349,7 +466,13 @@ if ( $o{action} eq 'rollback' ) {
         warn "ROLLBACK FAILED: $err";
         for my $c ( keys %affected ) {
             my $svc = $c eq 'dxweb' ? 'dxweb.service' : 'dxweb-admin.service';
-            stop_service_bounded( $svc, 15 );
+            stop_service_bounded( $svc, 30 ) or die
+                "SAFETY RESTORE ABORTED: $svc not stopped; checkpoint: $safety\n";
+        }
+        for my $e (@checkpoint) {
+            next if $e->{existed};
+            next unless $e->{dest} =~ m{^/etc/systemd/system/(dxweb(?:-admin)?\.service)$};
+            restore_enabled_state($1, 0) or die "SAFETY RESTORE ABORTED: cannot disable $1; checkpoint: $safety\n";
         }
         for my $e ( reverse @checkpoint ) {
             eval {
@@ -377,13 +500,8 @@ if ( $o{action} eq 'rollback' ) {
         }
         for my $c ( keys %affected ) {
             my $svc = $c eq 'dxweb' ? 'dxweb.service' : 'dxweb-admin.service';
-            system( 'systemctl', $now_enabled{$c} ? 'enable' : 'disable',
-                $svc );
-            if ( $now_active{$c} ) { system( 'systemctl', 'start', $svc ); }
-            else {
-                service_stopped_or_absent($svc)
-                  or warn "SAFETY RESTORE STATE ERROR: $svc not inactive\n";
-            }
+            restore_service_state($svc, $now_active{$c}, $now_enabled{$c})
+                or warn "SAFETY RESTORE STATE ERROR: $svc\n";
         }
         die
 "Rollback failed; safety restoration attempted. Inspect services. Checkpoint: $safety\n";
@@ -683,33 +801,38 @@ if ( $o{action} eq 'plan' || !$o{apply} ) {
 }
 die "Root required\n" unless $> == 0;
 
-# Preflight all prerequisites before touching the destination tree.
+# Preflight the actual application as the service account, not just its launcher.
+# setpriv --init-groups applies the service primary and supplementary groups.
+# runuser -g alone would silently drop supplementary groups such as spider.
+my @identity = ('/usr/bin/setpriv', "--reuid=$uid", "--regid=$gid", '--init-groups', '--');
+my %expected_version;
 for my $c (@components) {
-    my $script = $c eq 'dxweb' ? 'start.pl' : 'admin.pl';
-    my $folder = $c eq 'dxweb' ? 'dxweb'    : 'dxweb-admin';
-    my $source = "$src/$folder/$script";
-    system( $^X, '-c', $source ) == 0
-      or die "Perl source syntax/dependencies failed: $source\n";
+    my $folder = $c eq 'dxweb' ? 'dxweb' : 'dxweb-admin';
+    my @scripts = $c eq 'dxweb' ? qw(start.pl app.pl) : qw(admin.pl);
+    $expected_version{$c} = release_version("$src/$folder/VERSION");
+    system(@identity, '/usr/bin/test', '-r', "$src/$folder/VERSION") == 0
+        or die "Version file not readable by $username:$groupname: $folder/VERSION\n";
+    push @scripts, 'config.pl' if $c eq 'admin' && -f "$src/$folder/config.pl";
+    my @env = map { /^Environment=([A-Za-z_][A-Za-z_0-9]*=[^\s"']*)$/ ? $1 : () }
+        split /\n/, $unit{$c};
+    for my $script (@scripts) {
+        system(@identity,
+            '/usr/bin/env', '-i', 'PATH=/usr/bin:/bin', "HOME=$uid[7]", "USER=$username",
+            "LOGNAME=$username", @env, '/usr/bin/perl', '-e',
+            'chdir shift or die "WorkingDirectory: $!\n"; exec @ARGV or die "exec: $!\n";',
+            "$src/$folder", '/usr/bin/perl', '-c', "$src/$folder/$script") == 0
+          or die "Perl source syntax/dependencies failed as $username:$groupname: $script\n";
+    }
+    if ($ssl && !$nginx) {
+        for my $file ($o{cert}, $o{key}) {
+            system(@identity,
+                '/usr/bin/test', '-r', $file) == 0
+                or die "TLS file not readable by $username:$groupname: $file\n";
+        }
+    }
 }
 if ($nginx) {
-    system( 'nginx', '-t' ) == 0
-      or die "Existing Nginx configuration invalid; abort\n";
-}
-
-# A TLS private key must be accessible to the account running the Perl daemon.
-# Checking this before the transaction avoids replacing working HTTP services
-# with HTTPS services that cannot read their key.
-if ( $ssl && !$nginx ) {
-    my @st = stat( $o{key} );
-    die "TLS private key inaccessible\n" unless @st;
-    my $perm = $st[2] & 0777;
-    my $readable =
-         ( $st[4] == $uid && ( $perm & 0400 ) )
-      || ( $st[5] == $gid && ( $perm & 0040 ) )
-      || ( $perm & 0004 );
-    die
-      "TLS private key not readable by service identity $username/$groupname\n"
-      unless $readable;
+    system('nginx', '-t') == 0 or die "Existing Nginx configuration invalid; abort\n";
 }
 for my $t (@targets) {
     my $d   = $t->[1];
@@ -757,22 +880,27 @@ for my $c (@components) {
     $original_endpoint{$c} =
       defined($old_host)
       ? "$old_scheme://$old_host:$p"
-      . ( $c eq 'dxweb' ? '/software-version.json' : '/software-versions.json' )
+      . ( $c eq 'dxweb' ? '/software-version.json' : '/admin-version.json' )
       : undef;
 }
 for my $c (@components) {
     my $s = $c eq 'dxweb' ? 'dxweb.service' : 'dxweb-admin.service';
-    $active{$c} =
-      system( 'systemctl', 'is-active', '--quiet', $s ) == 0 ? 1 : 0;
-    $enabled{$c} =
-      system( 'systemctl', 'is-enabled', '--quiet', $s ) == 0 ? 1 : 0;
-    $existed_unit{$c}  = -f "/etc/systemd/system/$s" ? 1 : 0;
+    $existed_unit{$c} = -f "/etc/systemd/system/$s" ? 1 : 0;
+    my $load = service_property($s, 'LoadState') // die "Cannot query $s\n";
+    my $file_state = service_property($s, 'UnitFileState') // '';
+    die "Masked unit: $s\n" if $load eq 'masked' || $file_state =~ /^masked/;
+    die "Unsupported external unit: $s; inspect its FragmentPath first\n"
+        if $load ne 'not-found' && !$existed_unit{$c};
+    die "Unsupported unit state: $s ($load/$file_state)\n"
+        unless ($load eq 'not-found' && !$existed_unit{$c})
+            || ($load eq 'loaded' && $file_state =~ /\A(?:enabled|disabled)\z/);
+    my $state = service_property($s, 'ActiveState') // die "Cannot query active state: $s\n";
+    die "Transitional/failed state: $s ($state); inspect before installing\n"
+        unless $state eq 'active' || $state eq 'inactive';
+    $active{$c} = $state eq 'active' ? 1 : 0;
+    $enabled{$c} = $file_state eq 'enabled' ? 1 : 0;
+    die "Pending systemd job for $s; retry after it completes\n" unless service_has_no_jobs($s);
     $was_installed{$c} = $existed_unit{$c};
-    die "Masked unit: $s\n"
-      if (
-        system( 'systemctl', 'is-enabled', '--quiet', $s ) == 1
-        && do { my $v = `systemctl is-enabled $s 2>/dev/null`; $v =~ /^masked/ }
-      );
 }
 my $stamp  = strftime( '%Y%m%d-%H%M%S', localtime ) . "-$$";
 my $backup = "$o{backup_dir}/$stamp";
@@ -814,6 +942,7 @@ my $success            = eval {
                 {
                     format          => 'dxweb-transaction-v1',
                     root            => $o{root},
+                    components      => \@components,
                     journal         => \@journal,
                     initial_active  => \%active,
                     initial_enabled => \%enabled
@@ -831,6 +960,7 @@ my $success            = eval {
             {
                 format          => 'dxweb-transaction-v1',
                 root            => $o{root},
+                components      => \@components,
                 journal         => \@journal,
                 initial_active  => \%active,
                 initial_enabled => \%enabled
@@ -838,12 +968,6 @@ my $success            = eval {
         ),
         0600, 0, 0
     );
-    for my $c (@components) {
-        my $script = $c eq 'dxweb' ? 'start.pl' : 'admin.pl';
-        my $folder = $c eq 'dxweb' ? 'dxweb'    : 'dxweb-admin';
-        system( $^X, '-c', "$o{root}/$folder/$script" ) == 0
-          or die "Perl syntax failed: $script\n";
-    }
     system( 'systemctl', 'daemon-reload' ) == 0
       or die "systemd reload failed\n";
     if ($nginx) {
@@ -851,25 +975,17 @@ my $success            = eval {
           if -e '/etc/nginx/sites-enabled/dxweb.conf';
         my $link = '/etc/nginx/sites-enabled/dxweb-installer.conf';
         if ( !-e $link && !-l $link ) {
-            symlink( '/etc/nginx/sites-available/dxweb-installer.conf', $link )
-              or die "Nginx enable failed: $!";
-            $nginx_link_created = 1;
-        }
-        if ($nginx_link_created) {
             write_atomic(
                 "$backup/manifest.json",
-                JSON::PP->new->canonical->pretty->encode(
-                    {
-                        format             => 'dxweb-transaction-v1',
-                        root               => $o{root},
-                        journal            => \@journal,
-                        initial_active     => \%active,
-                        initial_enabled    => \%enabled,
-                        nginx_link_created => JSON::PP::true
-                    }
-                ),
-                0600, 0, 0
-            );
+                JSON::PP->new->canonical->pretty->encode({
+                    format => 'dxweb-transaction-v1', root => $o{root},
+                    components => \@components, journal => \@journal,
+                    initial_active => \%active, initial_enabled => \%enabled,
+                    nginx_link_created => JSON::PP::true,
+                }), 0600, 0, 0);
+            symlink('/etc/nginx/sites-available/dxweb-installer.conf', $link)
+                or die "Nginx enable failed: $!";
+            $nginx_link_created = 1;
         }
         system( 'nginx', '-t' ) == 0 or die "Nginx configuration invalid\n";
         system( 'systemctl', 'reload', 'nginx' ) == 0
@@ -889,60 +1005,20 @@ my $success            = eval {
         else { print "PRESERVED STOPPED: $s\n"; }
     }
     for my $c (@components) {
-        next
-          if !$active{$c}
-          && $was_installed{$c};   # Do not probe deliberately stopped services.
+        next if !$active{$c} && $was_installed{$c};
         my $p = $c eq 'dxweb' ? $wp : $ap;
-        my $path =
-          $c eq 'dxweb' ? '/software-version.json' : '/software-versions.json';
+        my $path = $c eq 'dxweb' ? '/software-version.json' : '/admin-version.json';
         my $checkhost = $backend eq 'https' ? $o{hostname} : '127.0.0.1';
-        my $url       = "$backend://$checkhost:$p$path";
-        my $ok        = 0;
-
-        # An Admin response with dxweb.running=null is NOT healthy while DXWeb
-        # is active. In nginx mode this catches accidental HTTP requests to the
-        # public HTTPS listener instead of the internal DXWeb backend.
-        # Probe the CURRENT DXWeb state after the service restart/start phase.
-        # %active records the pre-install state for rollback only; it must not
-        # determine whether Admin is required to report a live DXWeb version.
-        # This also works when only Admin is being installed.
-        my $dxweb_active = $c eq 'admin'
-          && system( 'systemctl', 'is-active', '--quiet', 'dxweb.service' ) ==
-          0;
-        for ( 1 .. 8 ) {
-            sleep 1;
-            my $r = HTTP::Tiny->new( timeout => 3, verify_SSL => 1 )->get($url);
-            next unless $r->{success};
-            my $valid = eval {
-                my $j = decode_json( $r->{content} );
-                die "Invalid JSON structure" unless ref($j) eq 'HASH';
-                if ( $c eq 'dxweb' ) {
-                    defined( $j->{running} )
-                      && !ref( $j->{running} )
-                      && $j->{running} =~ /\A\d+(?:\.\d+)+\z/;
-                }
-                else {
-                    ref( $j->{admin} ) eq 'HASH'
-                      && defined( $j->{admin}{running} )
-                      && !ref( $j->{admin}{running} )
-                      && $j->{admin}{running} =~ /\A\d+(?:\.\d+)+\z/
-                      && ref( $j->{dxweb} ) eq 'HASH'
-                      && (
-                        !$dxweb_active
-                        || (   defined( $j->{dxweb}{running} )
-                            && !ref( $j->{dxweb}{running} )
-                            && $j->{dxweb}{running} =~ /\A\d+(?:\.\d+)+\z/ )
-                      );
-                }
-            };
-            if ($valid) { $ok = 1; last; }
+        my $url = "$backend://$checkhost:$p$path";
+        my $svc = $c eq 'dxweb' ? 'dxweb.service' : 'dxweb-admin.service';
+        probe_service($svc, $url, $c, $expected_version{$c});
+        # Preserve the integration check when DXWeb is active, but never make
+        # a standalone Admin installation depend on the absent DXWeb process.
+        if ($c eq 'admin' && system('systemctl', 'is-active', '--quiet', 'dxweb.service') == 0) {
+            probe_service($svc, "$backend://$checkhost:$p/software-versions.json",
+                'combined', $expected_version{$c},
+                $o{components} eq 'both' ? $expected_version{dxweb} : undef);
         }
-        die "Health check failed: $url"
-          . ( $c eq 'admin' && $dxweb_active
-            ? " (DXWeb running version unavailable; verify DXWEB_CLIENT_SCHEME/HOST/PORT point to the internal DXWeb listener)"
-            : "" )
-          . "\n"
-          unless $ok;
     }
 
     # New services must survive reboot. Never change the enabled state of an
@@ -950,7 +1026,7 @@ my $success            = eval {
     for my $c (@components) {
         next if $was_installed{$c};
         my $s = $c eq 'dxweb' ? 'dxweb.service' : 'dxweb-admin.service';
-        system( 'systemctl', 'enable', $s ) == 0 or die "Enable failed: $s\n";
+        restore_enabled_state($s, 1) or die "Enable failed: $s\n";
     }
     1;
 };
@@ -965,8 +1041,19 @@ if ( !$success ) {
     };
     for my $c (@components) {
         my $s = $c eq 'dxweb' ? 'dxweb.service' : 'dxweb-admin.service';
-        stop_service_bounded( $s, 15 ) or $recovery_error->("Cannot stop $s");
+        service_diagnostics($s);
+        stop_service_bounded($s, 30) or $recovery_error->("Cannot stop $s");
     }
+    # Disable newly enabled units while their definition still exists.
+    if (!@recovery_errors) {
+        for my $c (@components) {
+            next if $was_installed{$c};
+            my $s = $c eq 'dxweb' ? 'dxweb.service' : 'dxweb-admin.service';
+            restore_enabled_state($s, 0) or $recovery_error->("Cannot disable $s before removing unit");
+        }
+    }
+    die "INSTALL FAILED; RECOVERY ABORTED before restoring files. Original failure: $err Backup: $backup\n"
+        if @recovery_errors;
     for my $entry ( reverse @journal ) {
         my $restored = eval {
             if ( $entry->{existed} ) {
@@ -1010,18 +1097,8 @@ if ( !$success ) {
       or $recovery_error->('systemd daemon-reload failed');
     for my $c (@components) {
         my $s = $c eq 'dxweb' ? 'dxweb.service' : 'dxweb-admin.service';
-        ( $active{$c}
-            ? system( 'systemctl', 'start', $s ) == 0
-            : stop_service_bounded( $s, 15 ) )
-          or $recovery_error->("Cannot restore active state for $s");
-        if ( $was_installed{$c} ) {
-            system( 'systemctl', $enabled{$c} ? 'enable' : 'disable', $s ) == 0
-              or $recovery_error->("Cannot restore enabled state for $s");
-        }
-        else {
-            system( 'systemctl', 'disable', $s ) == 0
-              or $recovery_error->("Cannot disable newly installed $s");
-        }
+        restore_service_state($s, $active{$c}, $enabled{$c})
+            or $recovery_error->("Cannot restore service state for $s");
         if ( $active{$c} ) {
             if ( system( 'systemctl', 'is-active', '--quiet', $s ) != 0 ) {
                 $recovery_error->("Service not active after recovery: $s");
@@ -1031,24 +1108,9 @@ if ( !$success ) {
 "RECOVERY HEALTH UNVERIFIED: $s used HTTPS; original TLS hostname unknown\n";
             }
             else {
-                my $url     = $original_endpoint{$c};
-                my $healthy = 0;
-                for ( 1 .. 8 ) {
-                    sleep 1;
-                    my $res = HTTP::Tiny->new( timeout => 3, verify_SSL => 1 )
-                      ->get($url);
-                    $healthy = $res->{success} && eval {
-                        my $json = decode_json( $res->{content} );
-                        ref($json) eq 'HASH'
-                          && ( $c eq 'dxweb'
-                            ? exists( $json->{running} )
-                            : exists( $json->{admin} )
-                            && exists( $json->{dxweb} ) );
-                    };
-                    last if $healthy;
-                }
-                $recovery_error->("Health check failed after recovery: $url")
-                  unless $healthy;
+                my $url = $original_endpoint{$c};
+                my $healthy = eval { probe_service($s, $url, $c, undef); 1 };
+                $recovery_error->("Health check failed after recovery: $url") unless $healthy;
             }
         }
     }
@@ -1107,10 +1169,19 @@ sub write_atomic {
     make_path( dirname($p) );
     my ( $fh, $tmp ) =
       tempfile( '.dxweb-XXXXXX', DIR => dirname($p), UNLINK => 0 );
-    binmode $fh;
-    print {$fh} $data or die "Write $tmp: $!";
-    close $fh         or die "Close $tmp: $!";
-    chmod $mode, $tmp or die "chmod $tmp: $!";
-    chown $uid, $gid, $tmp or die "chown $tmp: $!";
-    rename $tmp, $p or die "rename $tmp: $!";
+    my $ok = eval {
+        binmode $fh;
+        print {$fh} $data or die "Write $tmp: $!";
+        close $fh or die "Close $tmp: $!";
+        chmod $mode, $tmp or die "chmod $tmp: $!";
+        chown $uid, $gid, $tmp or die "chown $tmp: $!";
+        rename $tmp, $p or die "rename $tmp, $p: $!";
+        1;
+    };
+    unless ($ok) {
+        my $err = $@ || 'atomic write failed';
+        close $fh if defined fileno($fh);
+        unlink $tmp if -e $tmp;
+        die $err;
+    }
 }

@@ -11,13 +11,15 @@ use warnings;
 use File::Temp qw(tempdir);
 use File::Spec;
 use Test::More;
+use Time::HiRes ();
 
 my $source = shift @ARGV
   or die "Usage: perl tests/test_bounded_stop.pl dxweb/dxweb-manager.pl\n";
 open my $in, '<', $source or die "$source: $!";
 my $code = do { local $/; <$in> };
-my ($sub) = $code =~ /(sub stop_service_bounded \{.*?\n\})\nmy %o=/s;
-die 'stop_service_bounded not found' unless $sub;
+# Load the shared helper block without executing the command-line installer.
+my ($sub) = $code =~ /(# Service operations shared.*?)(?=^my %o\s*=)/ms;
+die 'service helper block not found' unless $sub;
 my $dir  = tempdir( CLEANUP => 1 );
 my $mock = File::Spec->catfile( $dir, 'systemctl' );
 open my $out, '>', $mock or die $!;
@@ -27,7 +29,7 @@ use strict;
 use warnings;
 my @args=@ARGV;
 if (@args >= 2 && $args[0] eq '--no-block' && $args[1] eq 'stop') { exit(($ENV{MOCK_STOP_RC}//0)); }
-if (@args && $args[0] eq 'show') { print(($ENV{MOCK_STATE}//'inactive')."\n"); exit 0; }
+if (@args && $args[0] eq 'show') { print(($args[1] =~ /LoadState/ ? 'loaded' : ($ENV{MOCK_STATE}//'inactive'))."\n"); exit 0; }
 if (@args && $args[0] eq 'list-jobs') { print(($ENV{MOCK_JOBS}//'')); exit 0; }
 exit 1;
 MOCK
@@ -59,6 +61,7 @@ die $@ unless $ok;
 }
 {
     local $ENV{MOCK_STOP_RC} = 1;
+    local $ENV{MOCK_STATE} = 'active';
     ok( !stop_service_bounded( 'dxweb-admin.service', 1 ),
         'failed stop request rejected' );
 }

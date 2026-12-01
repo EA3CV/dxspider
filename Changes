@@ -9,6 +9,8 @@
 5. Redesigned BadWords with a considerably faster detection engine based on
    native Perl hashes, indexed searches and bitmask-based algorithms.
    Improved UTF-8 handling and suppression of redundant debug traces.
+6. Fixed DXWeb installer health checks and rollback recovery (v0.52).
+7. Fixed standalone DXWeb Admin version reporting (v2.0.22).
 30Nov26======================================================================
 1. Strengthened authentication, dynamic privilege enforcement and immediate
    session revocation following password, privilege or registration changes.

@@ -11,13 +11,15 @@ use warnings;
 use File::Temp qw(tempdir);
 use File::Spec;
 use Test::More;
+use Time::HiRes ();
 
 my $source = shift @ARGV
   or die "Usage: perl tests/test_rollback_state.pl dxweb/dxweb-manager.pl\n";
 open my $in, '<', $source or die "$source: $!";
 my $code = do { local $/; <$in> };
-my ($sub) = $code =~ /(sub service_stopped_or_absent \{.*?\n\})\nmy %o=/s;
-die 'service_stopped_or_absent not found' unless $sub;
+# Load the shared helper block without executing the command-line installer.
+my ($sub) = $code =~ /(# Service operations shared.*?)(?=^my %o\s*=)/ms;
+die 'service helper block not found' unless $sub;
 my $dir  = tempdir( CLEANUP => 1 );
 my $mock = File::Spec->catfile( $dir, 'systemctl' );
 open my $out, '>', $mock or die $!;
@@ -85,9 +87,10 @@ eval "$sub; 1" or die $@;
     ok( !service_stopped_or_absent('dxweb-admin.service'),
         'failed job query not accepted' )
 }
-like(
-    $code,
-    qr/service_stopped_or_absent\(\$svc\)\) or die/,
-    'rollback verifies inactive without issuing second stop'
-);
+{
+    local $ENV{MOCK_LOAD} = 'not-found';
+    local $ENV{MOCK_STATE} = 'inactive';
+    ok(restore_service_state('dxweb-admin.service', 0, 0), 'absent unit needs neither stop nor disable');
+    ok(!restore_service_state('dxweb-admin.service', 0, 1), 'absent unit cannot be enabled');
+}
 done_testing();

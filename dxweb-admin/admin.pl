@@ -1996,11 +1996,15 @@ get '/software-versions.json' => sub($c) {
     $software_version_ua->get(
 "$ENV{DXWEB_CLIENT_SCHEME}://$ENV{DXWEB_CLIENT_HOST}:$DXWEB_CLIENT_PORT/software-version.json"
           => sub( $ua, $tx ) {
-            if ( $tx->result->is_success ) {
-                my $v = $tx->result->json;
+            # result() dies on transport errors (including connection refused).
+            # DXWeb is optional: always complete the deferred Admin response.
+            my $res = eval { $tx->result };
+            if ( $res && $res->is_success ) {
+                my $v = eval { $res->json };
                 $versions->{dxweb}{running} = $v->{running}
                   if ref($v) eq 'HASH'
                   && defined( $v->{running} )
+                  && !ref( $v->{running} )
                   && $v->{running} =~ /\A\d+(?:\.\d+)+\z/;
             }
             $c->res->headers->cache_control('no-store');
