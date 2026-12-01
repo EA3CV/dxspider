@@ -1,319 +1,881 @@
-#
-# Search for bad words in strings
-#
 # Copyright (c) 2000 Dirk Koopman
-#
-#
-#
+# Laboratory integration v0.27.
+# Internal matching engine, consolidated from candidate v0.17.
+# This package lives inside BadWords.pm; no separate module is required.
+package BadWords::Engine;
+use strict;
+use warnings;
+use Encode qw(decode FB_CROAK LEAVE_SRC);
+use Config;
+our $VERSION = '0.27';
+
+# Mixed alphanumeric legacy spellings retain their exact identity.
+# They are deliberately exact-only: do not infer an intended letter.
+# Compound rules are literal identities; no user-supplied regex or spaces.
+# Limit the stored syntax, not the punctuation accepted in incoming text.
+sub _compound { $_[0] =~ /[^A-Z0-9]/i }
+sub _compact { my $w=shift; $w =~ s/[^A-Z0-9]//gi; return $w }
+sub valid_rule {
+ my ($w)=@_; return 0 unless defined($w) && !ref($w) && length($w)>=3 && length($w)<=32 && $w =~ /[A-Za-z]/;
+ return 1 if $w =~ /\A[A-Za-z0-9]+\z/;
+ return 0 unless $w =~ /\A[A-Za-z0-9]+(?:[.,;:_\/+\-]+[A-Za-z0-9]+)+\z/;
+ my $c=_compact($w); return length($c)>=3 && ($c =~ /[0-9]/ || length(_canon(uc $c))>=5);
+}
+sub approximate_rule { valid_rule($_[0]) && $_[0] !~ /[0-9]/ && length(_canon(uc _compact($_[0]))) >= 5 }
+my %RUN=map {my $c=$_; $c=>qr/\G(?:[^A-Z0-9]{1,2}\Q$c\E(?![A-Z0-9]))+/} ("A".."Z","0".."9");
+
+sub _canon {my $s=shift; $s =~ tr/034578@$/OEASTBAS/; $s =~ s/([A-Z0-9])\1+/$1/g; return $s}
+sub _skeleton {my $s=uc shift; $s =~ tr/034578@$1L/OEASTBASII/; $s =~ tr/A-Z0-9//cd; $s =~ tr/A-Z0-9//s; return $s}
+sub _project {
+ my $s=shift;
+ $s =~ s/([\p{L}\p{M}\p{N}\@\$]+)/do {my $t=$1; $t =~ \/[^\x00-\x7f]\/ ? '9' x length($t) : $t}/ge;
+ $s =~ s/([^\x00-\x7f])/$1 =~ \/\s\/ ? ' ' : '.'/ge;
+ return $s;
+}
+sub _decode {my ($s)=@_; die 'expected octets, not wide characters' if $s =~ /[^\x00-\xff]/; return $s if $s !~ /[^\x00-\x7f]/; return decode('UTF-8',$s,FB_CROAK|LEAVE_SRC)}
+sub check_utf8 {my ($self,$s)=@_; return $self->check_chars(_decode($s))}
+sub matches_utf8 {my ($self,$s)=@_; return $self->matches_chars(_decode($s))}
+sub _word_bits {8*$Config{uvsize}}
+sub _one {
+ my ($s,$spec)=@_; my ($m,$accept,$root,$full)=@$spec;
+ my ($state,$prev,$end,$single,$stable)=(0,undef,undef,0,0);
+ # All non-ambiguous substitutions are one-to-one in character count.
+ $s =~ tr/034578@$/OEASTBAS/;
+ while ($s =~ /([A-Z0-9]+)/g) {
+  my ($p,$a,$b)=($1,$-[0],$+[0]);
+  my $same=defined($prev)&&$p eq $prev;
+  my $one=$same?$single:($p =~ /\A(.)\1*\z/ ? 1:0);
+  my $join=defined($end)&&$a-$end<=2&&($single||$one||substr($s,$end,$a-$end)!~/\s/);
+  if ($same && $join && $stable) {$end=$b;next;}
+  my $old=$state;
+  # Bit i represents consuming at least the first i letters. Each input
+  # character either repeats the last letter or advances exactly one.
+  $state=($join?$state:0)|$root;
+  my $inject=$full?1:0;
+  for my $ch (split //,$p) {
+   $state=($state|($state<<1)|$inject) & ($m->{$ch}||0);
+   $inject=0;
+   last unless $state;
+  }
+  return 1 if $state & $accept;
+  $stable=$join && $state==$old;
+  ($prev,$end,$single)=($p,$b,$one);
+  if ($stable && length($p)==1) {
+   # With the same singleton and an admissible gap the transition is
+   # identical, and the accepting state was already tested above.
+   my $re=$RUN{$p};
+   if ($s =~ /$re/gc) {$end=pos($s);}
+  }
+ }
+ return 0;
+}
+# Track only legal start/end positions: the first or last character of
+# a complete token, respectively. A skeleton match embedded entirely in
+# a larger token cannot be a directional match. Repeated characters may
+# merge across token boundaries, so retain earliest start/latest end.
+sub _run_bounds {
+ my ($s)=@_; my (@lo,@hi); my $last=''; my $sk='';
+ while ($s =~ /([A-Z0-9@\$]+)/g) {
+  my ($p,$a,$b)=($1,$-[0],$+[0]);
+  $p =~ tr/034578@$1L/OEASTBASII/;
+  $p =~ s/([A-Z0-9])\1+/$1/g;
+  my $i=0; my $n=length($p);
+  for my $ch (split //,$p) {
+   if ($ch ne $last) {push @lo,undef;push @hi,undef;$sk.=$ch;$last=$ch;}
+   $lo[-1]=$a if !$i && !defined($lo[-1]);
+   $hi[-1]=$b if ++$i==$n;
+  }
+ }
+ return ($sk,\@lo,\@hi);
+}
+sub _tokens {
+ my ($s)=@_; my @tok; my ($end,$single);
+ $s =~ tr/034578@$/OEASTBAS/;
+ while ($s =~ /([A-Z0-9]+)/g) {
+  my ($p,$a,$b)=($1,$-[0],$+[0]); my $one=$p =~ /\A(.)\1*\z/ ? 1:0;
+  my $join=defined($end)&&$a-$end<=2&&($single||$one||substr($s,$end,$a-$end)!~/\s/);
+  push @tok,[$p,$a,$b,$join]; ($end,$single)=($b,$one);
+ }
+ return \@tok;
+}
+# Given the first accepting token end, run the reversed rule exactly once.
+# Starting only at that end and walking across legal gaps identifies the
+# earliest legal start for the same rule and end, including ambiguity.
+sub _earliest {
+ my ($tok,$i,$w)=@_; my (%m,$k);$k=0;
+ for my $ch (reverse split //,$w) {$m{$ch}|=1<<$k++;}
+ $m{'1'}=($m{I}||0)|($m{L}||0);
+ my $accept=1<<($k-1); my ($state,$inject,$start)=(0,1,undef);
+ for (my $j=$i;$j>=0;$j--) {
+  last if $j<$i && !$tok->[$j+1][3];
+  for my $ch (reverse split //,$tok->[$j][0]) {
+   $state=($state|($state<<1)|$inject)&($m{$ch}||0); $inject=0;
+   last unless $state;
+  }
+  last unless $state;
+  $start=$tok->[$j][1] if $state&$accept;
+ }
+ die 'internal error: reverse matcher lost accepting span' unless defined $start;
+ return $start;
+}
+sub _collect {
+ my ($tok,$spec,$out,$base)=@_; my ($m,$accept,$root,$full,$labels)=@$spec;
+ my $remaining=$accept;
+ for my $label (@$labels) {$remaining &= ~$label->[0] if exists $out->{$label->[1]};}
+ return unless $remaining;
+ my $state=0;
+ for my $i (0..$#$tok) {
+  my ($p,undef,$b,$join)=@{$tok->[$i]};
+  $state=($join?$state:0)|$root;
+  my $inject=$full?1:0;
+  for my $ch (split //,$p) {$state=($state|($state<<1)|$inject)&($m->{$ch}||0); $inject=0; last unless $state;}
+  my $hit=$state&$remaining; next unless $hit;
+  for my $label (@$labels) {
+   my ($bit,$w)=@$label; next unless $hit&$bit;
+   $out->{$w}={rule=>$w,kind=>'normalized',start=>$base+_earliest($tok,$i,$w),end=>$base+$b};
+  }
+  $remaining &= ~$hit; last unless $remaining;
+ }
+}
+
+# Compound prefilter: A and S are omitted to allow @ and $ to act either
+# as substitutions or separators in the same message. Only candidates are
+# selected here; all original letters and their minimum counts are verified.
+sub _compound_key {
+ my $s=shift; $s =~ tr/034578@$1L/OEASTBASII/;
+ $s =~ tr/B-RT-Z0-9//cd; $s =~ tr/A-Z0-9//s; return $s;
+}
+sub _compound_mask {
+ my ($w)=@_;my %m;my $i=0;for my $c(split //,$w){$m{$c}|=1<<$i++}
+ $m{'1'}=($m{I}||0)|($m{L}||0);
+ # Precompute non-ambiguous substitutions, keeping @/$ optional at runtime.
+ my @from=split //,'034578@$';my @to=split //,'OEASTBAS';
+ for my $i (0..$#from) {$m{$from[$i]}=$m{$to[$i]} if exists $m{$to[$i]}}
+ return \%m;
+}
+sub _append_compound {
+ my ($c,$w)=@_;++$c->{count};$c->{exact_start}{substr($w,0,1)}{length($w)}=1;
+ unless (approximate_rule($w)) {++$c->{exact_only};return}
+ my $compact=_compact($w);my $k=_compound_key($compact);my $n=length($k);
+ $c->{lens}{$n}=1;$c->{prefix_lengths}{substr($k,0,3)}{$n}=1 if $n>=3;
+ push @{$c->{groups}{$k}},[$w,_compound_mask($compact),_compound_mask(scalar reverse $compact),1<<(length($compact)-1),index($w,'.')>=0];
+}
+# Complete alphanumeric boundaries; a dotted rule must not match only the
+# prefix of a longer dotted hostname. Terminal punctuation is permitted.
+sub _compound_start {
+ my ($s,$a,$domain)=@_;return 1 unless $a;
+ my $prev=substr($s,$a-1,1);return 0 if $prev=~/[A-Z0-9]/;
+ return 0 if $domain && $a>=2 && $prev eq '-' && substr($s,$a-2,1)=~/[A-Z0-9]/;
+ return 1;
+}
+sub _compound_end {
+ my ($s,$b,$domain)=@_;
+ return 0 if substr($s,$b,1)=~/[A-Z0-9]/;
+ if ($domain && substr($s,$b,1)=~/[.-]/) {pos($s)=$b;return 0 if $s =~ /\G[.-]+[A-Z0-9]/gc}
+ return 1;
+}
+sub _compound_earliest {
+ my ($s,$b,$spec)=@_;my (undef,undef,$mask,$accept,$domain)=@$spec;my ($state,$start)=(0,undef);
+ for(my $i=$b-1;$i>=0;--$i){
+  my $ch=substr($s,$i,1);next unless $ch =~ /[A-Z0-9@\$]/;
+  my $optional=$ch eq '@'||$ch eq '$';
+  my $next=($state|($state<<1)|($i==$b-1?1:0))&($mask->{$ch}||0);
+  $state=$next|($optional?$state:0);last unless $state;
+  $start=$i if ($next&$accept) && _compound_start($s,$i,$domain);
+ }
+ return $start;
+}
+sub _compound_verify {
+ my ($s,$spec,$evidence)=@_;my ($rule,$mask,undef,$accept,$domain)=@$spec;my $state=0;
+ pos($s)=0;
+ while($s =~ /([A-Z0-9@\$])/g){
+  my ($ch,$a,$b)=($1,$-[0],$+[0]);my $optional=$ch eq '@'||$ch eq '$';
+  my $m=$mask->{$ch}||0;
+  my $root=($m&1) && _compound_start($s,$a,$domain) ? 1:0;
+  my $next=($state|($state<<1)|$root)&$m;
+  $state=$next|($optional?$state:0);
+  next unless ($next&$accept) && _compound_end($s,$b,$domain);
+  return 1 unless $evidence;
+  my $start=_compound_earliest($s,$b,$spec);
+  die 'internal error: compound reverse matcher lost accepting span' unless defined $start;
+  return {rule=>$rule,kind=>'normalized',start=>$start,end=>$b};
+ }
+ return;
+}
+sub _compound_hits {
+ my ($self,$s,$out,$text,$shared)=@_;my $c=$self->{compound};return 0 unless $c->{count};
+ # Prefilter before looking for literal spans. An eligible exact match
+ # necessarily has a candidate key; exact-only identities need their own scan.
+ my %keys;
+ if (%{$c->{groups}}) {
+  my $sk;
+  if (defined $shared) {$sk=$shared;$sk =~ tr/A-Z0-9//s if $sk =~ tr/AS//d}
+  else {$sk=_compound_key($s)}
+  my $n=length($sk);my $g=$c->{groups};
+  if (keys(%$g)<=4) {for my $k(keys %$g){$keys{$k}=1 if index($sk,$k)>=0}}
+  else {
+   $keys{''}=1 if exists $g->{''};my $p=$c->{prefix_lengths};my ($one,$two)=@{$c->{lens}}{1,2};
+   for(my $i=0;$i<$n;++$i){
+    if($one){my $k=substr($sk,$i,1);$keys{$k}=1 if exists $g->{$k}}
+    if($two && $i+2<=$n){my $k=substr($sk,$i,2);$keys{$k}=1 if exists $g->{$k}}
+    if($i+3<=$n && (my $l=$p->{substr($sk,$i,3)})){for my $len(keys %$l){next if $i+$len>$n;my $k=substr($sk,$i,$len);$keys{$k}=1 if exists $g->{$k}}}
+   }
+  }
+ }
+ return 0 unless %keys || $c->{exact_only};
+ # A handful of candidate rules can be searched directly with index().
+ # The old literal scan remains the fallback for exact-only rules or broad
+ # candidate sets. A verified exact hit still takes priority over evidence.
+ my @specs;my $direct=!$c->{exact_only};
+ if ($direct) {for my $k (keys %keys) {my $g=$c->{groups}{$k};if (@specs+@$g>4) {$direct=0;last}push @specs,@$g}}
+ if ($direct) {
+  for my $spec (@specs) {
+   my ($w,undef,undef,undef,$domain)=@$spec;my $n=length($w);my $a=-1;
+   while (($a=index($s,$w,$a+1))>=0) {
+    next unless _compound_start($s,$a,$domain) && _compound_end($s,$a+$n,$domain) && uc(substr($text,$a,$n)) eq $w;
+    return 1 unless $out;$out->{$w}//={rule=>$w,kind=>'exact',start=>$a,end=>$a+$n};last;
+   }
+  }
+ } else {
+ # Literal fast path; evidence prefers exact identity over normalized.
+ pos($s)=0;
+ while($s =~ /[A-Z0-9]+/g){
+  my $a=$-[0];my $lengths=$c->{exact_start}{substr($s,$a,1)} or next;
+  for my $n(keys %$lengths){next if $a+$n>length($s);my $w=substr($s,$a,$n);
+   next unless _compound($w) && $self->{gate}{exact}{$w} && uc(substr($text,$a,$n)) eq $w && _compound_start($s,$a,index($w,'.')>=0) && _compound_end($s,$a+$n,index($w,'.')>=0);
+   return 1 unless $out;$out->{$w}//={rule=>$w,kind=>'exact',start=>$a,end=>$a+$n};
+  }
+ }
+ }
+ for my $k(keys %keys){for my $spec(@{$c->{groups}{$k}}){
+  next if $out && exists $out->{$spec->[0]};my $r=_compound_verify($s,$spec,$out);
+  next unless $r;return 1 unless $out;$out->{$spec->[0]}=$r;
+ }}return 0;
+}
+sub empty {bless {gate=>{exact=>{}},groups=>{},lens=>{},prefix_lengths=>{},compound=>{count=>0,exact_only=>0,groups=>{},lens=>{},prefix_lengths=>{},exact_start=>{}}},shift}
+sub build {my ($class,@words)=@_;my $s=$class->empty;while(@words){$s->append_chunk([splice @words,0,64]);}return $s}
+sub append_chunk {
+ my ($s,$words)=@_;my %by;my $bits=$s->_word_bits;
+ for my $raw (@$words){die 'undefined rule' unless defined($raw)&&!ref($raw);die "invalid rule (expected 3..32 ASCII letters, alphanumeric or supported compound)" unless valid_rule($raw);my $w=uc $raw;next if exists $s->{gate}{exact}{$w};$s->{gate}{exact}{$w}=1;if(_compound($w)){_append_compound($s->{compound},$w);next}next unless approximate_rule($w);push @{$by{_skeleton($w)}},$w;}
+ # Same bit representation as EngineCompact. A group can be split across
+ # build chunks, but a rule is never split and no state crosses roots.
+ for my $k (keys %by){my (%m,@labels,$root,$accept,$offset);($root,$accept,$offset)=(0,0,0);$s->{lens}{length($k)}=1;
+  $s->{prefix_lengths}{substr($k,0,3)}{length($k)}=1;
+  for my $w (@{$by{$k}}){
+   if(length($w)==$bits){my %full;my $i=0;for my $c(split //,$w){$full{$c}|=1<<$i++;}$full{'1'}=($full{I}||0)|($full{L}||0);push @{$s->{groups}{$k}},[\%full,1<<($bits-1),0,1,[[1<<($bits-1),$w]]];next;}
+   die 'rule exceeds native word width' if length($w)>$bits;
+   if($offset+length($w)+1>$bits){push @{$s->{groups}{$k}},[{%m},$accept,$root,0,[@labels]];(%m)=();@labels=();($root,$accept,$offset)=(0,0,0);}
+   $root|=1<<$offset;my $i=$offset;for my $c(split //,$w){$m{$c}|=1<<++$i;}$m{'1'}=($m{I}||0)|($m{L}||0);$accept|=1<<$i;push @labels,[1<<$i,$w];$offset=$i+1;
+  }
+  push @{$s->{groups}{$k}},[{%m},$accept,$root,0,[@labels]] if $offset;
+ }
+}
+sub _prepare {my ($text)=@_;return uc($text =~ /[^\x00-\x7f]/?_project($text):$text)}
+
+sub _keys_at {
+ my ($self,$sk,$i,$n)=@_;my $p=$self->{prefix_lengths};my @keys;
+ # I/L collapse can yield one- and two-character skeletons even when
+ # the original rule is eligible for approximate matching.
+ for my $len(1,2){next if $i+$len>$n || !$self->{lens}{$len};my $k=substr($sk,$i,$len);push @keys,$k if exists $self->{groups}{$k};}
+ if($i+3<=$n){my $l=$p->{substr($sk,$i,3)};if($l){for my $len(keys %$l){next if $i+$len>$n;my $k=substr($sk,$i,$len);push @keys,$k if exists $self->{groups}{$k};}}}
+ return @keys;
+}
+sub _windows {
+ my ($self,$s)=@_;my ($sk,$lo,$hi)=_run_bounds($s);my %windows;my $n=length($sk);
+ for my $i(0..$#$lo){next unless defined $lo->[$i];for my $k($self->_keys_at($sk,$i,$n)){my $b=$hi->[$i+length($k)-1];next unless defined $b;my $a=$lo->[$i];next unless $a<$b;my $w=$windows{$k}||=[];if(@$w&&$a<=$w->[-1][1]){$w->[-1][1]=$b if $b>$w->[-1][1]}else{push @$w,[$a,$b]}}}return \%windows;
+}
+sub check_chars {
+ my ($self,$text)=@_;my $s=_prepare($text);while($s =~ /([A-Z0-9@\$]+)/g){return 1 if $self->{gate}{exact}{$1}}
+ my $sk;
+ if ($self->{compound}{count}) {
+  $sk=_skeleton($s) if %{$self->{lens}} && %{$self->{compound}{groups}};
+  return 1 if $self->_compound_hits($s,undef,$text,$sk);
+ }
+ return 0 unless %{$self->{lens}};
+ $sk=_skeleton($s) unless defined $sk;my $n=length($sk);my (%seen,@groups);
+ # For a narrow set of lengths, the flat hash avoids extra dispatch.
+ my @len=keys %{$self->{lens}};
+ if(@len<=3){return $self->_flat_candidates($s,$sk,$n,\@len)}
+ my $p=$self->{prefix_lengths};my $short1=$self->{lens}{1};my $short2=$self->{lens}{2};
+ for(my $i=0;$i<$n;++$i){my @keys;
+  push @keys,substr($sk,$i,1) if $short1;
+  push @keys,substr($sk,$i,2) if $short2&&$i+2<=$n;
+  if($i+3<=$n){my $l=$p->{substr($sk,$i,3)};if($l){push @keys,map {substr($sk,$i,$_)} grep {$i+$_<=$n} keys %$l;}}
+  for my $k(@keys){my $g=$self->{groups}{$k} or next;next if $seen{$k}++;push @groups,@$g;return $self->_verify_windows($s) if @groups>4;}
+ }
+ for my $g(@groups){return 1 if _one($s,$g)}return 0;
+}
+sub _flat_candidates {
+ my ($self,$s,$sk,$n,$lens)=@_;my (%seen,@groups);
+ for my $len(@$lens){for(my $i=0;$i+$len<=$n;++$i){my $k=substr($sk,$i,$len);my $g=$self->{groups}{$k} or next;next if $seen{$k}++;push @groups,@$g;return $self->_verify_windows($s) if @groups>4;}}
+ for my $g(@groups){return 1 if _one($s,$g)}return 0;
+}
+sub _verify_windows {
+ my ($self,$s)=@_;my $windows=$self->_windows($s);for my $key(keys %$windows){for my $w(@{$windows->{$key}}){my $sub=substr($s,$w->[0],$w->[1]-$w->[0]);for my $spec(@{$self->{groups}{$key}}){return 1 if _one($sub,$spec)}}}return 0;
+}
+
+sub matches_chars {
+ my ($self,$text)=@_;my $s=_prepare($text);my %out;while($s =~ /([A-Z0-9@\$]+)/g){my ($w,$a,$b)=($1,$-[0],$+[0]);$out{$w}//={rule=>$w,kind=>'exact',start=>$a,end=>$b} if $self->{gate}{exact}{$w};}
+ $self->_compound_hits($s,\%out,$text) if $self->{compound}{count};
+ my $windows=%{$self->{lens}} ? $self->_windows($s) : {};for my $key(keys %$windows){for my $w(@{$windows->{$key}}){my @pending=grep {my $g=$_;grep {!exists $out{$_->[1]}} @{$g->[4]}} @{$self->{groups}{$key}};last unless @pending;my ($a,$b)=@$w;my $tok=_tokens(substr($s,$a,$b-$a));_collect($tok,$_ ,\%out,$a) for @pending;}}
+ return [map {my $r=$out{$_};$r->{fragment}=substr($text,$r->{start},$r->{end}-$r->{start});$r} sort keys %out];
+}
+
+1;
 
 package BadWords;
-
 use strict;
-
-use DXUtil;
-use DXVars;
-use DXDebug;
-
-use IO::File;
+use warnings;
 use DXHash ();
+use DXDebug ();
+use Mojo::IOLoop;
+use Fcntl qw(O_NONBLOCK O_RDONLY O_NOFOLLOW);
+use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
+use Encode qw(decode FB_QUIET);
+use File::Temp qw(tempfile);
+use Data::Dumper ();
+use IO::Handle ();
+our $VERSION='0.27';
+# Experimental limits. No message is truncated. Limits apply to administrative
+# sources only. A single job, including retirement, is allowed.
+our $MAX_RULES=10_000;
+our $MAX_SOURCE_BYTES=2*1024*1024;
+our $MAX_FILES=64;
+our $TIMEOUT=30;
+our $INTERVAL=0.005;
+our $CHUNK=16;
+my $active=BadWords::Engine->empty;
+my $generation=0;
+my $job;
+my $retired;
+my $timer;
+my $status='UNINITIALIZED';
+my $last_result='NONE';
+my $detail='No valid generation; filter inactive';
+my $next_id=0;
+my $invalid_utf8=0;
+my $match_errors=0;
+my $last_slice_us=0;
+my $max_slice_us=0;
+my $max_request_us=0;
+our $phase_max_us;
+my $source_count=0;
+my $rules_count=0;
 
-our $regex;					# the big bad regex generated from @relist
-our @relist; # the list of regexes to try, record = [canonical word, regex] 
-my @legacy_regex; # independent, read-only badw_regex sources
-my %in;	# the collection of words we are building up and their regexes
+sub _now { clock_gettime(CLOCK_MONOTONIC) }
 
-
-# Load all badword sources, repairing individual invalid records.
-# The extensionless historical file is a Data::Dumper DXHash object; .new
-# and other badword.* files are line-oriented word lists.
-sub _sources
-{
-    my $dir = $main::local_data;
-    opendir my $dh, $dir or return ();
-    my @files = sort map { "$dir/$_" }
-                grep { $_ eq 'badword' || /^badword\./ }
-                grep { !DXHash::_inactive_source($_) && -f "$dir/$_" } readdir $dh;
-    closedir $dh;
-    return @files;
+# Public matching contract: original callers receive a list, one fragment
+# per distinct rule. Preserve scalar list-count semantics. No disk.
+sub _chars {
+    my ($s)=@_; $s='' unless defined $s;
+    return $s if utf8::is_utf8($s) || $s !~ /[^\x00-\x7f]/;
+    # FB_QUIET leaves undecoded octets in its source. Use a private copy
+    # so a partial decode cannot modify the input or the Latin-1 fallback.
+    # An expected encoding mismatch must not invoke DXDebug's __DIE__ hook.
+    my $remaining=$s;
+    my $d=decode('UTF-8',$remaining,FB_QUIET);
+    return $d unless length $remaining;
+    ++$invalid_utf8;
+    # Explicit lab policy: invalid UTF-8 bytes are interpreted as Latin-1.
+    return decode('ISO-8859-1',$s);
+}
+# Native debug category, with the original check trace format. Reuse the
+# already computed evidence; never invoke the matcher again for logging.
+sub _trace_check {
+    my ($s,$out,$matches)=@_;
+    DXDebug::dbg("BadWords: check '" . uc($s // '') . "' = '" . join(', ',@$out) . "'");
+    for my $m (@{$matches || []}) {
+        DXDebug::dbg("BadWords: match $m->{rule} [$m->{kind}] $m->{start}..$m->{end}: $m->{fragment}") if DXDebug::isdbg('badword');
+    }
+}
+sub evidence {
+    my ($s)=@_; return [] unless $generation;
+    if (!defined($s) || !length($s)) {
+        _trace_check($s,[],undef) if DXDebug::isdbg('badword');
+        return [];
+    }
+    my $r=eval {$active->matches_chars(_chars($s))};
+    unless (defined $r) {++$match_errors; return []}
+    if (DXDebug::isdbg('badword')) {
+        my @out=map {uc $_->{fragment}} @$r;
+        _trace_check($s,\@out,$r);
+    }
+    return $r;
+}
+# The optional scalar reference defers only the native check trace. It
+# receives evidence already computed by the matcher; the return API is unchanged.
+sub check {
+    my ($s,$deferred)=@_; my @out;my $matches;
+    $$deferred=undef if $deferred;
+    if ($generation) {
+        if (!defined($s) || !length($s)) {
+            _trace_check($s,\@out,undef) if !$deferred && DXDebug::isdbg('badword');
+            return @out;
+        }
+        my $ok=eval {
+            my $c=_chars($s);
+            if ($active->check_chars($c)) {
+                $matches=eval {$active->matches_chars($c)};
+                @out=$matches ? map {uc $_->{fragment}} @$matches : ();
+                unless (@out) {++$match_errors;@out=('BADWORD_MATCH')}
+            }
+            1;
+        };
+        ++$match_errors unless $ok;
+    }
+    if ($deferred) {$$deferred=$matches}
+    else {_trace_check($s,\@out,$matches) if $generation && DXDebug::isdbg('badword')}
+    return @out;
+}
+# Called only by the spot handler after its existing disposition is known.
+# isdbg sets the native debug category: do not call it before deferral.
+sub trace_checked {
+    return unless $generation && DXDebug::isdbg('badword');
+    my ($s,$out,$matches)=@_;
+    _trace_check($s,$out || [],$matches);
+}
+# Trace-only suppression for rejected spots (never a verdict cache).
+# Fixed ring, at most 512 identities; 60 seconds from first trace, no refresh.
+# If a key is too long, log it normally rather than truncate or merge it.
+my %rejected_trace;
+my @rejected_slots;
+my $rejected_pos=0;
+sub first_spot_rejection {
+    my $key=join '',map {defined($_) ? (utf8::is_utf8($_)?'u':'b').length($_).':'.$_ : 'n;'} ($generation,@_);
+    return 1 if length($key)>2048;
+    my $now=_now();
+    my $prev=$rejected_trace{$key};
+    return 0 if defined($prev) && $now-$prev<60;
+    # An expired identity stays in its existing slot, avoiding stale slots.
+    if (defined $prev) {
+        $rejected_trace{$key}=$now;
+        return 1;
+    }
+    my $old=$rejected_slots[$rejected_pos];
+    delete $rejected_trace{$old} if defined $old;
+    $rejected_slots[$rejected_pos]=$key;
+    $rejected_pos=($rejected_pos+1)%512;
+    $rejected_trace{$key}=$now;
+    return 1;
+}
+sub list_regex {
+    my ($full)=@_; return map {$full ? "$_ = ".(BadWords::Engine::approximate_rule($_)?'normalized':'exact') : $_} sort keys %{$active->{gate}{exact}};
+}
+# Sorted unique rules; use this order for paginated display.
+sub page {
+    my ($full,$page)=@_; $page=1 unless defined $page && $page =~ /\A[1-9][0-9]{0,3}\z/;
+    my $rows=$active->{ordered}||[];my $n=@$rows;my $start=100*($page-1);my $end=$start+99;$end=$n-1 if $end>=$n;
+    my @out=("page: $page / ".(int(($n+99)/100)||1),"total: $n");
+    if ($start<=$end) {push @out,map {$full ? "$_ = ".(BadWords::Engine::approximate_rule($_)?'normalized':'exact') : $_} @$rows[$start..$end]}
+    return @out;
+}
+sub status_lines {
+    return ("BadWords $VERSION: $status", "generation: $generation", "active_rules: $rules_count", "sources: $source_count",
+        "filter: ".($generation?'ACTIVE':'INACTIVE'), "phase: ".($job?$job->{phase}:$retired?'RETIRING':'IDLE'),
+        "last_result: $last_result", "detail: $detail", "pending_rules: ".($job?$job->{count}:0), "mode: SINGLE_PROCESS", "invalid_utf8: $invalid_utf8", "match_errors: $match_errors", sprintf('last_slice_us: %.1f',$last_slice_us),sprintf('max_slice_us: %.1f',$max_slice_us),sprintf('max_request_us: %.1f',$max_request_us),map {sprintf("phase_max_%s_us: %.1f",$_,$phase_max_us->{$_})} sort keys %$phase_max_us);
 }
 
-sub _source_words
-{
-    my ($file, $readonly) = @_;
-    my $obj;
-    my $ok = eval { ($obj) = DXHash::_badlist_source($file,'word',$readonly); 1 };
-    return (undef, "BadWords: $file: $@") unless $ok;
-    return ([map { uc $_ } sort keys %$obj], undef);
+# Offline preflight source handling. Use the existing data parsers, but do NOT
+# call their repair/persistence paths. Reject malformed or unsupported rules
+# rather than silently dropping any. Source symlinks are refused in this lab.
+sub _read_file {
+    my ($path,$budget)=@_;
+    sysopen(my $fh,$path,O_RDONLY|O_NOFOLLOW|O_NONBLOCK) or die "open $path: $!";
+    binmode $fh;
+    my @st=stat($fh); die "not regular: $path" unless @st && -f $fh;
+    die "source byte limit: $path" if $st[7]>$$budget;
+    my $s='';
+    while (1) {
+        my $n=sysread($fh,my $buf,16384); die "read $path: $!" unless defined $n; last unless $n;
+        $$budget-=$n; die 'aggregate source byte limit' if $$budget<0; $s.=$buf;
+    }
+    close $fh or die "close $path: $!";
+    die "HTML/XML source: $path" if $s =~ /<(?:!DOCTYPE\s+html\b|\?xml\b|html\b|head\b|body\b|title\b|\/html\s*>)/i;
+    return ($s,\@st);
 }
-
-# Historical mojo: whitespace-separated words, full-line comments, and
-# repeated characters / punctuation between letters. Keep these sources
-# independent from the editable badword lists and never evaluate file code.
-sub _load_legacy_regex
-{
-    my $dir = $main::local_data;
-    opendir my $dh, $dir or return ("BadWords: can't open $dir: $!");
-    my @files = sort grep { /\Abadw_regex(?:\..*)?\z/ && !DXHash::_inactive_source($_) && -f "$dir/$_" } readdir $dh;
-    closedir $dh;
-    my (@next,@errors);
-    for my $name (@files) {
-        my $words;
-        my $ok = eval { ($words) = DXHash::_badlist_source("$dir/$name",'legacy'); 1 };
-        unless ($ok) { push @errors,"BadWords: $name: $@"; next; }
-        for my $word (@$words) {
-            my $re;
-            my $compiled = eval {
-                my $pattern = join '+[\s\W]*', map { quotemeta $_ } split //, uc $word;
-                $re = qr/\b($pattern)/; 1;
-            };
-            if ($compiled) { push @next,$re; }
-            else { push @errors,"BadWords: cannot compile legacy entry in $name: $@"; }
+sub _parse_text {
+    my ($raw,$legacy)=@_;
+    # DXHash's word tokenizer rejects punctuation. Reuse its literal
+    # tokenizer, preserving the existing primary inline-comment grammar.
+    $raw =~ s/[ \t]+#[^\r\n]*//g unless $legacy;
+    return DXHash::_badlist_text($raw,'legacy');
+}
+sub _parse_source {
+    my ($name,$s)=@_;
+    my $legacy=$name =~ /\Abadw_regex(?:\.|\z)/;
+    my $hash=!$legacy && ($name eq 'badword' || $s =~ /\A(?:\xEF\xBB\xBF)?\s*(?:bless\s*\(|\{)/ || $s =~ /^\s*(?:[A-Za-z0-9_\/-]+|'[^'\n]*'|"[^"\n]*")\s*=>\s*(?:[0-9]+|['"][0-9]+['"])\s*,?\s*$/m);
+    my ($obj,$clean,$removed);
+    if ($hash) {
+        die "invalid historical hash envelope: $name" unless $s =~ /\A(?:\xEF\xBB\xBF)?\s*(?:bless\s*\(\s*)?\{/ && $s =~ /\}\s*(?:,\s*['"]DXHash['"]\s*\))?\s*;?\s*\z/;
+        ($obj,$clean,$removed)=DXHash::_badlist_hash($s,'badword','legacy');
+    } else {($obj,$clean,$removed)=_parse_text($s,$legacy)}
+    die "invalid records in $name: $removed" if $removed;
+    my @words=$hash?keys %$obj:@$obj;
+    for (@words) {die "unsupported rule in $name: $_" unless BadWords::Engine::valid_rule($_); $_=uc $_}
+    return (\@words,$hash,$legacy);
+}
+sub _snapshot {
+    my ($dir,$data)=@_;
+    opendir my $dh,$dir or die "opendir $dir: $!";
+    my @names;
+    while (defined(my $n=readdir $dh)) {
+        next unless $n =~ /\A(?:badword|badw_regex)(?:\..*)?\z/ && !DXHash::_inactive_source($n);
+        push @names,$n; die 'too many sources' if @names>$MAX_FILES;
+    }
+    closedir $dh or die "closedir $dir: $!";
+    my @primary=grep {/\Abadword(?:\.|\z)/} @names;
+    my $budget=$MAX_SOURCE_BYTES; my %files;
+    for my $n (sort @names) {
+        my ($raw,$st)=_read_file("$dir/$n",\$budget);
+        my ($words,$hash,$legacy)=_parse_source($n,$raw);
+        $files{$n}={raw=>$raw,st=>$st,words=>$words,hash=>$hash,legacy=>$legacy};
+    }
+    # Same default selection as the old load, but read-only; never copy a
+    # default or repair a source silently. Treat it as a virtual source.
+    if (!exists $files{'badword.new'} && defined $data) {
+        my $p=-f "$data/badword.new"?"$data/badword.new":!@primary && -f "$data/badword.new.issue"?"$data/badword.new.issue":undef;
+        if (defined $p) {
+            my ($raw,$st)=_read_file($p,\$budget);
+            my ($words,$hash,$legacy)=_parse_source('badword.new',$raw);
+            $files{'badword.new'}={raw=>$raw,st=>$st,words=>$words,hash=>$hash,legacy=>$legacy,virtual=>1};
         }
     }
-    @legacy_regex = @next;
-    dbg("BadWords: loaded " . scalar(@legacy_regex) . " legacy patterns from " . scalar(@files) . " candidate files");
-    return @errors;
+    return \%files;
 }
-
-sub load
-{
-    my @errors;
-    my @files = _sources();
-    # Preserve the historical default selection without overwriting a local list.
-    my $dir=$main::local_data;
-    my $data=$main::data;
-    if (defined($data) && !-e "$dir/badword.new") {
-        my $default = -f "$data/badword.new" ? "$data/badword.new" : !@files && -f "$data/badword.new.issue" ? "$data/badword.new.issue" : undef;
-        if (defined $default) {
-            my $ok=eval { my $err=filecopy($default,"$dir/badword.new"); die $err if defined($err) && length($err) && !-f "$dir/badword.new"; 1 };
-            push @errors,"BadWords: default copy failed: $@" unless $ok;
-            @files=_sources();
-        }
-    }
-    my @words;
-    for my $file (@files) {
-        my ($found, $error) = _source_words($file, index($file,"$dir/") != 0);
-        if ($error) { push @errors,$error; next; }
-        push @words, @$found;
-    }
-    %in = ();
-    @relist = ();
-    $regex = '';
-    for my $word (sort @words) {
-        my $ok=eval { add_regex($word); 1 };
-        push @errors,"BadWords: entry skipped: $@" unless $ok;
-    }
-    my $ok=eval { generate_regex(); 1 };
-    unless ($ok) { $regex=''; push @errors,"BadWords: combined regex failed, using individual patterns: $@"; }
-    dbg('BadWords: loaded ' . scalar(@relist) . ' unique entries from ' . scalar(@files) . ' files');
-    push @errors,_load_legacy_regex();
-    DXHash::_badlist_log($_) for @errors;
-    return @errors;
+sub _union {
+    my ($files)=@_; my %all;
+    for my $f (values %$files) {for (@{$f->{words}}) {$all{$_}=1; die 'rule limit exceeded' if keys(%all)>$MAX_RULES}}
+    return [sort keys %all];
 }
-
-sub _rewrite_source
-{
-    my ($file, $word) = @_;
-    return ("BadWords: cannot modify symlink $file",0) if -l $file;
-    my ($obj,$clean);
-    my $ok=eval { ($obj,$clean)=DXHash::_badlist_source($file,'word',1); 1 };
-    return ("BadWords: $file: $@",0) unless $ok;
-    my @kept;
-    my $removed=0;
-    if ($file =~ m{/badword$}) {
-        for my $key (keys %$obj) { if (_cleanword($key) eq $word) { delete $obj->{$key}; ++$removed; } }
-        @kept=(Data::Dumper->new([bless({name=>'badword',%$obj},'DXHash')])->Indent(1)->Terse(1)->Quotekeys(0)->Sortkeys(1)->Dump);
+# Batch edits: one physical file per operation, so a rename is atomic.
+# Refuse cross-file deletes or legacy edits. Do not silently flatten sources.
+sub _edit_plan {
+    my ($files,$op,$words)=@_;
+    return undef if $op eq 'load' || $op eq 'empty';
+    my %want=map {uc($_)=>1} @$words; my %where;
+    for my $n (keys %$files) {for (@{$files->{$n}{words}}) {push @{$where{$_}},$n}}
+    my $name='badword.new';
+    if ($op eq 'add') {for (sort keys %want) {return {rejected=>"already defined: $_"} if exists $where{$_}}}
+    elsif ($op eq 'remove') {
+        my %targets;
+        for (sort keys %want) {return {rejected=>"not defined: $_"} unless $where{$_};$targets{$_}=1 for @{$where{$_}}}
+        return {rejected=>'batch spans multiple sources; edit externally then reload'} unless keys(%targets)==1;
+        ($name)=keys %targets;
+        return {rejected=>'legacy source is read-only'} if $files->{$name}{legacy};
+    } else {die 'unknown operation'}
+    my $f=$files->{$name}||={raw=>'',words=>[],virtual=>1};
+    return {rejected=>'virtual default cannot be edited; create local source explicitly'} if $f->{virtual} && $f->{st};
+    my $before=$f->{raw}; my $after;
+    if ($f->{hash}) {
+        my ($h,undef,$removed)=DXHash::_badlist_hash($before,'badword','legacy');
+        die 'invalid hash source' if $removed;
+        if ($op eq 'remove') {delete $h->{$_} for grep {$want{uc $_}} keys %$h}
+        else {$h->{$_}=time for keys %want}
+        $after=Data::Dumper->new([bless({name=>'badword',%$h},'DXHash')])->Indent(1)->Terse(1)->Quotekeys(0)->Sortkeys(1)->Dump;
+    } elsif ($op eq 'add') {
+        $after=$before; $after.="\n" if length($after)&&$after !~ /\n\z/;
+        $after.=join('',map {"$_\n"} sort keys %want);
     } else {
-        for my $line (split /(?<=\n)/,$clean) {
-            if ($line =~ /^\s*(?:#|$)/) { push @kept,$line; next; }
-            my $body=$line; $body =~ s/\r?\n$//;
-            my $comment=''; $comment=$1 if $body =~ s/(\s+#.*)$//;
-            my @tokens=split ' ',$body;
-            my @good=grep { _cleanword($_) ne $word } @tokens;
-            if (@good==@tokens) { push @kept,$line; next; }
-            $removed+=@tokens-@good;
-            push @kept,join(' ',@good).$comment."\n" if @good || length $comment;
+        $after='';
+        for my $line (split /(?<=\n)/,$before) {
+            if ($line =~ /^\s*(?:#|$)/) {$after.=$line;next}
+            my $body=$line; $body =~ s/\r?\n\z//; my $comment='';
+            $comment=$1 if $body =~ s/(\s+#.*)\z//;
+            my @t=split ' ',$body; my @keep=grep {!$want{uc $_}} @t;
+            $after.=@keep==@t?$line:join(' ',@keep).$comment."\n" if @keep||length($comment)||@keep==@t;
         }
     }
-    return (undef, 0) unless $removed;
-    require File::Temp;
-    require File::Basename;
-    my ($tmpfh, $tmp) = File::Temp::tempfile('.badword-XXXXXX', DIR => File::Basename::dirname($file), UNLINK => 0);
-    my $mode = (stat($file))[2] & 07777;
-    chmod $mode, $tmp;
-    my $written = print {$tmpfh} @kept;
-    my $closed = close($tmpfh);
-    unless ($written && $closed) {
-        unlink $tmp;
-        return ("BadWords: can't write $file: $!", 0);
+    my ($new)=_parse_source($name,$after);
+    my %new=map {$_=>1} @$new;
+    for (keys %want) {die 'edit verification failed' if $op eq 'add' ? !$new{$_} : $new{$_}}
+    $f->{words}=$new;
+    if ($f->{virtual}) {my $physical=grep {!$_->{virtual}} values %$files;die 'too many sources for new file' if $physical >= $MAX_FILES;}
+    return {name=>$name,before=>$before,after=>$after,exists=>!$f->{virtual},st=>$f->{st}};
+}
+sub _retire {my ($e)=@_;$retired={engine=>$e,phase=>0}}
+sub _reclaim {
+    my $r=$retired;my $e=$r->{engine};my $left=$CHUNK;
+    while ($left>0) {
+        if ($e->{ordered} && @{$e->{ordered}}) {pop @{$e->{ordered}};--$left;next}
+        if ($r->{phase}==0) {
+            unless (defined $r->{key}) {my ($k)=each %{$e->{groups}};unless (defined $k) {$r->{phase}=1;next}$r->{key}=$k}
+            my $g=$e->{groups}{$r->{key}};
+            if (@$g) {pop @$g;--$left}
+            unless (@$g) {delete $e->{groups}{$r->{key}};delete $r->{key}}
+            next;
+        }
+        if ($r->{phase}<=2) {
+            my $h=$r->{phase}==1?$e->{gate}{exact}:$e->{prefix_lengths};my ($k)=each %$h;
+            unless (defined $k) {++$r->{phase};next}delete $h->{$k};--$left;next;
+        }
+        if ($r->{phase}==3) {
+            my $groups=$e->{compound}{groups};
+            unless (defined $r->{ckey}) {my ($k)=each %$groups;unless (defined $k) {$r->{phase}=4;next}$r->{ckey}=$k}
+            my $g=$groups->{$r->{ckey}};if (@$g) {pop @$g;--$left}
+            unless (@$g) {delete $groups->{$r->{ckey}};delete $r->{ckey}}next;
+        }
+        if ($r->{phase}<=5) {
+            my $h=$r->{phase}==4?$e->{compound}{prefix_lengths}:$e->{compound}{exact_start};my ($k)=each %$h;
+            unless (defined $k) {++$r->{phase};next}delete $h->{$k};--$left;next;
+        }
+        undef $retired;last;
     }
-    unless (rename $tmp, $file) {
-        unlink $tmp;
-        return ("BadWords: can't replace $file: $!", 0);
+}
+# No child processes, threads, IPC, or blocking waits. Regular-file I/O is
+# synchronous at the OS boundary; incremental scheduling cannot bound it.
+our $READ_CHUNK=4096;
+our $LINE_MAX=4096;
+our $PARSE_LINES=16;
+our $SCAN_ENTRIES=64;
+$phase_max_us={};
+sub _start_scan {
+    my ($j,$verify)=@_;
+    $j->{scan}={verify=>$verify,files=>{},names=>[],budget=>$MAX_SOURCE_BYTES,primary=>0};
+    $j->{phase}='SCAN_OPEN';
+}
+sub _scan_step {
+    my ($j)=@_;my $s=$j->{scan};my $dir=$j->{dir};my $phase=$j->{phase};
+    if ($phase eq 'SCAN_OPEN') {
+        opendir my $dh,$dir or die "opendir $dir: $!";$s->{dh}=$dh;$j->{phase}='SCAN_NAMES';return;
     }
-    return (undef, $removed);
-}
-
-sub add_word
-{
-    my ($word) = @_;
-    my $canonical = _cleanword($word);
-    return ('BadWords: invalid word') unless $canonical =~ /^\w+$/;
-    return ('BadWords: already defined') if $in{$canonical};
-    my $file = "$main::local_data/badword.new";
-    my $fh = IO::File->new($file, 'a') or return ("BadWords: can't append $file: $!");
-    print {$fh} "$canonical\n" or return ("BadWords: can't write $file: $!");
-    $fh->close or return ("BadWords: can't close $file: $!");
-    return load();
-}
-
-sub remove_word
-{
-    my ($word) = @_;
-    my $canonical = _cleanword($word);
-    return ('BadWords: invalid word') unless $canonical =~ /^\w+$/;
-    my @files = _sources();
-    for my $file (@files) {
-        my (undef, $err) = _source_words($file);
-        return ($err) if $err;
+    if ($phase eq 'SCAN_NAMES') {
+        for (1..$SCAN_ENTRIES) {
+            my $n=readdir $s->{dh};
+            unless (defined $n) {closedir(delete $s->{dh}) or die "closedir: $!";$j->{phase}='SCAN_DEFAULT';return}
+            next unless $n =~ /\A(?:badword|badw_regex)(?:\..*)?\z/ && !DXHash::_inactive_source($n);
+            push @{$s->{names}},[$n,"$dir/$n",0];die 'too many sources' if @{$s->{names}}>$MAX_FILES;
+            ++$s->{primary} if $n =~ /\Abadword(?:\.|\z)/;
+        }return;
     }
-    my $removed = 0;
-    for my $file (@files) {
-        my ($err, $n) = _rewrite_source($file, $canonical);
-        return ($err) if $err;
-        $removed += $n;
+    if ($phase eq 'SCAN_DEFAULT') {
+        if (!grep {$_->[0] eq 'badword.new'} @{$s->{names}}) {
+            my $data=$j->{data};
+            if (defined $data) {my $p=-f "$data/badword.new"?"$data/badword.new":!$s->{primary} && -f "$data/badword.new.issue"?"$data/badword.new.issue":undef;
+                push @{$s->{names}},['badword.new',$p,1] if defined $p;}
+        }
+        $j->{phase}='SOURCE_OPEN';return;
     }
-    return ('BadWords: word not defined') unless $removed;
-    return load();
+    if ($phase eq 'SOURCE_OPEN') {
+        my $entry=shift @{$s->{names}};
+        unless ($entry) {$j->{phase}=$s->{verify}?'VERIFY':'PLAN';return}
+        my ($n,$path,$virtual)=@$entry;
+        sysopen(my $fh,$path,O_RDONLY|O_NOFOLLOW|O_NONBLOCK) or die "open $path: $!";
+        binmode $fh;my @st=stat($fh);die "not regular: $path" unless @st && -f $fh;
+        die "source byte limit: $path" if $st[7]>$s->{budget};
+        $s->{current}={name=>$n,path=>$path,virtual=>$virtual,fh=>$fh,st=>\@st,raw=>'',words=>[]};$j->{phase}='SOURCE_READ';return;
+    }
+    my $c=$s->{current};
+    if ($phase eq 'SOURCE_READ') {
+        my $n=sysread($c->{fh},my $buf,$READ_CHUNK);
+        if (!defined $n) {return if $!{EINTR}||$!{EAGAIN}||$!{EWOULDBLOCK};die "read $c->{path}: $!"}
+        if ($n) {$s->{budget}-=$n;die 'aggregate source byte limit' if $s->{budget}<0;$c->{raw}.=$buf;return}
+        my @st=stat($c->{fh});close(delete $c->{fh}) or die 'close source failed';
+        die 'source changed while reading' unless @st && join(':',@st[0,1,7,9,10]) eq join(':',@{$c->{st}}[0,1,7,9,10]) && length($c->{raw})==$st[7];
+        $j->{phase}='SOURCE_PARSE_INIT';return;
+    }
+    if ($phase eq 'SOURCE_PARSE_INIT') {
+        my ($name,$raw)=@$c{qw(name raw)};
+        my $legacy=$name =~ /\Abadw_regex(?:\.|\z)/;
+        # Inspect bounded header/footer regions. Do not run a multiline
+        # classification regex across a potentially hostile 2 MiB file.
+        my $head=substr($raw,0,$LINE_MAX);
+        my $hash=!$legacy && ($name eq 'badword' || $head =~ /\A(?:\xEF\xBB\xBF)?\s*(?:bless\s*\(|\{)/);
+        $c->{hash}=$hash;$c->{legacy}=$legacy;$c->{pos}=0;$c->{end}=length($raw);
+        if ($hash) {
+            die "invalid or oversized historical hash header: $name" unless $head =~ /\A(?:\xEF\xBB\xBF)?\s*(?:bless\s*\(\s*)?\{/;
+            $c->{pos}=$+[0];
+            my $offset=length($raw)>$LINE_MAX?length($raw)-$LINE_MAX:0;
+            my $tail=substr($raw,$offset);
+            die "invalid or oversized historical hash footer: $name" unless $tail =~ /\}\s*(?:,\s*['"]DXHash['"]\s*\))?\s*;?\s*\z/;
+            $c->{end}=$offset+$-[0];
+            die "invalid hash envelope: $name" if $c->{end}<$c->{pos};
+        }
+        $j->{phase}='SOURCE_PARSE';return;
+    }
+    if ($phase eq 'SOURCE_PARSE') {
+        my $deadline=_now()+0.0005; # cooperative target, not a hard bound
+        for (1..$PARSE_LINES) {
+            if ($c->{pos}>=$c->{end}) {
+                my $name=delete $c->{name};delete @$c{qw(pos end path)};
+                $s->{files}{$name}=$c;delete $s->{current};$j->{phase}='SOURCE_OPEN';return;
+            }
+            my $remaining=$c->{end}-$c->{pos};
+            my $piece=substr($c->{raw},$c->{pos},$remaining>$LINE_MAX?$LINE_MAX:$remaining);
+            my $end=index($piece,"\n");
+            die "source line exceeds $LINE_MAX bytes" if $end<0 && $remaining>$LINE_MAX;
+            my $len=$end<0?length($piece):$end+1;
+            my $line=substr($piece,0,$len);my $first=$c->{pos}==0;$c->{pos}+=$len;
+            die "HTML/XML source: $c->{name}" if $line =~ /<(?:!DOCTYPE\s+html\b|\?xml\b|html\b|head\b|body\b|title\b|\/html\s*>)/i;
+            die 'unexpected BOM' if !$first && $line =~ /\A\xEF\xBB\xBF/;
+            my ($obj,undef,$removed)=$c->{hash}?DXHash::_badlist_hash("{\n$line\n}",'badword','legacy'):_parse_text($line,$c->{legacy});
+            die "invalid records in $c->{name}: $removed" if $removed;
+            my @w=$c->{hash}?keys %$obj:@$obj;
+            for (@w) {die "unsupported rule in $c->{name}: $_" unless BadWords::Engine::valid_rule($_);push @{$c->{words}},uc $_;}
+            $s->{entries}+=@w;die 'physical rule limit exceeded' if $s->{entries}>$MAX_RULES*4;
+            last if _now()>=$deadline;
+        }return;
+    }
+    die "invalid scan state $phase";
 }
 
-sub generate_regex
-{
-	unless (@relist) { $regex = ''; return; }
-	my $res;
-	@relist = sort {$a->[0] cmp $b->[0]} @relist;
-	for (@relist) {
-		$res .= qq{\\b(?:$_->[1]) |\n};
-	}
-	$res =~ s/\s*\|\s*$//;
-	$regex = qr/\b($res)/x;
+sub _fail {
+    my ($why,$outcome)=@_;my $j=$job or return;
+    # No disk commit is performed before the complete new engine is ready.
+    # A failed directory sync after rename leaves on-disk state uncertain.
+    $last_result=$j->{renamed}?'UNCERTAIN':($outcome//'FAILED');
+    # Do not mask an earlier uncertain disk commit with a rejected or
+    # cancelled operation. A successful activation clears that warning.
+    $status=($j->{previous_status} eq 'UNCERTAIN' || $last_result eq 'UNCERTAIN')?'UNCERTAIN':
+        ($last_result eq 'FAILED'?'FAILED':$generation?'READY':'UNINITIALIZED');
+    $detail=$why.($j->{renamed}?'; disk may have changed; reload explicitly':'');
+    # Cleanup is also synchronous at the OS boundary.
+    eval {close $j->{scan}{current}{fh} if $j->{scan} && $j->{scan}{current} && $j->{scan}{current}{fh};};
+    eval {closedir $j->{scan}{dh} if $j->{scan} && $j->{scan}{dh};};
+    eval {close $j->{out} if $j->{out};};
+    eval {unlink $j->{tmp} if defined $j->{tmp} && !$j->{renamed};};
+    eval {close $j->{dirfh} if $j->{dirfh};};
+    _retire($j->{engine});undef $job;
+    # Expected cancellation is not a data/audit failure.
+    if ($last_result eq 'CANCELLED') {
+        DXDebug::dbg("BadWords: job $j->{id} ($j->{op}) CANCELLED; active generation $generation unchanged");
+    } elsif ($last_result eq 'REJECTED') {
+        DXDebug::dbg("BadWords: job $j->{id} ($j->{op}) REJECTED; phase $j->{phase}: $detail; active generation $generation unchanged");
+    } else {
+        my $msg="BadWords: job $j->{id} ($j->{op}) $last_result; phase $j->{phase}: $detail; active generation $generation unchanged";
+        DXDebug::dbg($msg);
+        DXHash::_badlist_log($msg);
+    }
 }
-
-
-sub _cleanword
-{
-	my $w = uc shift;
-	$w =~ tr/01/OI/;			# de-leet any incoming words
-	my $last = '';	# remove duplicate letters (eg BOLLOCKS > BOLOCKS)
-	my @w;
-	for (split //, $w) {
-		next if $last eq $_;
-		$last = $_;
-		push @w, $_;
-	}
-	return @w ? join('', @w) : '';
+sub _activate {
+    my ($j)=@_;my $old=$active;$active=$j->{engine};++$generation;$source_count=$j->{sources};$rules_count=$j->{count};
+    $status='READY';$last_result='COMPLETED';$detail="job $j->{id} completed";undef $job;_retire($old);
+    my ($legacy_entries,$legacy_files)=(0,0);
+    for my $f (values %{$j->{files}}) {
+        if ($f->{legacy}) {++$legacy_files;$legacy_entries+=@{$f->{words}}}
+    }
+    DXDebug::dbg("BadWords: loaded $rules_count unique entries from $source_count files (job $j->{id}, $j->{op}, generation $generation)");
+    DXDebug::dbg("BadWords: loaded $legacy_entries legacy entries from $legacy_files candidate files (unified matcher; no regex patterns)");
+    if ($j->{plan}) {
+        DXDebug::dbg("BadWords: persisted $j->{plan}{name} ($j->{op}: ".join(', ',@{$j->{words}}).")");
+    }
 }
-
-sub add_regex
-{
-	my @list = split /\s+/, shift;
-	my @out;
-	
-	for (@list) {
-		my $w = uc $_;
-		$w = _cleanword($w);
-
-		next unless $w && $w =~ /^\w+$/; # has to be a word
-		next if $in{$w};	   # ignore any we have already dealt with
-		next if _slowcheck($w); # check whether this will already be detected
-
-		# re-leet word (in regex speak)if required
-		my @l = map { s/O/[O0]/g; s/I/[I1]/g; $_ } split //, $w;
-		my $e = join '+[\s\W]*',  @l;
-		my $q = $e;
-        my $test = qr/\b($q)/; # validate before publishing
-		push @relist, [$w, $q];
-		$in{$w} = $q;
-		dbg("$w = $q") if isdbg('badword');
-		push @out, $w;
-	}
-	return @out;
+sub _tick_inner {
+    if ($retired) {_reclaim();return}
+    return unless $job;my $j=$job;my $p=$j->{phase};
+    if ($j->{cancel_requested}) {_fail('cancelled','CANCELLED');return}
+    die 'reload timeout (between callbacks)' if _now()>$j->{deadline};
+    if ($p =~ /\A(?:SCAN_|SOURCE_)/) {_scan_step($j);return}
+    if ($p eq 'PLAN') {
+        $j->{files}=delete $j->{scan}{files};delete $j->{scan};
+        # Reuse the validated edit semantics from v0.18. This remains a
+        # monolithic CPU phase for edits and is explicitly timed in the lab.
+        $j->{plan}=_edit_plan($j->{files},$j->{op},$j->{words});
+        if ($j->{plan} && exists $j->{plan}{rejected}) {_fail($j->{plan}{rejected},'REJECTED');return}
+        $j->{sources}=keys %{$j->{files}};$j->{union_names}=[keys %{$j->{files}}];$j->{union_pos}=0;$j->{union}={};$j->{phase}='UNION';return;
+    }
+    if ($p eq 'UNION') {
+        for (1..$CHUNK) {
+            my $name=$j->{union_names}[0];
+            unless (defined $name) {$j->{phase}='ORDER';return}
+            my $words=$j->{files}{$name}{words};
+            if ($j->{union_pos}>=@$words) {shift @{$j->{union_names}};$j->{union_pos}=0;next}
+            my $w=$words->[$j->{union_pos}++];$j->{union}{$w}=1;die 'rule limit exceeded' if keys(%{$j->{union}})>$MAX_RULES;
+        }return;
+    }
+    if ($p eq 'ORDER') {
+        $j->{ordered}=[sort keys %{$j->{union}}];delete $j->{union};
+        unless (@{$j->{ordered}} || $j->{op} eq 'empty' || $j->{op} eq 'remove') {
+            _fail('empty generation refused; use load/badwords empty to confirm','REJECTED');return;
+        }
+        $j->{phase}='BUILD';return;
+    }
+    if ($p eq 'BUILD') {
+        my $end=$j->{count}+$CHUNK;$end=@{$j->{ordered}} if $end>@{$j->{ordered}};
+        if ($end>$j->{count}) {my @b=@{$j->{ordered}}[$j->{count}..$end-1];$j->{engine}->append_chunk(\@b);push @{$j->{engine}{ordered}},@b;$j->{count}=$end;
+            # As in the original add_regex, log individual rules only when
+            # requested. Describe the actual policy, not a fictional regex.
+            for my $w (@b) {DXDebug::dbg("$w = ".(BadWords::Engine::approximate_rule($w)?'normalized':'exact')) if DXDebug::isdbg('badword')}
+            return}
+        _start_scan($j,1);return;
+    }
+    if ($p eq 'VERIFY') {
+        my $now=$j->{scan}{files};my $files=$j->{files};my $plan=$j->{plan};
+        for my $name (keys %$now) {die 'source set changed during preparation' unless exists $files->{$name}}
+        for my $name (keys %$files) {
+            next if $plan && $name eq $plan->{name} && !$plan->{exists} && !exists $now->{$name};
+            die 'source set changed during preparation' unless exists $now->{$name};
+            my $before=$plan && $name eq $plan->{name}?$plan->{before}:$files->{$name}{raw};
+            die "source changed: $name" unless $now->{$name}{raw} eq $before && join(':',@{$now->{$name}{st}}[0,1]) eq join(':',@{$files->{$name}{st}}[0,1]);
+        }
+        delete $j->{scan};
+        if ($plan) {$j->{phase}='WRITE_OPEN'}else{_activate($j)}return;
+    }
+    if ($p eq 'WRITE_OPEN') {
+        my ($fh,$tmp)=tempfile('.badword-lab-XXXXXX',DIR=>$j->{dir},UNLINK=>0);$j->{out}=$fh;$j->{tmp}=$tmp;binmode $fh;
+        my $plan=$j->{plan};my $mode=$plan->{exists}?($plan->{st}[2]&0777):0600;
+        chmod $mode,$tmp or die "chmod: $!";if ($plan->{exists}) {chown $plan->{st}[4],$plan->{st}[5],$tmp or die "chown: $!"}
+        $j->{write_pos}=0;$j->{phase}='WRITE';return;
+    }
+    if ($p eq 'WRITE') {
+        my $data=$j->{plan}{after};my $left=length($data)-$j->{write_pos};
+        if (!$left) {$j->{phase}='SYNC_FILE';return}
+        my $n=syswrite($j->{out},$data,$left>$READ_CHUNK?$READ_CHUNK:$left,$j->{write_pos});
+        if (!defined $n) {return if $!{EINTR}||$!{EAGAIN};die "write: $!"}die 'zero write' unless $n;$j->{write_pos}+=$n;return;
+    }
+    if ($p eq 'SYNC_FILE') {$j->{out}->sync or die "sync: $!";$j->{phase}='CLOSE_FILE';return}
+    if ($p eq 'CLOSE_FILE') {close(delete $j->{out}) or die "close: $!";$j->{phase}='COMMIT';return}
+    if ($p eq 'COMMIT') {
+        # A concurrent external writer is unsupported; verify metadata again
+        # immediately before rename. No cross-process locking guarantee.
+        my $plan=$j->{plan};my $path="$j->{dir}/$plan->{name}";
+        if ($plan->{exists}) {my @st=lstat($path);die 'source changed before rename' unless @st && join(':',@st[0,1,7,9,10]) eq join(':',@{$plan->{st}}[0,1,7,9,10]);}
+        else {die 'source appeared before rename' if -e $path || -l $path}
+        rename($j->{tmp},$path) or die "rename: $!";$j->{renamed}=1;$j->{phase}='SYNC_DIR_OPEN';return;
+    }
+    if ($p eq 'SYNC_DIR_OPEN') {sysopen(my $fh,$j->{dir},O_RDONLY) or die "open directory: $!";$j->{dirfh}=$fh;$j->{phase}='SYNC_DIR';return}
+    if ($p eq 'SYNC_DIR') {$j->{dirfh}->sync or die "directory sync: $!";$j->{phase}='SYNC_DIR_CLOSE';return}
+    if ($p eq 'SYNC_DIR_CLOSE') {close(delete $j->{dirfh}) or die "directory close: $!";_activate($j);return}
+    die "unknown phase $p";
 }
-
-sub del_regex
-{
-	my @list = split /\s+/, shift;
-	my @out;
-
-	for (@list) {
-		my $w = uc $_;
-		$w = _cleanword($w);
-		next unless $in{$w};
-		delete $in{$w};
-		@relist = grep {$_->[0] ne $w} @relist;
-		push @out, $w
-	}
-	return @out;
+sub _tick {
+    my $p=$job?$job->{phase}:$retired?'RETIRING':'IDLE';my $start=_now();my $ok=eval {_tick_inner();1};_fail($@||'callback failure') unless $ok;
+    $last_slice_us=(_now()-$start)*1e6;$max_slice_us=$last_slice_us if $last_slice_us>$max_slice_us;
+    $phase_max_us->{$p}=$last_slice_us if $last_slice_us>($phase_max_us->{$p}//0);
+    if (!$job && !$retired && defined $timer) {Mojo::IOLoop->remove($timer);undef $timer}
 }
-
-sub list_regex
-{
-	my $full = shift;
-	return map { $full ? "$_->[0] = $_->[1]" : $_->[0] } @relist;
+sub _request {
+    my ($op,@words)=@_;my $request_start=_now();
+    return 'BadWords: busy; use show/badword status' if $job||$retired;
+    return 'BadWords: missing local_data' unless defined $main::local_data && length $main::local_data;
+    return 'BadWords: empty batch' if $op=~/^(?:add|remove)$/ && !@words;
+    return 'BadWords: batch limit 64' if @words>64;
+    for (@words) {return 'BadWords: invalid rule (3..32 ASCII; letters/digits, supported compound separators . , ; : _ / + -)' unless BadWords::Engine::valid_rule($_);$_=uc $_}
+    my %seen;@words=grep {!$seen{$_}++} @words;
+    return 'BadWords: load a valid generation before editing' if !$generation && $op=~/^(?:add|remove)$/;
+    my $ok=eval {$timer=Mojo::IOLoop->recurring($INTERVAL=>\&_tick);defined $timer};return 'BadWords: cannot schedule reload' unless $ok;
+    $job={id=>++$next_id,op=>$op,words=>\@words,dir=>$main::local_data,data=>$main::data,engine=>BadWords::Engine->empty,count=>0,deadline=>_now()+$TIMEOUT,previous_status=>$status};
+    _start_scan($job,0);$status='RUNNING';$detail="job $next_id $op queued";
+    my $us=(_now()-$request_start)*1e6;$max_request_us=$us if $us>$max_request_us;
+    return "BadWords: job $next_id queued ($op); show/badword status";
 }
-
-# check the text against the badwords list
-sub check
-{
-	my $s = uc shift;
-	my @out;
-	
-	if ($regex) {
-		my %uniq;
-		@out = grep {++$uniq{$_}; $uniq{$_} == 1 ? $_ : undef }($s =~ /($regex)/g);
-		dbg("BadWords: check '$s' = '" . join(', ', @out) . "'") if isdbg('badword');
-		return @out if @out;
-	} elsif (@relist) {
-		@out = _slowcheck($s);
-		return @out if @out;
-	}
-	for my $pattern (@legacy_regex) {
-		push @out, $s =~ /$pattern/;
-	}
-	return @out;
+# Only at cluster startup, before the event loop starts. Use the same
+# validated staged reader, without timers or waits between slices. Preserve
+# the historic possibility of an intentionally empty initial dictionary.
+sub init {
+    die 'BadWords::init is for startup only' if $generation || $job || $retired || Mojo::IOLoop->is_running;
+    my $r=_request('empty');
+    unless ($job) {$status='FAILED';$last_result='FAILED';$detail=$r;return status_lines()}
+    Mojo::IOLoop->remove($timer);undef $timer;
+    _tick() while $job || $retired;
+    return status_lines();
 }
-
-
-sub _slowcheck
-{
-	my $w = shift;
-	my @out;
-	
-	for (@relist) {
-		push @out, $w =~ /\b($_->[1])/;
-	}
-	return @out;
-}
-
-# write out the new bad words list
-sub put
-{
-	my @out;
-	my $newfn = "$main::local_data/badword.new";
-	my $fh = new IO::File ">$newfn";
-	if ($fh) {
-		dbg("BadWords: put new badword.new file");
-		@relist = sort {$a->[0] cmp $b->[0]} @relist;
-		for (@relist) {
-			print $fh "$_->[0]\n";
-		}
-		$fh->close;
-	}
-	else {
-		my $l = "BadWords: can't open $newfn $!";
-		dbg($l);
-		push @out, $l;
-		return @out;
-	}
+sub load {my $r=_request('load');if (!$job && !$generation) {$status='FAILED';$last_result='FAILED';$detail=$r}return $r}
+sub load_empty {return _request('empty')}
+sub add_word {return _request('add',@_)}
+sub remove_word {return _request('remove',@_)}
+sub cancel {
+    return 'BadWords: no pending reload' unless $job;
+    return 'BadWords: commit already performed; wait for outcome' if $job->{renamed};
+    $job->{cancel_requested}=1;return 'BadWords: cancellation queued; active generation unchanged';
 }
 1;

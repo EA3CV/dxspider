@@ -1096,7 +1096,7 @@ sub setup_start
 	QSL::init(1);
 
 	# load bad words
-	BadWords::load();
+	dbg(join("; ", BadWords::init()));
 
 	# get any bad IPs 
 	DXCIDR::init();

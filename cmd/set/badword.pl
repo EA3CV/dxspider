@@ -1,8 +1,3 @@
-my ($self, $line) = @_;
-return (1, $self->msg('e5')) if $self->remotecmd || $self->priv < 6;
-my @out;
-for my $word (split /\s+/, uc $line) {
-    my @errors = BadWords::add_word($word);
-    push @out, @errors ? "BadWord $word: " . join('; ', @errors) : "BadWord $word added";
-}
-return (1, @out);
+my ($self,$line)=@_;
+return (1,$self->msg('e5')) if $self->remotecmd || $self->priv < 6;
+return (1,BadWords::add_word(split ' ',($line // '')));

@@ -6,6 +6,9 @@
 3. Eliminated spurious connection history entries when TML penalties expire.
 4. Improved console.pl to display connection rejection reasons and
    communication errors instead of silently exiting.
+5. Redesigned BadWords with a considerably faster detection engine based on
+   native Perl hashes, indexed searches and bitmask-based algorithms.
+   Improved UTF-8 handling and suppression of redundant debug traces.
 30Nov26======================================================================
 1. Strengthened authentication, dynamic privilege enforcement and immediate
    session revocation following password, privilege or registration changes.

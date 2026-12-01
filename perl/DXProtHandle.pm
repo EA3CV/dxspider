@@ -434,13 +434,20 @@ sub handle_11
 
 	# we until here to do any censorship to try and reduce the amount of noise that repeated copies
 	# from other connected nodes cause
+	# Keep censorship before the stateful duplicate/flood checks. Defer only
+	# the BadWords debug trace until the spot disposition is known.
+	my $badword_matches;
 	if ($censorpc) {
 		my @bad;
-		if (@bad = BadWords::check($pc->[5])) {
+		if (@bad = BadWords::check($pc->[5], \$badword_matches)) {
 			DXHealth::operator_event('badlist', 'badword', $self->{call}, $pc->[7], sprintf('PC%02d', $pcno));
-			my $bw = join ', ', @bad;
 			dbg($line) if isdbg('nologchan');
-			dbg("PCPROT: Badwords: '$bw', dropped");
+			# Exact identity, excluding hop and incoming peer. Never reuse a verdict.
+			if (BadWords::first_spot_rejection($pcno, $pc->[1], $pc->[2], $d, $pc->[5], $pc->[6], $pc->[7], $pcno == 61 ? $pc->[8] : undef)) {
+				BadWords::trace_checked($pc->[5], \@bad, $badword_matches);
+				my $bw = join ', ', @bad;
+				dbg("PCPROT: Badwords: '$bw', dropped");
+			}
 			return;
 		}
 	}
@@ -500,6 +507,7 @@ sub handle_11
 	#
 
 	Spot::add_local(@spot);
+	BadWords::trace_checked($pc->[5]) if $censorpc;
 
 	my $ip = '';
 	$ip ||= $spot[14] if defined $spot[14];
