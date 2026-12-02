@@ -1,3 +1,20 @@
+02Dec26======================================================================
+1. Enhanced the DXWeb installer and interactive menu to support custom ports
+   for DXWeb and DXWeb Admin, preserving existing settings during updates.
+   Improved service account detection, port conflict validation, Nginx
+   configuration and post-installation checks.
+2. Improve download.pl to automatically retry over IPv4 when an IPv6 download
+   fails or returns invalid content.
+3. Fix a UTF-8 regression in historical spot output affecting DXWeb and
+   DXWeb Admin after the introduction of persistent Web::UserChannel sessions
+4. Fix false spot rejection responses in the WebCluster protocol introduced
+   by persistent Web::UserChannel sessions.
+5. Keep unsolicited distribution events out of persistent WebCluster command
+   responses, fixing false announce rejections while preserving direct
+   command output and genuine rejection messages.
+6. Bind asynchronous HTTP and raw TCP operations to the originating web
+   command generation and channel identity. Discard stale output and
+   callbacks without completing a subsequent command or replacement session.
 01Dec26======================================================================
 1. Exempted the configured SYSOP ($myalias, priv == 9) from TML when
    connecting through a trusted local connection.

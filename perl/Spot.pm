@@ -464,7 +464,7 @@ sub search
 
 	# Web actors need Unicode before either direct formatting or DXSubprocess
 	# serialisation. Decode exactly once, on copies: cached rows remain bytes.
-	if ($dxchan && $dxchan->isa('Web::Actor')) {
+	if ($dxchan && ($dxchan->isa('Web::Actor') || $dxchan->isa('Web::UserChannel'))) {
 		require Encode;
 		@out = map {
 			my $row = $_;

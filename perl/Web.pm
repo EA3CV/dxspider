@@ -55,6 +55,19 @@ sub disconnect { return; }
 package Web::UserChannel;
 our @ISA = qw(DXCommandmode);
 
+# Suppress only the direct echo of a fixed WebCluster spot request.
+sub dx_spot
+{
+    my $self = shift;
+    my $direct_echo = @_ >= 2 && !defined($_[0]) && !defined($_[1]);
+    return if $self->{_web_fixed_spot_echo} && $direct_echo;
+
+    # Generic dx commands retain their direct echo as command output.
+    local $self->{_web_direct_spot_echo} = $direct_echo;
+    return $self->SUPER::dx_spot(@_);
+}
+
+
 # Deliver text addressed to a real authenticated channel through its owning
 # shared WebCluster transport.  Never write to the technical socket as a
 # separate DXChannel and never deliver to a replacement session.
@@ -63,9 +76,12 @@ sub local_send
     my ($self, $letter, $message) = @_;
     return if $self->{web_released} || $self->{web_disconnecting};
     return unless defined $message;
-    # While a WebCluster command is executing, keep its direct output in
-    # the request response, not in the unsolicited message feed.
-    if ($self->{_web_command_capture}) {
+    # Native distribution methods use distinct framing letters. Their
+    # output is an unsolicited notice even during an asynchronous command.
+    # Direct command output (including generic dx echoes) stays captured.
+    my $distribution = defined $letter && $letter =~ /\A[XNRVWYTC]\z/
+        && !($letter eq 'X' && $self->{_web_direct_spot_echo});
+    if ($self->{_web_command_capture} && !$distribution) {
         push @{$self->{_web_command_output}}, $message;
         return;
     }
@@ -2259,7 +2275,12 @@ sub _web_fixed_command
     });
     $channel->set_async_completion($respond);
     my (@returned, $ok);
-    $ok = eval { @returned = $channel->run_cmd("$cmd $args"); 1 };
+    $ok = eval {
+        local $channel->{_web_fixed_spot_echo} =
+            ($type eq 'spot' && $cmd eq 'dx');
+        @returned = $channel->run_cmd("$cmd $args");
+        1;
+    };
     unless ($ok) {
         LogDbg('err', "Web $webcall: $cmd execution failed: $@");
         $channel->web_command_end();

@@ -44,12 +44,46 @@ sub new
 	return $conn;
 }
 
+# Bind each persistent web request to the exact command and channel.
+# One-shot actors and ordinary native calls retain their original semantics.
+sub _bind_web_command
+{
+	my $conn = shift;
+	my $actor = $conn->{web_actor} or return;
+	return unless $actor->isa('Web::UserChannel');
+	$conn->{_web_async_generation} = $actor->{_web_command_generation} || 0;
+	$actor->{_async_pending}++ if $conn->_web_command_current;
+}
+
+sub _web_command_current
+{
+	my $conn = shift;
+	my $actor = $conn->{web_actor} or return;
+	return unless defined $conn->{_web_async_generation};
+	return if $actor->{_disconnected} || $actor->{web_released}
+		|| $actor->{web_disconnecting} || $actor->{web_credential_revoked};
+	return unless $actor->{_web_command_capture};
+	return unless ($actor->{_web_command_generation} || 0)
+		== $conn->{_web_async_generation};
+	my $current = DXChannel::get($conn->{caller});
+	return unless $current && $current == $actor;
+	return $actor;
+}
+
+sub _async_dxchan
+{
+	my $conn = shift;
+	return $conn->_web_command_current if exists $conn->{_web_async_generation};
+	return $conn->{web_actor} || DXChannel::get($conn->{caller});
+}
+
 sub handle_getpost
 {
 	my ($conn, $ua, $tx) = @_;
+	return if $conn->{_asyncmsg_closed};
 
 	# no point in going on if there is no-one wanting the output anymore
-	my $dxchan = $conn->{web_actor} || DXChannel::get($conn->{caller});
+	my $dxchan = $conn->_async_dxchan;
 	unless ($dxchan && !$dxchan->{_disconnected}) {
 		$conn->disconnect;
 		return;
@@ -108,7 +142,15 @@ sub _getpost
 
 	my $conn = $pkg->new($call);
 	if ($conn->{web_actor}) {
-		$conn->{web_actor}{_async_pending}++;
+		if ($conn->{web_actor}->isa('Web::UserChannel')) {
+			$conn->_bind_web_command;
+			unless ($conn->_web_command_current) {
+				$conn->disconnect;
+				return undef;
+			}
+		} else {
+			$conn->{web_actor}{_async_pending}++;
+		}
 	}
 	$conn->{_asargs} = [@_];
 	$conn->{_asstate} = 'waitreply';
@@ -164,13 +206,14 @@ sub _dxchan_send
 {
 	my $conn = shift;
 	my $msg = shift;
-	my $dxchan = $conn->{web_actor} || DXChannel::get($conn->{caller});
+	my $dxchan = $conn->_async_dxchan;
 	$dxchan->send($msg) if $dxchan && !$dxchan->{_disconnected};
 }
 
 sub _error
 {
 	my ($conn, $ua, $err) = @_;
+	return if $conn->{_asyncmsg_closed};
 	$err = "HTTP request failed" unless defined $err && length $err;
 	dbg("AsyncMsg: $conn->{host}:$conn->{port} path $conn->{path} error $err") if isdbg('async');
 	$conn->_dxchan_send("$conn->{prefix}$err");
@@ -211,11 +254,31 @@ sub raw
 	my $handler = delete $args{handler} || \&handle_raw;
 	
 	my $conn = $pkg->new($call, $handler);
+	if ($conn->{web_actor} && $conn->{web_actor}->isa('Web::UserChannel')) {
+		$conn->_bind_web_command;
+		unless ($conn->_web_command_current) {
+			$conn->disconnect;
+			return undef;
+		}
+		$conn->{rproc} = sub {
+			my $c = shift;
+			return if $c->{_asyncmsg_closed};
+			unless ($c->_web_command_current) {
+				$c->disconnect;
+				return;
+			}
+			return $handler->($c, @_);
+		};
+	}
 	$conn->{prefix} = delete $args{prefix} if exists $args{prefix};
 	$conn->{prefix} ||= '';
 	$conn->{on_disconnect} = delete $args{on_disc} || delete $args{on_disconnect};
-	$r = $conn->connect($host, $port, on_connect => &_on_raw_connect);
-	return $r ? $conn : undef;
+	my $r = $conn->connect($host, $port, on_connect => \&_on_raw_connect);
+	unless ($r) {
+		$conn->disconnect if exists $conn->{_web_async_generation};
+		return undef;
+	}
+	return $conn;
 }
 
 # 
@@ -229,7 +292,8 @@ sub handle_raw
 	my $msg = shift;
 
 	# no point in going on if there is no-one wanting the output anymore
-	my $dxchan = DXChannel::get($conn->{caller});
+	my $dxchan = exists $conn->{_web_async_generation}
+		? $conn->_web_command_current : DXChannel::get($conn->{caller});
 	unless ($dxchan) {
 		$conn->disconnect;
 		return;
@@ -270,20 +334,31 @@ sub disconnect
 {
 	my $conn = shift;
 	return if $conn->{_asyncmsg_closed}++;
-	my $actor = delete $conn->{web_actor};
+	my $guarded = exists $conn->{_web_async_generation};
+	my $actor = $conn->{web_actor};
+	delete $conn->{web_actor} unless $guarded;
 
 	if (my $ondisc = $conn->{on_disconnect}) {
-		my $dxchan = DXChannel::get($conn->{caller});
+		my $dxchan = $guarded ? $conn->_web_command_current : DXChannel::get($conn->{caller});
 		if ($dxchan) {
 			no strict 'refs';
-			$ondisc->($conn, $dxchan);
+			if ($guarded) {
+				# A failing web callback must not strand the pending counter.
+				my $ok = eval { $ondisc->($conn, $dxchan); 1 };
+				$dxchan->send('Asynchronous callback failed') if !$ok && $conn->_web_command_current;
+			} else {
+				$ondisc->($conn, $dxchan);
+			}
 			delete $conn->{on_disconnect};
 		}
 	}
+	delete $conn->{on_disconnect} if $guarded;
 	delete $conn->{mojo};
 	delete $outstanding{$conn};
+	my $finish = $actor && (!$guarded || $conn->_web_command_current);
+	delete $conn->{web_actor};
 	$conn->SUPER::disconnect;
-	$actor->_async_finished if $actor;
+	$actor->_async_finished if $finish;
 }
 
 sub _send_later

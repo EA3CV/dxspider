@@ -159,11 +159,49 @@ sub probe_service {
             $reason = 'service restarted during probe'; next;
         }
         print "HEALTH OK: $svc $url running=$running\n";
-        return 1;
+        return 0 + $r->{status};
     }
     # Do not log response bodies or arbitrary configuration values.
     $reason =~ s/[\r\n\x00-\x1f]/ /g;
     die "Health check failed: $url ($reason)\n";
+}
+
+# These helpers operate only on the simple Environment=KEY=value format
+# written by the installer. A local override is never silently removed.
+sub unit_env {
+    my ($unit, $key) = @_;
+    return undef unless defined $unit;
+    my @v = $unit =~ /^Environment=\Q$key\E=([^\r\n]*)$/mg;
+    die "Duplicate Environment=$key in installed unit\n" if @v > 1;
+    return $v[0];
+}
+
+sub check_listener_overrides {
+    my ($svc) = @_;
+    # Inspect the effective drop-in paths, including vendor and runtime ones.
+    # The glob also covers a new on-disk drop-in before daemon-reload.
+    my %paths = map { $_ => 1 } glob("/etc/systemd/system/$svc.d/*.conf");
+    my $effective = service_property($svc, 'DropInPaths') // '';
+    $paths{$_} = 1 for grep { m{^/} } split ' ', $effective;
+    for my $drop (sort keys %paths) {
+        die "Cannot inspect systemd drop-in $drop\n" unless -f $drop && -r $drop;
+        die "Listener override in $drop (including service identity); reconcile before using the installer\n"
+            if read_file($drop) =~ /(?:HTTP_PORT|DXWEB_PORT|DXWEB_CLIENT_(?:PORT|SCHEME|HOST)|HTTP_HOST|DXWEB_HOST|DXWEB_SCHEME|DXWEB_PUBLIC_HOST|DXWEB_TLS_(?:CERT|KEY)|MOJO_REVERSE_PROXY|ExecStart|EnvironmentFile|UnsetEnvironment|^\s*(?:User|Group)\s*=)/m;
+    }
+}
+
+sub set_unit_env {
+    my ($unit, $key, $value) = @_;
+    die "Unsafe managed environment value: $key\n"
+        unless defined($value) && $value =~ /\A[A-Za-z0-9_.:\/-]+\z/;
+    my $previous = unit_env($unit, $key);
+    if (defined $previous) {
+        $unit =~ s/^Environment=\Q$key\E=[^\r\n]*$/Environment=$key=$value/m;
+    } else {
+        die "Cannot locate [Service] in installed unit\n"
+            unless $unit =~ s/^\[Service\]$/[Service]\nEnvironment=$key=$value/m;
+    }
+    return $unit;
 }
 
 sub service_diagnostics {
@@ -172,6 +210,113 @@ sub service_diagnostics {
     system('systemctl', 'show', '-p', 'LoadState', '-p', 'ActiveState', '-p', 'SubState',
         '-p', 'Result', '-p', 'MainPID', '-p', 'ExecMainStatus', $svc);
     system('journalctl', '-u', $svc, '-n', '30', '--no-pager');
+}
+
+# The menu and the engine must resolve the same accounts. Never guess a
+# username from a directory name. Existing selected web units take priority.
+sub identity_from_unit {
+    my ($text, $source) = @_;
+    my ($u) = $text =~ /^User=([^\s#]+)\s*$/m;
+    my ($g) = $text =~ /^Group=([^\s#]+)\s*$/m;
+    return {user => $u, group => $g, source => $source};
+}
+
+sub resolve_identity {
+    my ($units, $components) = @_;
+    my %records;
+    for my $c (qw(dxweb admin)) {
+        my $svc = $c eq 'dxweb' ? 'dxweb.service' : 'dxweb-admin.service';
+        $records{$c} = exists($units->{$c})
+            ? identity_from_unit($units->{$c}, $svc)
+            : {source => 'not installed'};
+    }
+    my $spider = {source => 'not detected'};
+    # Prefer the effective DXSpider service identity, including drop-ins.
+    if ((service_property('dxspider.service', 'LoadState') // '') eq 'loaded') {
+        my $u = service_property('dxspider.service', 'User');
+        my $g = service_property('dxspider.service', 'Group');
+        if (defined($u) && length($u)) {
+            # systemd defaults to the account's primary group when Group is empty.
+            if (!defined($g) || !length($g)) {
+                my @pw = getpwnam($u);
+                $g = @pw ? getgrgid($pw[3]) : undef;
+            }
+            $spider = {user => $u, group => $g, source => 'dxspider.service (effective systemd settings)'};
+        }
+    }
+    if (!defined($spider->{user}) || !defined($spider->{group})) {
+        for my $path ('/etc/systemd/system/dxspider.service',
+                      '/lib/systemd/system/dxspider.service',
+                      '/usr/lib/systemd/system/dxspider.service') {
+            next unless -f $path;
+            $spider = identity_from_unit(read_file($path), 'dxspider.service (unit file)');
+            last; # do not mix settings from a shadowed vendor unit
+        }
+    }
+    $records{spider} = $spider;
+    my %result = (records => \%records, conflict => 0);
+    for my $field (qw(user group)) {
+        my %found;
+        for my $c (@$components) {
+            my $v = $records{$c}{$field};
+            push @{$found{$v}}, $records{$c}{source} if defined($v) && length($v);
+        }
+        if (keys(%found) > 1) { $result{conflict} = 1; next; }
+        if (keys(%found) == 1) {
+            my ($value) = keys %found;
+            $result{$field} = $value;
+            $result{"${field}_source"} = join(', ', @{$found{$value}});
+        } else {
+            $result{$field} = $spider->{$field};
+            $result{"${field}_source"} = $spider->{source};
+        }
+    }
+    $result{usable} = !$result{conflict}
+        && defined($result{user}) && defined($result{group})
+        && $result{user} =~ /\A[a-z_][a-z0-9_-]*\z/
+        && $result{group} =~ /\A[a-z_][a-z0-9_-]*\z/
+        && defined(getpwnam($result{user})) && defined(getgrnam($result{group})) ? 1 : 0;
+    return \%result;
+}
+
+# Choose IPv4 addresses on the preferred default-route interface, not every
+# address reported by hostname -I (which includes container-only networks).
+# If no usable default route exists, show eligible LAN interfaces, labeled.
+sub access_addresses {
+    my ($route_json, $route_ok) = command_output('ip', '-j', '-4', 'route', 'show', 'default');
+    my ($addr_json, $addr_ok) = command_output('ip', '-j', '-d', '-4', 'addr', 'show', 'scope', 'global');
+    return () unless $addr_ok;
+    my $routes = $route_ok ? eval { decode_json($route_json) } : [];
+    my $links = eval { decode_json($addr_json) };
+    return () unless ref($links) eq 'ARRAY';
+    $routes = [] unless ref($routes) eq 'ARRAY';
+    my %eligible;
+    for my $link (@$links) {
+        next unless ref($link) eq 'HASH';
+        my $name = $link->{ifname} // '';
+        my $kind = ref($link->{linkinfo}) eq 'HASH' ? ($link->{linkinfo}{info_kind} // '') : '';
+        next unless $name =~ /\A[A-Za-z0-9_.:-]+\z/;
+        next if $name =~ /\A(?:lo\z|docker|br-[0-9a-f]{12}\z|veth|virbr|cni|flannel|cali|podman|lxcbr)/i;
+        next if $kind =~ /\A(?:veth|dummy|ifb|vxlan|geneve|tun|tap)\z/;
+        next unless ref($link->{flags}) eq 'ARRAY' && grep { $_ eq 'UP' } @{$link->{flags}};
+        for my $a (@{$link->{addr_info} // []}) {
+            next unless ref($a) eq 'HASH' && ($a->{family} // '') eq 'inet' && ($a->{scope} // '') eq 'global';
+            my $ip = $a->{local} // '';
+            next unless $ip =~ /\A(?:[0-9]{1,3}\.){3}[0-9]{1,3}\z/ && !($ip =~ /^(?:127\.|169\.254\.|0\.)/);
+            next if grep { $_ > 255 } split /\./, $ip;
+            push @{$eligible{$name}}, $ip;
+        }
+    }
+    my @default = sort { ($a->{metric} // 0) <=> ($b->{metric} // 0) }
+        grep { ref($_) eq 'HASH' && defined($_->{dev}) && exists $eligible{$_->{dev}} } @$routes;
+    if (@default) {
+        my $r = $default[0];
+        my @ips = @{$eligible{$r->{dev}}};
+        my $ip = $r->{prefsrc};
+        $ip = $ips[0] unless defined($ip) && grep { $_ eq $ip } @ips;
+        return ({ip => $ip, interface => $r->{dev}});
+    }
+    return map { my $dev = $_; map {{ip => $_, interface => $dev}} @{$eligible{$dev}} } sort keys %eligible;
 }
 
 my %o = (
@@ -183,6 +328,8 @@ my %o = (
     backup_dir => '/var/backups/dxweb-installer'
 );
 GetOptions(
+    'web-port=s'   => \$o{web_port},
+    'admin-port=s' => \$o{admin_port},
     'root=s'       => \$o{root},
     'components=s' => \$o{components},
     'mode=s'       => \$o{mode},
@@ -200,12 +347,13 @@ GetOptions(
 ) or die "Invalid options\n";
 if ( $o{help} ) {
     print <<'HELP';
-DXWeb Installer v0.52
-  --action plan|install|rollback|status    Default: plan
+DXWeb Installer v0.54
+  --action plan|install|rollback|status|defaults    Default: plan
   --root /spider                    Installation root
   --components dxweb|admin|both     Default: both
   --mode direct|nginx               Default: direct
   --scheme http|https               Default: http
+  --web-port PORT --admin-port PORT  Public ports; preserve existing or 7380/7381
   --hostname NAME --cert FILE --key FILE   TLS parameters
   --user USER --group GROUP         Optional service identity
   --backup-dir DIR                  Backup base directory
@@ -213,6 +361,7 @@ DXWeb Installer v0.52
   --apply                           Required for installation or rollback
   --help                            This help
   --action status                   Read-only systemd status (no root needed)
+  --action defaults                 Read-only JSON of proposed ports and identities
 Examples:
   perl dxweb/dxweb-manager.pl --action plan --root /spider --components both --mode direct --scheme http
   perl dxweb/dxweb-manager.pl --action install --root /spider --components both --mode direct --scheme http --apply
@@ -515,13 +664,87 @@ $o{mode}            =~ /^(direct|nginx)$/
   && $o{scheme}     =~ /^(http|https)$/
   && $o{components} =~ /^(both|dxweb|admin)$/
   or die "Invalid mode/scheme/components\n";
-$o{action} =~ /^(plan|install)$/ or die "Invalid action\n";
+$o{action} =~ /^(plan|install|defaults)$/ or die "Invalid action\n";
 my @components =
   $o{components} eq 'both' ? qw(dxweb admin) : ( $o{components} );
 my $nginx   = $o{mode} eq 'nginx';
 my $backend = $nginx ? 'http' : $o{scheme};
-my ( $wp, $ap ) = $nginx ? ( 7480, 7481 ) : ( 7380, 7381 );
+# In proxy mode the private loopback listeners retain their established ports.
+my %default_port = (dxweb => 7380, admin => 7381);
+my %private_port = (dxweb => 7480, admin => 7481);
+my %prior_unit;
+my %prior_port;
+my %prior_mode;
+my %prior_nginx;
+my %public_port;
+my %port_source;
+my %selected = map { $_ => 1 } @components;
+# Serialize all applying installers before inspecting the current configuration.
+# Planning remains strictly read-only.
+my $lock;
+if ($o{action} eq 'install' && $o{apply}) {
+    die "Root required\n" unless $> == 0;
+    open $lock, '>>', '/run/lock/dxweb-installer.lock' or die "Cannot lock: $!";
+    flock($lock, LOCK_EX | LOCK_NB) or die "Installer already running\n";
+}
+for my $c (qw(dxweb admin)) {
+    my $svc = $c eq 'dxweb' ? 'dxweb.service' : 'dxweb-admin.service';
+    my $path = "/etc/systemd/system/$svc";
+    next unless -f $path;
+    $prior_unit{$c} = read_file($path);
+    my $var = $c eq 'dxweb' ? 'HTTP_PORT' : 'DXWEB_PORT';
+    $prior_port{$c} = unit_env($prior_unit{$c}, $var);
+    if (defined $prior_port{$c}) {
+        die "Unsupported installed listener port for $svc\n"
+            unless $prior_port{$c} =~ /\A[0-9]{1,5}\z/ && $prior_port{$c} > 0 && $prior_port{$c} < 65536;
+        $prior_port{$c} = 0 + $prior_port{$c};
+    }
+    $prior_mode{$c} = (unit_env($prior_unit{$c}, 'MOJO_REVERSE_PROXY') // '') eq '1' ? 'nginx' : 'direct';
+    # Also inspect the peer, since its listener contributes to collision checks
+    # and Admin's version endpoint. Unsupported overrides are left untouched.
+    check_listener_overrides($svc);
 
+}
+my $proxy_path = '/etc/nginx/sites-available/dxweb-installer.conf';
+%prior_nginx = validate_managed_nginx(read_file($proxy_path)) if $nginx && -f $proxy_path;
+for my $c (qw(dxweb admin)) {
+    my $arg = $c eq 'dxweb' ? 'web_port' : 'admin_port';
+    die "--" . ($c eq 'dxweb' ? 'web-port' : 'admin-port') . " requires the selected component\n"
+        if defined($o{$arg}) && !$selected{$c};
+    my $old = $prior_port{$c};
+    if (exists $prior_nginx{$c}) {
+        ($old) = $prior_nginx{$c} =~ /^listen (\d+)/m;
+    } elsif ($nginx && ($prior_mode{$c} // '') eq 'nginx') {
+        $old = undef;
+    }
+    $port_source{$c} = defined($o{$arg}) ? 'explicit' : defined($old) ? 'existing configuration' : 'default for selected access mode';
+    my $p = $o{$arg} // $old // $default_port{$c};
+    die "Invalid port for $c: $p (expected 1..65535)\n"
+        unless $p =~ /\A[0-9]{1,5}\z/ && $p >= 1 && $p <= 65535;
+    $public_port{$c} = 0 + $p;
+}
+# Discovery deliberately stops before port collision, TLS and application
+# preflight: the user can still choose different values. No files are changed.
+if ($o{action} eq 'defaults') {
+    my $identity = resolve_identity(\%prior_unit, \@components);
+    print JSON::PP->new->canonical->encode({ports => {map { $_ => {
+        value => $public_port{$_}, source => $port_source{$_} } } @components},
+        identity => $identity}), "\n";
+    exit 0;
+}
+my ($wp, $ap) = map { $selected{$_} ? ($nginx ? $private_port{$_} : $public_port{$_})
+    : ($prior_port{$_} // $default_port{$_}) } qw(dxweb admin);
+my %claimed;
+for my $c (qw(dxweb admin)) {
+    next unless $selected{$c} || exists $prior_unit{$c} || exists $prior_nginx{$c};
+    my $port = $c eq 'dxweb' ? $wp : $ap;
+    my @ports = ($port);
+    push @ports, $public_port{$c} if ($selected{$c} && $nginx) || (!$selected{$c} && exists $prior_nginx{$c});
+    for my $p (@ports) {
+        die "Port conflict: $p ($claimed{$p} and $c)\n" if exists $claimed{$p};
+        $claimed{$p} = $c;
+    }
+}
 # /spider is commonly a symlink to /home/sysop/spider. Resolve it once
 # and use the real path consistently in units, manifests and backups.
 my $requested_root = $o{root};
@@ -541,6 +764,7 @@ for my $c (@components) {
     -d "$src/$folder" or die "Missing component directory: $src/$folder\n";
 }
 my $ssl = $o{scheme} eq 'https';
+die "Invalid hostname\n" if defined($o{hostname}) && $o{hostname} !~ /\A[a-zA-Z0-9][a-zA-Z0-9.-]*\z/;
 if ($ssl) {
     for my $k (qw(cert key)) {
         die "--$k must be an existing regular file\n"
@@ -564,47 +788,14 @@ if ($ssl) {
       or die "Certificate does not cover hostname\n";
 }
 
-# Preserve the identity of an installed service unless explicitly overridden.
-my ( $existing_user, $existing_group );
-for my $c (@components) {
-    my $unit_path = '/etc/systemd/system/'
-      . ( $c eq 'dxweb' ? 'dxweb.service' : 'dxweb-admin.service' );
-    next unless -f $unit_path;
-    my $unit_text = read_file($unit_path);
-    my ($u)       = $unit_text =~ /^User=([^\s#]+)\s*$/m;
-    my ($g)       = $unit_text =~ /^Group=([^\s#]+)\s*$/m;
-    if ( defined $u ) {
-        die "Conflicting installed service users\n"
-          if defined($existing_user) && $existing_user ne $u;
-        $existing_user = $u;
-    }
-    if ( defined $g ) {
-        die "Conflicting installed service groups\n"
-          if defined($existing_group) && $existing_group ne $g;
-        $existing_group = $g;
-    }
-}
-
-# Resolve defaults from the actual DXSpider service, not invented account names.
-# Existing DXWeb service identities take precedence during an update.
-my ( $spider_user, $spider_group );
-for my $spider_unit (
-    '/etc/systemd/system/dxspider.service',
-    '/lib/systemd/system/dxspider.service',
-    '/usr/lib/systemd/system/dxspider.service'
-  )
-{
-    next unless -f $spider_unit;
-    my $content = read_file($spider_unit);
-    ($spider_user)  = $content =~ /^User=([^\s#]+)\s*$/m;
-    ($spider_group) = $content =~ /^Group=([^\s#]+)\s*$/m;
-    last if defined($spider_user) && defined($spider_group);
-}
-my $username  = $o{user}  // $existing_user  // $spider_user;
-my $groupname = $o{group} // $existing_group // $spider_group;
-die
-  "Cannot determine DXSpider user/group; supply --user and --group explicitly\n"
-  unless defined($username) && defined($groupname);
+# Use the same read-only resolver as the menu's defaults query.
+my $identity = resolve_identity(\%prior_unit, \@components);
+die "Conflicting installed service identities; supply --user and --group explicitly\n"
+    if $identity->{conflict} && !(defined($o{user}) && defined($o{group}));
+my $username  = $o{user}  // $identity->{user};
+my $groupname = $o{group} // $identity->{group};
+die "Cannot determine DXSpider user/group; supply --user and --group explicitly\n"
+    unless defined($username) && defined($groupname);
 
 for my $name ( $username, $groupname ) {
     die "Unsafe account name\n" unless $name =~ /\A[a-z_][a-z0-9_-]*\z/;
@@ -614,7 +805,26 @@ my @gid = getgrnam($groupname);
 die "Service user/group missing: $username/$groupname\n" unless @uid && @gid;
 my $uid = $uid[2];
 my $gid = $gid[2];
+my $peer_scheme = $backend;
+my $peer_host = $backend eq 'https' ? $o{hostname} : '127.0.0.1';
+if (!$selected{dxweb} && exists $prior_unit{dxweb}) {
+    ($peer_scheme) = $prior_unit{dxweb} =~ /^Environment=DXWEB_SCHEME=(https?)\s*$/m;
+    $peer_scheme //= 'http';
+    if ($peer_scheme eq 'https') {
+        # Preserve the configured TLS peer identity; never invent it.
+        $peer_host = unit_env($prior_unit{dxweb}, 'DXWEB_PUBLIC_HOST');
+        $peer_host //= unit_env($prior_unit{admin}, 'DXWEB_CLIENT_HOST') if (unit_env($prior_unit{admin}, 'DXWEB_CLIENT_SCHEME') // '') eq 'https';
+        $peer_host //= $o{hostname};
+        die "DXWeb HTTPS peer hostname unknown; supply --hostname\n"
+            unless defined($peer_host) && $peer_host =~ /\A[A-Za-z0-9][A-Za-z0-9.-]*\z/;
+    } else { $peer_host = '127.0.0.1'; }
+}
 my %unit;
+my %listener_scheme = map { $_ => $backend } @components;
+my %listener_host = map { $_ => ($backend eq 'https' ? $o{hostname} : '127.0.0.1') } @components;
+my %public_scheme = map { $_ => $o{scheme} } @components;
+my %access_host = map { $_ => ($o{hostname} // 'SERVER_IP') } @components;
+my %proxy_component = map { $_ => $nginx } @components;
 for my $c (@components) {
     my $isweb   = $c eq 'dxweb';
     my $folder  = $isweb ? 'dxweb'         : 'dxweb-admin';
@@ -630,14 +840,14 @@ for my $c (@components) {
     my $env =
       $isweb
       ? "Environment=HTTP_HOST=$host\nEnvironment=HTTP_PORT=$port\n"
-      : "Environment=DXWEB_HOST=$host\nEnvironment=DXWEB_PORT=$port\nEnvironment=DXWEB_CLIENT_PORT=$wp\nEnvironment=DXWEB_CLIENT_SCHEME=$backend\nEnvironment=DXWEB_CLIENT_HOST="
-      . ( $backend eq 'https' ? $o{hostname} : '127.0.0.1' ) . "\n";
+      : "Environment=DXWEB_HOST=$host\nEnvironment=DXWEB_PORT=$port\nEnvironment=DXWEB_CLIENT_PORT=$wp\nEnvironment=DXWEB_CLIENT_SCHEME=$peer_scheme\nEnvironment=DXWEB_CLIENT_HOST=$peer_host\n";
     $env .= "Environment=DXWEB_SCHEME=$backend\nEnvironment=MOJO_REVERSE_PROXY="
       . ( $nginx ? 1 : 0 ) . "\n";
     if ( $backend eq 'https' ) {
         $env .=
 "Environment=DXWEB_TLS_CERT=$o{cert}\nEnvironment=DXWEB_TLS_KEY=$o{key}\n";
     }
+    $env .= "Environment=DXWEB_PUBLIC_HOST=$o{hostname}\n" if defined $o{hostname};
     $env .= "Environment=DXSPIDER_ROOT=$o{root}\n";
 
   # Keep locally configured environment values unrelated to listener management.
@@ -645,7 +855,7 @@ for my $c (@components) {
     if ( -f $installed_unit ) {
         my $prior   = read_file($installed_unit);
         my %managed = map { $_ => 1 }
-          qw(HTTP_HOST HTTP_PORT DXWEB_HOST DXWEB_PORT DXWEB_CLIENT_PORT DXWEB_CLIENT_SCHEME DXWEB_CLIENT_HOST DXWEB_SCHEME DXWEB_TLS_CERT DXWEB_TLS_KEY MOJO_REVERSE_PROXY DXS_HOST DXS_PORT DXSPIDER_ROOT);
+          qw(HTTP_HOST HTTP_PORT DXWEB_HOST DXWEB_PORT DXWEB_CLIENT_PORT DXWEB_CLIENT_SCHEME DXWEB_CLIENT_HOST DXWEB_SCHEME DXWEB_TLS_CERT DXWEB_TLS_KEY DXWEB_PUBLIC_HOST MOJO_REVERSE_PROXY DXS_HOST DXS_PORT DXSPIDER_ROOT);
         for my $line ( split /\n/, $prior ) {
             next unless $line =~ /^Environment=([A-Za-z_][A-Za-z_0-9]*)=/;
             next if $managed{$1};
@@ -707,7 +917,7 @@ if ($nginx) {
       unless ( $o{hostname} // '' ) =~ /\A[a-zA-Z0-9][a-zA-Z0-9.-]*\z/;
     for my $c (@components) {
         my ( $public, $internal ) =
-          $c eq 'dxweb' ? ( 7380, 7480 ) : ( 7381, 7481 );
+          ($public_port{$c}, $private_port{$c});
         my $listen = $ssl ? "listen $public ssl;" : "listen $public;";
         my $tls =
           $ssl
@@ -717,6 +927,47 @@ if ($nginx) {
             "server {\n$listen\nserver_name $o{hostname};\n$tls"
           . 'location / {'
           . "\nproxy_http_version 1.1;\nproxy_set_header Host \$http_host;\nproxy_set_header X-Real-IP \$remote_addr;\nproxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;\nproxy_set_header X-Forwarded-Proto \$scheme;\nproxy_set_header Upgrade \$http_upgrade;\nproxy_set_header Connection \"upgrade\";\nproxy_read_timeout 3600s;\nproxy_pass http://127.0.0.1:$internal;\n}\n}\n";
+    }
+}
+# If only DXWeb was selected, keep an already installed Admin's version
+# endpoint synchronized without regenerating its listener or proxy block.
+# This is journaled as part of the same transaction and its old state is
+# preserved. No Admin is installed implicitly.
+if ($selected{dxweb} && !$selected{admin} && exists $prior_unit{admin}) {
+    my $old = $prior_unit{admin};
+    my $old_peer_port = unit_env($old, 'DXWEB_CLIENT_PORT') // 7380;
+    my $old_peer_scheme = unit_env($old, 'DXWEB_CLIENT_SCHEME') // 'http';
+    my $old_peer_host = unit_env($old, 'DXWEB_CLIENT_HOST') // '127.0.0.1';
+    if ($old_peer_port ne "$wp" || $old_peer_scheme ne $backend || $old_peer_host ne $peer_host) {
+        my ($cwd) = $old =~ /^WorkingDirectory=([^\r\n]+)$/m;
+        my ($exec) = $old =~ /^ExecStart=\/usr\/bin\/perl ([^\s]+)$/m;
+        die "Admin is not a recognized unit for this checkout; select both or reconcile it first\n"
+            unless defined($cwd) && defined($exec)
+                && (abs_path($cwd) // '') eq "$src/dxweb-admin"
+                && (abs_path($exec) // '') eq "$src/dxweb-admin/admin.pl"
+                && defined($prior_port{admin});
+        my $scheme = unit_env($old, 'DXWEB_SCHEME') // 'http';
+        die "Unsupported Admin listener scheme\n" unless $scheme =~ /\A(?:http|https)\z/;
+        my $host = $scheme eq 'https' ? unit_env($old, 'DXWEB_PUBLIC_HOST') : '127.0.0.1';
+        die "Existing Admin TLS hostname is unknown; select both components to update the peer safely\n"
+            unless defined($host) && $host =~ /\A[A-Za-z0-9][A-Za-z0-9.-]*\z/;
+        $unit{admin} = set_unit_env(set_unit_env(set_unit_env($old,
+            'DXWEB_CLIENT_PORT', "$wp"), 'DXWEB_CLIENT_SCHEME', $backend),
+            'DXWEB_CLIENT_HOST', $peer_host);
+        $listener_scheme{admin} = $scheme;
+        $listener_host{admin} = $host;
+        $proxy_component{admin} = ($prior_mode{admin} // '') eq 'nginx';
+        $public_scheme{admin} = $scheme;
+        $access_host{admin} = unit_env($old, 'DXWEB_PUBLIC_HOST') // 'SERVER_IP';
+        if ($proxy_component{admin}) {
+            die "Cannot determine existing Admin proxy endpoint\n" unless exists $prior_nginx{admin};
+            my ($p, $tls) = $prior_nginx{admin} =~ /^listen (\d+)( ssl)?;/m;
+            $public_port{admin} = 0 + $p;
+            $public_scheme{admin} = $tls ? 'https' : 'http';
+            ($access_host{admin}) = $prior_nginx{admin} =~ /^server_name ([A-Za-z0-9.-]+);/m;
+        }
+        push @components, 'admin';
+        print "DEPENDENCY: update DXWeb Admin peer endpoint only; preserve its listener, identity and service state.\n";
     }
 }
 my @targets;
@@ -761,7 +1012,7 @@ if (   $nginx
 {
     my $existing = read_file('/etc/nginx/sites-available/dxweb-installer.conf');
     my %old      = validate_managed_nginx($existing);
-    my $other    = $o{components} eq 'dxweb' ? 7381 : 7380;
+    my $other    = $o{components} eq 'dxweb' ? 'admin' : 'dxweb';
     $nginx_conf .= $old{$other} if exists $old{$other};
 }
 if ($nginx) {
@@ -775,6 +1026,44 @@ print
   "SOURCE: Git working tree at $o{root}; application files are not copied.\n";
 print
 "MODE=$o{mode} PUBLIC=$o{scheme} BACKEND=$backend COMPONENTS=$o{components}\n";
+print "SERVICE ACCOUNT: $username:$groupname\n";
+for my $c (@components) {
+    my $p = $c eq 'dxweb' ? $wp : $ap;
+    print "PORT $c public=$public_port{$c} backend=$p mode=", ($proxy_component{$c} ? 'nginx' : 'direct'), "\n";
+}
+# Check actual listeners even during a root dry run, and again immediately
+# before mutation. Non-root plans cannot reliably attribute socket ownership.
+sub check_ports {
+    my ($listeners, $ok) = command_output('ss', '-H', '-ltnp');
+    die "Cannot inspect listening TCP ports (ss)\n" unless $ok;
+    my %stop;
+    for my $line (split /\n/, $listeners) {
+        my @fields = split ' ', $line;
+        my ($port) = ($fields[3] // '') =~ /:(\d+)$/;
+        next unless defined $port && exists $claimed{$port};
+        my $c = $claimed{$port};
+        next unless $selected{$c};
+        my $svc = $c eq 'dxweb' ? 'dxweb.service' : 'dxweb-admin.service';
+        my $pid = service_property($svc, 'MainPID') // 0;
+        my $own = defined($prior_port{$c}) && $prior_port{$c} == $port && $pid =~ /\A[1-9]\d*\z/ && $line =~ /\bpid=$pid(?:,|\))/;
+        my ($old_public) = ($prior_nginx{$c} // '') =~ /^listen (\d+)/m;
+        my @pids = $line =~ /\bpid=(\d+)(?:,|\))/g;
+        $own = 0 if grep { $_ ne $pid } @pids;
+        my $managed_link = '/etc/nginx/sites-enabled/dxweb-installer.conf';
+        my $proxy_own = $nginx && defined($old_public) && $old_public == $port
+            && $port == $public_port{$c} && @pids
+            && -l $managed_link && (readlink($managed_link) // '') eq $proxy_path
+            && !grep { $line !~ /"nginx",pid=\Q$_\E(?:,|\))/ } @pids;
+        die "TCP port $port already occupied; no configuration changed\n" unless $own || $proxy_own;
+        # A direct-to-proxy migration may reuse the old public port. Release
+        # that listener before nginx reload, after journaling its old state.
+        $stop{$c} = 1 if $own && $nginx && $port == $public_port{$c};
+    }
+    return %stop;
+}
+if (($o{action} eq 'plan' || !$o{apply}) && $> == 0) {
+    check_ports();
+}
 my @changed;
 for my $t (@targets) {
     my ( $from, $dest, $override ) = @$t;
@@ -804,30 +1093,36 @@ die "Root required\n" unless $> == 0;
 # Preflight the actual application as the service account, not just its launcher.
 # setpriv --init-groups applies the service primary and supplementary groups.
 # runuser -g alone would silently drop supplementary groups such as spider.
-my @identity = ('/usr/bin/setpriv', "--reuid=$uid", "--regid=$gid", '--init-groups', '--');
 my %expected_version;
 for my $c (@components) {
     my $folder = $c eq 'dxweb' ? 'dxweb' : 'dxweb-admin';
     my @scripts = $c eq 'dxweb' ? qw(start.pl app.pl) : qw(admin.pl);
+    my ($account) = $unit{$c} =~ /^User=([a-z_][a-z0-9_-]*)$/m;
+    my ($group) = $unit{$c} =~ /^Group=([a-z_][a-z0-9_-]*)$/m;
+    my @account_info = defined($account) ? getpwnam($account) : ();
+    my @group_info = defined($group) ? getgrnam($group) : ();
+    die "Invalid service identity for $c\n" unless @account_info && @group_info;
+    my @identity = ('/usr/bin/setpriv', "--reuid=$account_info[2]", "--regid=$group_info[2]", '--init-groups', '--');
     $expected_version{$c} = release_version("$src/$folder/VERSION");
     system(@identity, '/usr/bin/test', '-r', "$src/$folder/VERSION") == 0
-        or die "Version file not readable by $username:$groupname: $folder/VERSION\n";
+        or die "Version file not readable by $account:$group: $folder/VERSION\n";
     push @scripts, 'config.pl' if $c eq 'admin' && -f "$src/$folder/config.pl";
     my @env = map { /^Environment=([A-Za-z_][A-Za-z_0-9]*=[^\s"']*)$/ ? $1 : () }
         split /\n/, $unit{$c};
     for my $script (@scripts) {
         system(@identity,
-            '/usr/bin/env', '-i', 'PATH=/usr/bin:/bin', "HOME=$uid[7]", "USER=$username",
-            "LOGNAME=$username", @env, '/usr/bin/perl', '-e',
+            '/usr/bin/env', '-i', 'PATH=/usr/bin:/bin', "HOME=$account_info[7]", "USER=$account",
+            "LOGNAME=$account", @env, '/usr/bin/perl', '-e',
             'chdir shift or die "WorkingDirectory: $!\n"; exec @ARGV or die "exec: $!\n";',
             "$src/$folder", '/usr/bin/perl', '-c', "$src/$folder/$script") == 0
-          or die "Perl source syntax/dependencies failed as $username:$groupname: $script\n";
+          or die "Perl source syntax/dependencies failed as $account:$group: $script\n";
     }
-    if ($ssl && !$nginx) {
-        for my $file ($o{cert}, $o{key}) {
+    if ($listener_scheme{$c} eq 'https') {
+        for my $file (unit_env($unit{$c}, 'DXWEB_TLS_CERT'), unit_env($unit{$c}, 'DXWEB_TLS_KEY')) {
+            die "Missing TLS file for $c\n" unless defined $file;
             system(@identity,
                 '/usr/bin/test', '-r', $file) == 0
-                or die "TLS file not readable by $username:$groupname: $file\n";
+                or die "TLS file not readable by $account:$group: $file\n";
         }
     }
 }
@@ -844,8 +1139,7 @@ for my $t (@targets) {
     die "Symlink target forbidden: $d\n" if -l $d;
 }
 
-open my $lock, '>>', '/run/lock/dxweb-installer.lock' or die "Cannot lock: $!";
-flock( $lock, LOCK_EX | LOCK_NB ) or die "Installer already running\n";
+my %stop_before_proxy = check_ports();
 my ( %active, %enabled, %existed_unit );
 my %was_installed;
 my %original_endpoint;
@@ -908,6 +1202,7 @@ make_path( $backup, { mode => 0700 } );
 chmod 0700, $backup or die "Cannot protect backup directory: $!\n";
 my @journal;
 my $nginx_link_created = 0;
+my (%health_ok, %public_ok);
 my $success            = eval {
     for my $t (@changed) {
         my ( $from, $dest, $override, $config ) = @$t;
@@ -971,6 +1266,10 @@ my $success            = eval {
     system( 'systemctl', 'daemon-reload' ) == 0
       or die "systemd reload failed\n";
     if ($nginx) {
+        for my $c (sort keys %stop_before_proxy) {
+            my $svc = $c eq 'dxweb' ? 'dxweb.service' : 'dxweb-admin.service';
+            stop_service_bounded($svc, 30) or die "Cannot release old direct listener: $svc\n";
+        }
         die "Existing conflicting DXWeb Nginx site; manual migration required\n"
           if -e '/etc/nginx/sites-enabled/dxweb.conf';
         my $link = '/etc/nginx/sites-enabled/dxweb-installer.conf';
@@ -1008,16 +1307,24 @@ my $success            = eval {
         next if !$active{$c} && $was_installed{$c};
         my $p = $c eq 'dxweb' ? $wp : $ap;
         my $path = $c eq 'dxweb' ? '/software-version.json' : '/admin-version.json';
-        my $checkhost = $backend eq 'https' ? $o{hostname} : '127.0.0.1';
-        my $url = "$backend://$checkhost:$p$path";
+        my $checkhost = $listener_host{$c};
+        my $checkscheme = $listener_scheme{$c};
+        my $url = "$checkscheme://$checkhost:$p$path";
         my $svc = $c eq 'dxweb' ? 'dxweb.service' : 'dxweb-admin.service';
-        probe_service($svc, $url, $c, $expected_version{$c});
+        $health_ok{$c} = probe_service($svc, $url, $c, $expected_version{$c});
+        if ($proxy_component{$c}) {
+            # Public HTTP can be checked locally. HTTPS uses the configured
+            # hostname, preserving SNI/certificate verification. A DNS/NAT
+            # failure is reported rather than silently accepting it.
+            my $host = $public_scheme{$c} eq 'https' ? $access_host{$c} : '127.0.0.1';
+            $public_ok{$c} = probe_service($svc, "$public_scheme{$c}://$host:$public_port{$c}$path", $c, $expected_version{$c});
+        }
         # Preserve the integration check when DXWeb is active, but never make
         # a standalone Admin installation depend on the absent DXWeb process.
         if ($c eq 'admin' && system('systemctl', 'is-active', '--quiet', 'dxweb.service') == 0) {
-            probe_service($svc, "$backend://$checkhost:$p/software-versions.json",
+            probe_service($svc, "$checkscheme://$checkhost:$p/software-versions.json",
                 'combined', $expected_version{$c},
-                $o{components} eq 'both' ? $expected_version{dxweb} : undef);
+                $selected{dxweb} ? $expected_version{dxweb} : undef);
         }
     }
 
@@ -1122,7 +1429,50 @@ if ( !$success ) {
     die
 "INSTALL FAILED; RECOVERY VERIFIED for probeable endpoints. Original failure: $err Backup: $backup\n";
 }
-print "INSTALL OK. Configuration backup: $backup\n";
+print "\nINSTALL OK. Configuration backup: $backup\n";
+print "INSTALLATION / UPDATE COMPLETED SUCCESSFULLY\n\n";
+my %running;
+my $all_ready = 1;
+printf "%-16s %-7s %-12s %-14s %s\n", 'Application', 'Port', 'Status', 'Autostart', 'HTTP';
+for my $c (@components) {
+    my $svc = $c eq 'dxweb' ? 'dxweb.service' : 'dxweb-admin.service';
+    my $state = service_property($svc, 'ActiveState') // 'unknown';
+    $running{$c} = $state eq 'active';
+    my $enabled = service_property($svc, 'UnitFileState') // 'unknown';
+    my $http = 'NOT TESTED';
+    if ($running{$c} && $health_ok{$c}) {
+        $http = $health_ok{$c} == 200 ? '200 OK' : "HTTP $health_ok{$c}";
+        if ($proxy_component{$c}) {
+            $http .= $public_ok{$c} && $public_ok{$c} == $health_ok{$c}
+                ? ' (backend + proxy)' : ' (backend); proxy ' . ($public_ok{$c} // 'not tested');
+        }
+    }
+    $all_ready &&= $running{$c} && $enabled eq 'enabled' && $health_ok{$c}
+        && (!$proxy_component{$c} || $public_ok{$c});
+    printf "%-16s %-7d %-12s %-14s %s\n", $c eq 'dxweb' ? 'DXWeb' : 'DXWeb Admin',
+        $public_port{$c}, $running{$c} ? 'RUNNING' : $state eq 'inactive' ? 'STOPPED' : uc($state), uc($enabled), $http;
+}
+print "\nAccess URLs (subject to routing/firewall):\n";
+my @addresses = (grep { $running{$_} && $access_host{$_} eq 'SERVER_IP' } @components) ? access_addresses() : ();
+for my $c (@components) {
+    my $label = $c eq 'dxweb' ? 'DXWeb' : 'DXWeb Admin';
+    if (!$running{$c}) { print "  $label: not running; no active access URL.\n"; next; }
+    if ($access_host{$c} ne 'SERVER_IP') {
+        print "  $label: $public_scheme{$c}://$access_host{$c}:$public_port{$c}/\n";
+    } elsif (@addresses) {
+        print "  $label: $public_scheme{$c}://$_->{ip}:$public_port{$c}/ ($_->{interface})\n" for @addresses;
+    } else {
+        print "  $label: $public_scheme{$c}://SERVER_IP:$public_port{$c}/ (replace SERVER_IP with the reachable server address)\n";
+    }
+}
+if ($all_ready) {
+    print "\nAll affected services are running and configured to start automatically at system boot.\n";
+    print "No further action is required to start these services.\n";
+} else {
+    print "\nExisting stopped or disabled services are preserved. Review the status above before accessing them.\n";
+}
+print "HTTP checks do not verify login or DXSpider connectivity.\n";
+
 
 # Strictly recognize only blocks generated by this installer.  Never
 # silently preserve unexpected directives during partial updates.
@@ -1131,16 +1481,17 @@ sub validate_managed_nginx {
     die "Unrecognized managed Nginx layout; refusing partial update\n"
       unless defined($existing) && length($existing);
     my @blocks = split /(?<=\n\}\n)(?=server \{\n)/, $existing;
-    my %old;
+    my (%old, %ports);
     for my $block (@blocks) {
         my ( $port, $ssl, $hostname, $tls, $backend ) = $block =~
-m{\Aserver \{\nlisten (738[01])( ssl)?;\nserver_name ([a-zA-Z0-9][a-zA-Z0-9.-]*);\n((?:ssl_certificate [^\n;]+;\nssl_certificate_key [^\n;]+;\n)?)location / \{\nproxy_http_version 1\.1;\nproxy_set_header Host \$http_host;\nproxy_set_header X-Real-IP \$remote_addr;\nproxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;\nproxy_set_header X-Forwarded-Proto \$scheme;\nproxy_set_header Upgrade \$http_upgrade;\nproxy_set_header Connection "upgrade";\nproxy_read_timeout 3600s;\nproxy_pass http://127\.0\.0\.1:(748[01]);\n\}\n\}\n\z};
+m{\Aserver \{\nlisten ([0-9]{1,5})( ssl)?;\nserver_name ([a-zA-Z0-9][a-zA-Z0-9.-]*);\n((?:ssl_certificate [^\n;]+;\nssl_certificate_key [^\n;]+;\n)?)location / \{\nproxy_http_version 1\.1;\nproxy_set_header Host \$http_host;\nproxy_set_header X-Real-IP \$remote_addr;\nproxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;\nproxy_set_header X-Forwarded-Proto \$scheme;\nproxy_set_header Upgrade \$http_upgrade;\nproxy_set_header Connection "upgrade";\nproxy_read_timeout 3600s;\nproxy_pass http://127\.0\.0\.1:(748[01]);\n\}\n\}\n\z};
         die "Unrecognized managed Nginx layout; refusing partial update\n"
           unless defined($port)
-          && !exists( $old{$port} )
-          && $backend == $port + 100
+          && $port >= 1 && $port <= 65535
+          && !$ports{0 + $port}++
+          && !exists( $old{$backend == 7480 ? 'dxweb' : 'admin'} )
           && ( ( $ssl && length($tls) ) || ( !$ssl && !length($tls) ) );
-        $old{$port} = $block;
+        $old{$backend == 7480 ? 'dxweb' : 'admin'} = $block;
     }
     die "Unrecognized managed Nginx layout; refusing partial update\n"
       unless join( '', @blocks ) eq $existing && @blocks <= 2;

@@ -155,11 +155,11 @@ sub handle_10
 	# will we allow it at all?
 	if ($censorpc) {
 		my @bad;
-		if (@bad = BadWords::check($pc->[3])) {
+		my $badword_matches;
+		if (@bad = BadWords::check($pc->[3], undef, \$badword_matches)) {
 			DXHealth::operator_event('badlist', 'badword', $self->{call}, $pc->[6], 'PC10');
-			my $bw = join ', ', @bad;
 			dbg($line) if isdbg('nologchan');
-			dbg("PCPROT: Badwords: '$bw', dropped");
+			dbg(BadWords::drop_trace($pcno, $pc->[3], \@bad, $badword_matches));
 			return;
 		}
 	}
@@ -445,8 +445,7 @@ sub handle_11
 			# Exact identity, excluding hop and incoming peer. Never reuse a verdict.
 			if (BadWords::first_spot_rejection($pcno, $pc->[1], $pc->[2], $d, $pc->[5], $pc->[6], $pc->[7], $pcno == 61 ? $pc->[8] : undef)) {
 				BadWords::trace_checked($pc->[5], \@bad, $badword_matches);
-				my $bw = join ', ', @bad;
-				dbg("PCPROT: Badwords: '$bw', dropped");
+				dbg(BadWords::drop_trace($pcno, $pc->[5], \@bad, $badword_matches));
 			}
 			return;
 		}
@@ -691,11 +690,11 @@ sub handle_12
 
 	if ($censorpc) {
 		my @bad;
-		if (@bad = BadWords::check($pc->[3])) {
+		my $badword_matches;
+		if (@bad = BadWords::check($pc->[3], undef, \$badword_matches)) {
 			DXHealth::operator_event('badlist', 'badword', $self->{call}, $pc->[5], 'PC12');
-			my $bw = join ', ', @bad;
 			dbg($line) if isdbg('nologchan');
-			dbg("PCPROT: Badwords: '$bw', dropped");
+			dbg(BadWords::drop_trace($pcno, $pc->[3], \@bad, $badword_matches));
 			return;
 		}
 	}
@@ -3901,11 +3900,11 @@ sub handle_93
 	# will we allow it at all?
 	if ($censorpc) {
 		my @bad;
-		if (@bad = BadWords::check($text)) {
+		my $badword_matches;
+		if (@bad = BadWords::check($text, undef, \$badword_matches)) {
 			DXHealth::operator_event('badlist', 'badword', $self->{call}, $onode, 'PC93');
-			my $bw = join ', ', @bad;
 			dbg($line) if isdbg('nologchan');
-			dbg("PCPROT: Badwords: '$bw', dropped");
+			dbg(BadWords::drop_trace($pcno, $text, \@bad, $badword_matches));
 			return;
 		}
 	}

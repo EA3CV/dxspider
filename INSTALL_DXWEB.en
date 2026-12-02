@@ -1,7 +1,7 @@
 DXWEB AND DXWEB ADMIN - INSTALLATION, UPDATE AND RECOVERY
 ========================================================
 Operational manual in English.
-Revision: November 18, 2026.
+Revision: December 2, 2026 (installer v0.54, menu v0.11).
 
 1. PURPOSE, ARCHITECTURE AND SCOPE
 ----------------------------------
@@ -94,6 +94,20 @@ Under Plan / install / update, the menu asks:
 
   Access: 1 Direct, 2 Nginx
   Scheme: 1 HTTP, 2 HTTPS
+  DXWeb public port (existing configuration) [7380]
+  DXWeb Admin public port (existing configuration) [8381]
+
+Only the selected components are prompted. Each prompt shows the actual
+proposed public port and whether it is from an existing configuration
+or a default. Press Enter to accept the displayed value. In Nginx mode
+the public port is read from the managed proxy, not the backend.
+Ports must be integers from 1 to 65535, distinct from other managed
+listeners and available. The root plan checks listening TCP sockets;
+install checks again before changes. A port already owned by the same
+managed service can be reused. Direct access uses the chosen port in
+systemd; Nginx uses it on the public side and keeps backend ports
+7480/7481 on loopback. Keep the existing access mode on updates.
+For direct low ports the service account must have permission to bind.
 
 If HTTPS is selected, it requests an existing public hostname,
 certificate and private key. It validates paths and file existence
@@ -101,14 +115,41 @@ before sending the plan to the engine, which also checks certificate
 validity, whether the key matches and whether the certificate covers
 the hostname. It does not issue certificates.
 
-The menu asks for the service identity:
-  1. Preserve or detect existing user/group
-  2. Explicitly specify user and group
+The menu lists the detected DXSpider, DXWeb and DXWeb Admin accounts,
+then displays the proposed user and group and the source of each value.
+  1. Use proposed user/group (actual user:group shown)
+  2. Specify a different user/group
+Existing selected web services take precedence over DXSpider. If no
+valid common identity can be determined, specify one explicitly or
+cancel and configure each application separately. Values accepted in
+the menu are explicitly passed to both the plan and the installation.
+The read-only --action defaults query uses the same engine as the plan.
 
 The engine first performs a simulation (plan). The menu applies
 changes only after explicit SYSOP confirmation. If planning fails,
 it does not offer to apply. Installation may create or update services,
 configure Nginx if selected and restart affected services.
+After a successful first installation, the selected new services are
+running and enabled; no manual start is necessary. An update preserves
+an existing service's intentional stopped or disabled state. The final
+summary displays the public port, service state, autostart, HTTP health
+and access URLs. If no hostname is configured, the preferred IPv4
+address on the default-route interface is shown; container and auxiliary
+interfaces are excluded. If no default route exists, eligible LAN
+interfaces are labeled. If no suitable IPv4 address can be determined,
+SERVER_IP is shown instead. External reachability is subject to firewall
+and routing. The summary distinguishes running and stopped services,
+shows the actual HTTP status from the health checks and confirms when
+no manual start is necessary. The menu pauses before returning after
+an applied operation; nonzero exit codes are explained, not shown on
+success.
+HTTP health does not validate login or DXSpider communication.
+Changing DXWeb's backend port updates an installed Admin's peer setting
+when needed, preserving Admin's own listener and service state.
+If a systemd drop-in overrides listener or service identity settings,
+reconcile it manually
+before using the installer; the installer does not silently remove it.
+
 
 4.1. FIRST INSTALLATION, DIRECT HTTP
 ------------------------------------
@@ -279,7 +320,7 @@ In the menu, choose 1/2/3 and then Service status. Also verify:
   systemctl show dxweb-admin.service -p ActiveState -p MainPID
   ss -lntp | grep -E ':(7380|7381|7480|7481)\b'
 
-For direct HTTP:
+For direct HTTP (examples using the default ports; substitute your configured ports):
   curl -f http://127.0.0.1:7380/software-version.json
   curl -f http://127.0.0.1:7381/software-versions.json
 
@@ -306,6 +347,8 @@ blindly. Do not delete databases, filters or certificates to recover.
 ------------------------------------------------------
 8.1. MODES AND PORTS
 --------------------
+The table uses default public ports; these may now be customised.
+
 
   Mode                 DXWeb          Admin          DXSpider IntMsg
   -------------------  -------------- -------------- ---------------

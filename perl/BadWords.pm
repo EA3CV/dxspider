@@ -1,5 +1,5 @@
 # Copyright (c) 2000 Dirk Koopman
-# Laboratory integration v0.27.
+# Laboratory integration v0.29.
 # Internal matching engine, consolidated from candidate v0.17.
 # This package lives inside BadWords.pm; no separate module is required.
 package BadWords::Engine;
@@ -7,7 +7,7 @@ use strict;
 use warnings;
 use Encode qw(decode FB_CROAK LEAVE_SRC);
 use Config;
-our $VERSION = '0.27';
+our $VERSION = '0.29';
 
 # Mixed alphanumeric legacy spellings retain their exact identity.
 # They are deliberately exact-only: do not infer an intended letter.
@@ -335,7 +335,7 @@ use Encode qw(decode FB_QUIET);
 use File::Temp qw(tempfile);
 use Data::Dumper ();
 use IO::Handle ();
-our $VERSION='0.27';
+our $VERSION='0.29';
 # Experimental limits. No message is truncated. Limits apply to administrative
 # sources only. A single job, including retirement, is allowed.
 our $MAX_RULES=10_000;
@@ -361,6 +361,24 @@ my $max_request_us=0;
 our $phase_max_us;
 my $source_count=0;
 my $rules_count=0;
+# Process-lifetime counters, independent of debug and reloads. Count actual
+# check() calls, not administrative evidence() probes or distinct packets.
+my ($checks,$clean_checks,$matched_checks,$inactive_checks,$failed_checks)=(0,0,0,0,0);
+my ($exact_matches,$normalized_matches,$unattributed_checks,$untracked_rule_hits)=(0,0,0,0);
+my %rule_stats;
+my %job_stats=map {$_=>0} qw(COMPLETED REJECTED FAILED CANCELLED UNCERTAIN);
+my $jobs_queued=0;
+my $slow_source_reads=0;
+my $source_read_slices=0;
+my $max_read_source='';
+my $max_read_us=0;
+my $max_read_offset=0;
+my $max_read_file_bytes=0;
+my $max_read_scan='';
+my $max_read_job=0;
+# Keep historical matched rule identities bounded even across many reloads.
+use constant RULE_STATS_LIMIT => 10_000;
+use constant SLOW_READ_US => 10_000;
 
 sub _now { clock_gettime(CLOCK_MONOTONIC) }
 
@@ -405,10 +423,13 @@ sub evidence {
 # The optional scalar reference defers only the native check trace. It
 # receives evidence already computed by the matcher; the return API is unchanged.
 sub check {
-    my ($s,$deferred)=@_; my @out;my $matches;
+    my ($s,$deferred,$evidence_out)=@_; my @out;my $matches;
     $$deferred=undef if $deferred;
+    $$evidence_out=undef if $evidence_out;
+    ++$checks;
     if ($generation) {
         if (!defined($s) || !length($s)) {
+            ++$clean_checks;
             _trace_check($s,\@out,undef) if !$deferred && DXDebug::isdbg('badword');
             return @out;
         }
@@ -422,7 +443,23 @@ sub check {
             1;
         };
         ++$match_errors unless $ok;
-    }
+        if (@out) {
+            ++$matched_checks;
+            if ($matches && @$matches) {
+                for my $m (@$matches) {
+                    my $kind=$m->{kind} eq 'exact' ? 0 : 1;
+                    if ($kind) {++$normalized_matches} else {++$exact_matches}
+                    my $rule=$m->{rule};
+                    if (exists $rule_stats{$rule}) {++$rule_stats{$rule}[$kind]}
+                    elsif (keys(%rule_stats)<RULE_STATS_LIMIT) {
+                        $rule_stats{$rule}=$kind ? [0,1] : [1,0];
+                    } else {++$untracked_rule_hits}
+                }
+            } else {++$unattributed_checks}
+        } elsif (!$ok) {++$failed_checks}
+        else {++$clean_checks}
+    } else {++$inactive_checks}
+    $$evidence_out=$matches if $evidence_out;
     if ($deferred) {$$deferred=$matches}
     else {_trace_check($s,\@out,$matches) if $generation && DXDebug::isdbg('badword')}
     return @out;
@@ -458,6 +495,30 @@ sub first_spot_rejection {
     $rejected_trace{$key}=$now;
     return 1;
 }
+# Reversible single-line log fields. Pass octets to the existing native
+# logger (which itself escapes non-ASCII bytes); no additional log records.
+sub _log_field {
+    my ($s)=@_; $s='' unless defined $s;
+    $s =~ s/([\\'])/\\$1/g;
+    $s =~ s/([\x00-\x1f\x7f])/sprintf('\\x%02X',ord($1))/eg;
+    if (utf8::is_utf8($s)) {
+        $s =~ s/([\x{80}-\x{9f}\x{2028}\x{2029}])/sprintf('\\x{%X}',ord($1))/eg;
+        utf8::encode($s);
+    }
+    return $s;
+}
+sub drop_trace {
+    my ($pcno,$text,$out,$matches)=@_;
+    my $fragments=join ', ',@$out;
+    my $msg="PCPROT: Badwords: '"._log_field($fragments)."', dropped, ".sprintf('PC%02d',$pcno).", comment: '"._log_field($text)."'";
+    # The historic return API contains fragments, not necessarily rule IDs.
+    # Add rule identities only when different, using the existing evidence.
+    if ($matches && @$matches) {
+        my $rules=join ', ',map {$_->{rule}} @$matches;
+        $msg.=", rules: '$rules'" if $rules ne $fragments;
+    }
+    return $msg;
+}
 sub list_regex {
     my ($full)=@_; return map {$full ? "$_ = ".(BadWords::Engine::approximate_rule($_)?'normalized':'exact') : $_} sort keys %{$active->{gate}{exact}};
 }
@@ -469,10 +530,95 @@ sub page {
     if ($start<=$end) {push @out,map {$full ? "$_ = ".(BadWords::Engine::approximate_rule($_)?'normalized':'exact') : $_} @$rows[$start..$end]}
     return @out;
 }
+sub stats_lines {
+    my ($page)=@_;$page=1 unless defined $page && $page =~ /\A[1-9][0-9]{0,3}\z/;
+    my @rules=sort {($rule_stats{$b}[0]+$rule_stats{$b}[1]) <=> ($rule_stats{$a}[0]+$rule_stats{$a}[1]) || $a cmp $b} keys %rule_stats;
+    my $n=@rules;my $pages=int(($n+99)/100)||1;my $start=100*($page-1);my $end=$start+99;$end=$n-1 if $end>=$n;
+    my @out=('BadWords matching statistics (since process start)',"page: $page / $pages; matched rules: $n; untracked rule hits: $untracked_rule_hits",
+        sprintf('%-32s %10s %10s %10s %s','Rule','Exact','Normalized','Total','Active'));
+    for my $i ($start<=$end ? ($start..$end) : ()) {
+        my $r=$rules[$i];my ($e,$n)=@{$rule_stats{$r}};
+        push @out,sprintf('%-32s %10d %10d %10d %s',$r,$e,$n,$e+$n,exists $active->{gate}{exact}{$r}?'YES':'NO');
+    }
+    return @out;
+}
 sub status_lines {
     return ("BadWords $VERSION: $status", "generation: $generation", "active_rules: $rules_count", "sources: $source_count",
         "filter: ".($generation?'ACTIVE':'INACTIVE'), "phase: ".($job?$job->{phase}:$retired?'RETIRING':'IDLE'),
-        "last_result: $last_result", "detail: $detail", "pending_rules: ".($job?$job->{count}:0), "mode: SINGLE_PROCESS", "invalid_utf8: $invalid_utf8", "match_errors: $match_errors", sprintf('last_slice_us: %.1f',$last_slice_us),sprintf('max_slice_us: %.1f',$max_slice_us),sprintf('max_request_us: %.1f',$max_request_us),map {sprintf("phase_max_%s_us: %.1f",$_,$phase_max_us->{$_})} sort keys %$phase_max_us);
+        "last_result: $last_result", "detail: $detail", "pending_rules: ".($job?$job->{count}:0), "mode: SINGLE_PROCESS", "invalid_utf8: $invalid_utf8", "latin1_fallbacks: $invalid_utf8", "match_errors: $match_errors",
+        "checks: $checks", "clean_checks: $clean_checks", "matched_checks: $matched_checks", "inactive_checks: $inactive_checks", "failed_checks: $failed_checks",
+        "exact_matches: $exact_matches", "normalized_matches: $normalized_matches", "unattributed_checks: $unattributed_checks", "untracked_rule_hits: $untracked_rule_hits",
+        "jobs_queued: $jobs_queued", (map {"jobs_".lc($_).": $job_stats{$_}"} qw(COMPLETED REJECTED FAILED CANCELLED UNCERTAIN)),
+        "source_read_slices: $source_read_slices", "slow_source_reads: $slow_source_reads", "slow_source_read_threshold_us: ".SLOW_READ_US,
+        ($source_read_slices ? (sprintf("max_read_slice_us: %.1f",$max_read_us), "max_read_source: "._log_field($max_read_source), "max_read_offset: $max_read_offset", "max_read_file_bytes: $max_read_file_bytes", "max_read_scan: $max_read_scan", "max_read_job: $max_read_job") : ()), sprintf('last_slice_us: %.1f',$last_slice_us),sprintf('max_slice_us: %.1f',$max_slice_us),sprintf('max_request_us: %.1f',$max_request_us),map {sprintf("phase_max_%s_us: %.1f",$_,$phase_max_us->{$_})} sort keys %$phase_max_us);
+}
+
+
+# Human-readable console presentation only. Keep status_lines() as the
+# stable raw interface for startup, scripts and existing internal callers.
+# Limit the new output to 76 ASCII columns, including escaped diagnostics.
+sub _status_display_row {
+    my ($label,$value)=@_;
+    $value='' unless defined $value;
+    $value =~ s/([^\x20-\x7e])/sprintf(ord($1)<=255?'\\x%02X':'\\x{%X}',ord($1))/eg;
+    my $prefix=sprintf('  %-26s ',"$label:");
+    my $width=76-length($prefix);
+    return sprintf('%s%16s',$prefix,$value) if length($value)<=16;
+    my @out;
+    while (length($value)>$width) {
+        my $cut=rindex($value,' ',$width);
+        $cut=$width if $cut<=0;
+        my $part=substr($value,0,$cut,'');
+        $part =~ s/ +$//;
+        push @out,$prefix.$part;
+        $value =~ s/^ +//;
+        $prefix=' ' x length($prefix);
+    }
+    push @out,$prefix.$value;
+    return @out;
+}
+sub status_display_lines {
+    my ($title,@raw)=status_lines();
+    my %v=map {split /: /,$_,2} @raw;
+    my @out=($title);
+    my $section=sub {
+        my ($heading,@fields)=@_;
+        push @out,'',$heading;
+        for my $field (@fields) {
+            my ($key,$label,$unit)=@$field;
+            next unless exists $v{$key};
+            push @out,_status_display_row($label,$v{$key}.($unit?" $unit":''));
+        }
+    };
+    $section->('Engine status',
+        ['generation','Generation'], ['active_rules','Active rules'], ['sources','Sources'],
+        ['filter','Filter'], ['phase','Phase'], ['mode','Execution'],
+        ['last_result','Last result'], ['detail','Detail']);
+    $section->('Matching statistics (since process start)',
+        ['checks','Checks'], ['clean_checks','Clean checks'], ['matched_checks','Matched checks'],
+        ['exact_matches','Exact matches'], ['normalized_matches','Normalized matches'],
+        ['inactive_checks','Inactive checks'], ['failed_checks','Failed checks'],
+        ['unattributed_checks','Unattributed checks'], ['untracked_rule_hits','Untracked rule hits'],
+        ['latin1_fallbacks','Latin-1 fallbacks'], ['invalid_utf8','Invalid UTF-8 (alias)'],
+        ['match_errors','Match errors']);
+    $section->('Job statistics (since process start)',
+        ['jobs_queued','Queued'], ['jobs_completed','Completed'], ['jobs_rejected','Rejected'],
+        ['jobs_failed','Failed'], ['jobs_cancelled','Cancelled'], ['jobs_uncertain','Uncertain'],
+        ['pending_rules','Pending rules']);
+    $section->('Source read performance',
+        ['source_read_slices','Read slices'], ['slow_source_reads','Slow reads'],
+        ['slow_source_read_threshold_us','Slow threshold','us'], ['max_read_slice_us','Maximum read','us'],
+        ['max_read_source','Source'], ['max_read_offset','Offset','bytes'],
+        ['max_read_file_bytes','File size','bytes'], ['max_read_scan','Scan'], ['max_read_job','Job']);
+    push @out,'  No source reads recorded.' unless exists $v{max_read_slice_us};
+    $section->('Execution performance (microseconds)',
+        ['last_slice_us','Last slice','us'], ['max_slice_us','Maximum slice','us'],
+        ['max_request_us','Maximum request','us']);
+    my @phases=map {my ($phase)=/\Aphase_max_(.+)_us\z/; [$_,$phase,'us']}
+        sort grep {/\Aphase_max_.+_us\z/} keys %v;
+    $section->('Maximum phase execution times (microseconds)',@phases);
+    push @out,'  No phase timings recorded.' unless @phases;
+    return @out;
 }
 
 # Offline preflight source handling. Use the existing data parsers, but do NOT
@@ -723,6 +869,7 @@ sub _fail {
     # No disk commit is performed before the complete new engine is ready.
     # A failed directory sync after rename leaves on-disk state uncertain.
     $last_result=$j->{renamed}?'UNCERTAIN':($outcome//'FAILED');
+    ++$job_stats{$last_result};
     # Do not mask an earlier uncertain disk commit with a rejected or
     # cancelled operation. A successful activation clears that warning.
     $status=($j->{previous_status} eq 'UNCERTAIN' || $last_result eq 'UNCERTAIN')?'UNCERTAIN':
@@ -748,6 +895,7 @@ sub _fail {
 }
 sub _activate {
     my ($j)=@_;my $old=$active;$active=$j->{engine};++$generation;$source_count=$j->{sources};$rules_count=$j->{count};
+    ++$job_stats{COMPLETED};
     $status='READY';$last_result='COMPLETED';$detail="job $j->{id} completed";undef $job;_retire($old);
     my ($legacy_entries,$legacy_files)=(0,0);
     for my $f (values %{$j->{files}}) {
@@ -838,8 +986,25 @@ sub _tick_inner {
     die "unknown phase $p";
 }
 sub _tick {
-    my $p=$job?$job->{phase}:$retired?'RETIRING':'IDLE';my $start=_now();my $ok=eval {_tick_inner();1};_fail($@||'callback failure') unless $ok;
+    my $p=$job?$job->{phase}:$retired?'RETIRING':'IDLE';
+    # Identify the source before the callback changes state. The measured
+    # slice includes EOF fstat/close, not just sysread or device latency.
+    my $reading=$p eq 'SOURCE_READ' && !$job->{cancel_requested};
+    my ($name,$offset,$size,$scan,$id);
+    if ($reading) {
+        my $c=$job->{scan}{current};
+        ($name,$offset,$size,$scan,$id)=($c->{name},length($c->{raw}),$c->{st}[7],$job->{scan}{verify}?'VERIFY':'INITIAL',$job->{id});
+    }
+    my $start=_now();my $ok=eval {_tick_inner();1};_fail($@||'callback failure') unless $ok;
     $last_slice_us=(_now()-$start)*1e6;$max_slice_us=$last_slice_us if $last_slice_us>$max_slice_us;
+    if ($reading) {
+        ++$source_read_slices;
+        ++$slow_source_reads if $last_slice_us>=SLOW_READ_US;
+        if ($source_read_slices==1 || $last_slice_us>$max_read_us) {
+            $max_read_us=$last_slice_us;
+            ($max_read_source,$max_read_offset,$max_read_file_bytes,$max_read_scan,$max_read_job)=($name,$offset,$size,$scan,$id);
+        }
+    }
     $phase_max_us->{$p}=$last_slice_us if $last_slice_us>($phase_max_us->{$p}//0);
     if (!$job && !$retired && defined $timer) {Mojo::IOLoop->remove($timer);undef $timer}
 }
@@ -854,6 +1019,7 @@ sub _request {
     return 'BadWords: load a valid generation before editing' if !$generation && $op=~/^(?:add|remove)$/;
     my $ok=eval {$timer=Mojo::IOLoop->recurring($INTERVAL=>\&_tick);defined $timer};return 'BadWords: cannot schedule reload' unless $ok;
     $job={id=>++$next_id,op=>$op,words=>\@words,dir=>$main::local_data,data=>$main::data,engine=>BadWords::Engine->empty,count=>0,deadline=>_now()+$TIMEOUT,previous_status=>$status};
+    ++$jobs_queued;
     _start_scan($job,0);$status='RUNNING';$detail="job $next_id $op queued";
     my $us=(_now()-$request_start)*1e6;$max_request_us=$us if $us>$max_request_us;
     return "BadWords: job $next_id queued ($op); show/badword status";

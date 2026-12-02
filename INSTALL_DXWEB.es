@@ -1,7 +1,7 @@
 DXWEB Y DXWEB ADMIN - INSTALACION, ACTUALIZACION Y RECUPERACION
 ================================================================
 Manual operativo en espanol.
-Revision de 18 de noviembre de 2026.
+Revision: 2 de diciembre de 2026 (instalador v0.54, menu v0.11).
 
 1. OBJETO, ARQUITECTURA Y ALCANCE
 ---------------------------------
@@ -94,20 +94,64 @@ Dentro de Plan / install / update, el menu pregunta:
 
   Access: 1 Direct, 2 Nginx
   Scheme: 1 HTTP, 2 HTTPS
+  DXWeb public port (existing configuration) [7380]
+  DXWeb Admin public port (existing configuration) [8381]
+
+Solo se solicitan los puertos de las aplicaciones seleccionadas.
+Cada pregunta muestra el puerto publico propuesto y su procedencia:
+configuracion existente o valor predeterminado. Pulsar Enter acepta
+el valor mostrado. En modo Nginx se lee el puerto publico del proxy
+gestionado, no el del backend. Los puertos deben ser
+enteros entre 1 y 65535, distintos de otros listeners gestionados y
+estar disponibles. El plan como root comprueba sockets TCP en escucha;
+la instalacion repite la comprobacion antes de modificar ficheros.
+Se permite reutilizar el puerto del propio servicio gestionado.
+En modo directo se configura el puerto elegido en systemd; en Nginx
+se usa como puerto publico y se mantienen los internos 7480/7481 en
+loopback. En actualizaciones mantener el modo de acceso existente.
+En modo directo, los puertos bajos requieren permiso de escucha.
 
 Si se elige HTTPS, solicita hostname publico, certificado y clave
 privada existentes. Valida rutas y existencia antes de enviar el plan
 al motor, que ademas comprueba la validez del certificado, que la
 clave coincida y que cubra el hostname. No emite certificados.
 
-El menu pregunta por la identidad de servicio:
-  1. Conservar o detectar usuario/grupo existentes
-  2. Indicar usuario y grupo expresamente
+El menu lista las cuentas detectadas de DXSpider, DXWeb y DXWeb Admin,
+y muestra el usuario y grupo propuestos con el origen de cada valor.
+  1. Usar usuario/grupo propuestos (se muestra usuario:grupo)
+  2. Indicar otro usuario y grupo expresamente
+Los servicios web seleccionados existentes tienen prioridad sobre
+DXSpider. Si no se puede detectar una identidad comun valida, se debe
+indicar expresamente o cancelar y configurar cada aplicacion por
+separado. Los valores aceptados se pasan explicitamente al plan y a la
+instalacion. La consulta de solo lectura --action defaults usa la misma
+logica del motor que el plan.
 
 El motor realiza primero una simulacion (plan). El menu solo aplica
 los cambios tras la confirmacion expresa del SYSOP. Si el plan falla,
 no ofrece aplicar. La instalacion puede crear o actualizar servicios,
 configurar Nginx si se eligio y reiniciar servicios afectados.
+Al finalizar correctamente una primera instalacion, los nuevos servicios
+seleccionados quedan arrancados y habilitados; no hay que iniciarlos a
+mano. Las actualizaciones conservan el estado detenido o deshabilitado
+intencionadamente de servicios existentes. El resumen final indica
+puerto publico, estado, arranque automatico, comprobacion HTTP y URLs.
+Si no se indica hostname, muestra preferentemente la IPv4 de la
+interfaz de la ruta por defecto, excluyendo redes de contenedores y
+otras interfaces auxiliares. Sin ruta por defecto, identifica las
+interfaces LAN elegibles. Si no detecta una IPv4 adecuada, muestra
+SERVER_IP. El acceso externo depende del firewall y el routing.
+El resumen distingue servicios activos y detenidos, indica el codigo
+HTTP real de las comprobaciones y confirma cuando no hace falta
+arrancar nada. Tras aplicar, el menu espera Enter para regresar; solo
+muestra codigos de salida si hay errores. La comprobacion HTTP no
+valida login ni la comunicacion con DXSpider.
+Si cambia el puerto interno de DXWeb, se actualiza la referencia de
+Admin ya instalado cuando procede, conservando su listener y estado.
+Si hay un drop-in de systemd que sobrescribe ajustes de escucha o
+identidad de servicio, debe
+conciliarse antes de usar el instalador; este no lo elimina en silencio.
+
 
 4.1. PRIMERA INSTALACION DIRECTA HTTP
 -------------------------------------
@@ -278,7 +322,7 @@ En menu, elegir 1/2/3 y luego Service status. Verificar adicionalmente:
   systemctl show dxweb-admin.service -p ActiveState -p MainPID
   ss -lntp | grep -E ':(7380|7381|7480|7481)\b'
 
-Para HTTP directo:
+Para HTTP directo (ejemplos con puertos predeterminados; sustituir por los configurados):
   curl -f http://127.0.0.1:7380/software-version.json
   curl -f http://127.0.0.1:7381/software-versions.json
 
@@ -305,6 +349,8 @@ No borrar bases de datos, filtros ni certificados para recuperar.
 -----------------------------------------------------
 8.1. MODOS Y PUERTOS
 --------------------
+La tabla utiliza los puertos publicos predeterminados, personalizables.
+
 
   Modo                 DXWeb          Admin          DXSpider IntMsg
   -------------------  -------------- -------------- ---------------
