@@ -604,7 +604,12 @@ sub new_channel
 					delete $conn->{session_takeover_verified};
 					delete $conn->{session_takeover_target};
 					LogDbg('*', "existing $call on $existing_host session takeover from $new_host accepted");
-					$dxchan->send_now('D', "Another authenticated session for $call has replaced this connection.");
+					# Web::UserChannel recognises the original text as a replacement reason.
+					if ($dxchan->isa('Web::UserChannel')) {
+						$dxchan->send_now('D', "Another authenticated session for $call has replaced this connection.");
+					} else {
+						$dxchan->send_now('D', "Another authenticated session for $call ($new_host) has replaced this connection ($existing_host).");
+					}
 					$dxchan->disconnect;
                     if (DXChannel::get($call) || $main::routeroot->is_user($call)) {
                         LogDbg('*', "$call session takeover: old session release incomplete");

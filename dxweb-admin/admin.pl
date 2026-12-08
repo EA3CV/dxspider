@@ -65,6 +65,7 @@ use DXWeb::Admission;
 use lib "$FindBin::Bin/../dxweb/lib";
 use DXWeb::Turnstile;
 use DXWeb::TurnstileGate;
+use DXWeb::TurnstileConfig;
 
 # Resolve the actual DXSpider root independently of the working directory.
 # Allow an explicit override for custom installations.
@@ -228,23 +229,9 @@ my $TURNSTILE_CONFIG = $ENV{DXWEB_TURNSTILE_CONFIG}
 my $turnstile_gate = DXWeb::TurnstileGate->new( max_inflight => 16 );
 
 sub admin_turnstile_settings() {
-    # A missing configuration means CAPTCHA was never enabled.
-    # Existing but unreadable, unsafe or invalid configuration fails closed.
-    return { enabled => 0 } unless -e $TURNSTILE_CONFIG || -l $TURNSTILE_CONFIG;
-    return { broken => 1 } unless -f $TURNSTILE_CONFIG && !-l $TURNSTILE_CONFIG;
-    my @st = stat($TURNSTILE_CONFIG);
-    return { broken => 1 } unless @st && !( $st[2] & 0077 );
-    open my $fh, '<', $TURNSTILE_CONFIG or return { broken => 1 };
-    local $/;
-    my $raw = <$fh>;
-    close $fh;
-    my $d = eval { decode_json($raw) };
-    return { broken => 1 } unless ref($d) eq 'HASH';
-    return { enabled => 0 } unless $d->{enabled};
-    return { broken => 1 }
-      unless ( $d->{site_key} // '' ) =~ /\A[A-Za-z0-9_-]{8,256}\z/
-      && ( $d->{secret_key} // '' )   =~ /\A[A-Za-z0-9_-]{8,256}\z/;
-    return $d;
+    my $d = DXWeb::TurnstileConfig::read_config($TURNSTILE_CONFIG);
+    return $d if $d && $d->{broken};
+    return $d || { enabled => 0 };
 }
 my $MAX_CLIENTS       = $ENV{MAX_CLIENTS}       // 64;
 my $MAX_COMMAND_BYTES = $ENV{MAX_COMMAND_BYTES} // 4096;

@@ -199,11 +199,12 @@ sub turnstile {
     my $tool =
       File::Spec->catfile( $FindBin::Bin, 'tools', 'turnstile-config.pl' );
     while (1) {
-        print "\nCloudflare Turnstile — DXWeb registration / DXWeb Admin login\n";
+        print "\nCloudflare Turnstile — DXWeb login and registration / DXWeb Admin login\n";
         print
-"1. Setup instructions\n2. Show configuration status\n3. Store / replace keys\n4. Enable Turnstile\n5. Disable Turnstile\n6. Back\n";
-        my $n = choose( 'Selection', [qw(1 2 3 4 5 6)], '6' );
+"1. Setup instructions\n2. Show configuration status\n3. Store / replace keys\n4. Enable Turnstile\n5. Disable Turnstile\n6. Back\n7. Repair configuration access (preserve keys and state)\n";
+        my $n = choose( 'Selection', [qw(1 2 3 4 5 6 7)], '6' );
         last if $n eq '6';
+        if ($n eq '7') { system($^X, $tool, '--repair-access'); next; }
         if ( $n eq '1' ) {
             print "1. Sign up: https://dash.cloudflare.com/sign-up\n";
             print
@@ -223,7 +224,7 @@ sub turnstile {
             system( $^X, $tool, '--' . $action );
             next;
         }
-        print "Keys will be stored with protection disabled.\n";
+        print "New configurations start disabled; replacing keys preserves the existing state.\n";
         next
           unless choose( 'Proceed with key storage? 1 Yes, 2 No', [qw(1 2)],
             '2' ) eq '1';
@@ -245,7 +246,7 @@ sub component_menu {
     }
 }
 print
-  "DXWeb interactive manager v0.11\n";
+  "DXWeb interactive manager v0.12\n";
 while (1) {
     print
 "\n1. DXWeb\n2. DXWeb Admin\n3. Both applications\n4. Cloudflare Turnstile\n5. Rollback (dry-run first)\n6. Exit\n";

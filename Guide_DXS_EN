@@ -571,7 +571,7 @@ the schedule interpreted by DXSpider.
 10.2 ENABLING REGISTRATION FOR USERS AND NODES
 --------------------------------------------------------------------------------
 
-Read README_DXReg to enable registration and understand its requirements
+Read README_DXReg.en to enable registration and understand its requirements
 and options. Do not enable registration before reviewing it.
 
 
@@ -579,7 +579,7 @@ and options. Do not enable registration before reviewing it.
 10.3 ENABLING DXWEB AND/OR DXWEB-ADMIN
 --------------------------------------------------------------------------------
 
-Read README_DXWeb and INSTALL_DXWEB for the relevant installation and
+Read README_DXWeb and INSTALL_DXWEB.en for the relevant installation and
 configuration instructions. These features are optional.
 
 
@@ -610,7 +610,7 @@ terminal. The privileges shown are the minimum required by the code.
      sets registered=0 and disconnects affected sessions.
 
  Administrative DXReg operations cannot be run remotely
- or from scripts. See README_DXReg for details.
+ or from scripts. See README_DXReg.en for details.
 
 11.2 BLOCKLISTS
 
@@ -935,7 +935,7 @@ As sysop, from /spider, first check the files:
 15.2 VERIFYING REQUIREMENTS
 
 Before startup, read the changes and instructions included
-with the installed revision, especially UPGRADE.mojo, README_DXReg and
+with the installed revision, especially UPGRADE.mojo, README_DXReg.en and
 README_DXWeb.
 Do not
 assume that a code upgrade never changes requirements.

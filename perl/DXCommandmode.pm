@@ -119,7 +119,15 @@ sub start
 	$self->{priv} = $user->priv || 0;
 	$self->{lang} = $user->lang || $main::lang || 'en';
 	my $pagelth = $user->pagelth;
-	$pagelth = $default_pagelth unless defined $pagelth;
+	# A console may suggest a session default, not override user preferences.
+	my ($console_page) = $line =~ /\s+page=(\d+)(?=\s|$)/;
+	$line =~ s/\s+page=\d+(?=\s|$)//g;
+	if (!defined $pagelth) {
+		$pagelth = $default_pagelth;
+		if ($self->conn->isa('IntMsg') && defined $console_page) {
+			$pagelth = $console_page < 10 && $console_page > 0 ? 10 : $console_page;
+		}
+	}
 	$self->{pagelth} = $pagelth;
 	($self->{width}) = $line =~ /\s*width=(\d+)/; $line =~ s/\s*width=\d+//;
 	$self->{enhanced} = $line =~ /\s+enhanced/; $line =~ s/\s*enhanced//;

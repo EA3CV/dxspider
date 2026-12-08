@@ -1,3 +1,26 @@
+08Dec26======================================================================
+1. Fix console page length overriding user startup settings.
+2. Fix DXWeb and DXWeb Admin Turnstile configuration permissions based on the
+   actual systemd service identities. Preserve the enabled state when
+   replacing keys, prevent silent protection bypass on configuration access
+   errors, and add a menu option to repair existing configuration permissions
+   without losing keys or settings.
+3. Update and harmonise the English and Spanish DXWeb installation manuals,
+   README, configuration diagrams and DXSpider guides.
+05Dec26======================================================================
+1. Fixed automatic migration of legacy DXQSL Berkeley DB databases to SQLite.
+2. Added migration support for installations where both dxqsl.v1j and
+   dxqsl.db already exist, preserving historical and newly collected data.
+3. Made migration transactional and restart-safe, preventing repeated imports
+   and preserving the original legacy database.
+4. Updated dxqsl_import and dxqsl_export commands to use the SQLite backend.
+04Dec26======================================================================
+1. Update and expand the DXWeb and DXWeb Admin installation guides (EN/ES).
+2. Fix PC92 K handling to accept valid node metadata when the IP field is
+   invalid or missing. Log the protocol error.
+03Dec26======================================================================
+1. Improved the authenticated session replacement message to include both
+   the new and previous connection IP addresses
 02Dec26======================================================================
 1. Enhanced the DXWeb installer and interactive menu to support custom ports
    for DXWeb and DXWeb Admin, preserving existing settings during updates.

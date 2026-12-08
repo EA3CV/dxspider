@@ -1,13 +1,13 @@
 # Copyright (c) 2000 Dirk Koopman
-# Laboratory integration v0.29.
-# Internal matching engine, consolidated from candidate v0.17.
+# BadWords v0.35 release candidate; guarded whitespace and bounded prefilter.
+# Internal matching engine.
 # This package lives inside BadWords.pm; no separate module is required.
 package BadWords::Engine;
 use strict;
 use warnings;
 use Encode qw(decode FB_CROAK LEAVE_SRC);
 use Config;
-our $VERSION = '0.29';
+our $VERSION = '0.35';
 
 # Mixed alphanumeric legacy spellings retain their exact identity.
 # They are deliberately exact-only: do not infer an intended letter.
@@ -21,7 +21,42 @@ sub valid_rule {
  return 0 unless $w =~ /\A[A-Za-z0-9]+(?:[.,;:_\/+\-]+[A-Za-z0-9]+)+\z/;
  my $c=_compact($w); return length($c)>=3 && ($c =~ /[0-9]/ || length(_canon(uc $c))>=5);
 }
-sub approximate_rule { valid_rule($_[0]) && $_[0] !~ /[0-9]/ && length(_canon(uc _compact($_[0]))) >= 5 }
+# Short alphabetic rules require evidence of distortion. Numeric rules
+# retain exact identity. No per-word exceptions.
+sub _guarded_short { $_[0] =~ /\A[A-Z]+\z/ && length(_canon($_[0])) < 5 }
+sub approximate_rule { valid_rule($_[0]) && $_[0] !~ /[0-9]/ && (_guarded_short(uc $_[0]) || length(_canon(uc _compact($_[0]))) >= 5) }
+sub _short_evidence {
+ my ($fragment)=@_;
+ # Numeric-only input must never become a short word. Mixed digits are
+ # intentionally guarded: e.g. K1LL can be an ordinary callsign.
+ return 0 unless $fragment =~ /[A-Z]/;
+ return 1 if $fragment =~ /([A-Z0-9])\1{2,}/;
+ my $n=()=$fragment =~ /(?<=[A-Z0-9])[^A-Z0-9\s]+(?=[A-Z0-9])/g;
+ return 1 if $n>=2;
+ return 0 if $fragment =~ /[0-9]/;
+ return 1 if $n;
+ # Isolated letter spelling is different from concatenating two words.
+ return 1 if $fragment =~ /\A[A-Z](?:\s+[A-Z]){2,}\z/;
+ # A duplicated character is a weak but useful signal for alphabetic
+ # short rules. Literal identities still take precedence.
+ return $fragment =~ /([A-Z])\1/ ? 1:0 if $fragment !~ /\s/;
+ return 0;
+}
+# Bounded whitespace policy. A and I are standalone English words, not
+# arbitrary letter fragments. Do not join them to an ordinary adjacent
+# word without distortion. Adjacent double letters qualify as evidence.
+# Fully spelled singleton sequences still work.
+sub _join_tokens {
+ my ($s,$a,$end,$single,$one,$prev,$p)=@_;
+ return 0 unless defined($end) && $a-$end<=8;
+ my $gap=substr($s,$end,$a-$end);
+ return 1 if $gap !~ /\s/;
+ return 1 if $prev =~ /([A-Z0-9])\1{1,}\z/ || $p =~ /\A([A-Z0-9])\1{1,}/;
+ return 1 if $single && $one;
+ return 0 if ($prev =~ /\A[AI]\z/ && !$one) || ($p =~ /\A[AI]\z/ && !$single);
+ return 1 if $single || $one;
+ return 0;
+}
 my %RUN=map {my $c=$_; $c=>qr/\G(?:[^A-Z0-9]{1,2}\Q$c\E(?![A-Z0-9]))+/} ("A".."Z","0".."9");
 
 sub _canon {my $s=shift; $s =~ tr/034578@$/OEASTBAS/; $s =~ s/([A-Z0-9])\1+/$1/g; return $s}
@@ -37,7 +72,10 @@ sub check_utf8 {my ($self,$s)=@_; return $self->check_chars(_decode($s))}
 sub matches_utf8 {my ($self,$s)=@_; return $self->matches_chars(_decode($s))}
 sub _word_bits {8*$Config{uvsize}}
 sub _one {
- my ($s,$spec)=@_; my ($m,$accept,$root,$full)=@$spec;
+ my ($s,$spec)=@_; my ($m,$accept,$root,$full,$labels)=@$spec;
+ if (grep {_guarded_short($_->[1])} @$labels) {
+  my %hit; _collect(_tokens($s),$spec,\%hit,0,$s); return keys(%hit) ? 1:0;
+ }
  my ($state,$prev,$end,$single,$stable)=(0,undef,undef,0,0);
  # All non-ambiguous substitutions are one-to-one in character count.
  $s =~ tr/034578@$/OEASTBAS/;
@@ -45,7 +83,7 @@ sub _one {
   my ($p,$a,$b)=($1,$-[0],$+[0]);
   my $same=defined($prev)&&$p eq $prev;
   my $one=$same?$single:($p =~ /\A(.)\1*\z/ ? 1:0);
-  my $join=defined($end)&&$a-$end<=2&&($single||$one||substr($s,$end,$a-$end)!~/\s/);
+  my $join=_join_tokens($s,$a,$end,$single,$one,$prev,$p);
   if ($same && $join && $stable) {$end=$b;next;}
   my $old=$state;
   # Bit i represents consuming at least the first i letters. Each input
@@ -89,12 +127,12 @@ sub _run_bounds {
  return ($sk,\@lo,\@hi);
 }
 sub _tokens {
- my ($s)=@_; my @tok; my ($end,$single);
+ my ($s)=@_; my @tok; my ($end,$single,$prev);
  $s =~ tr/034578@$/OEASTBAS/;
  while ($s =~ /([A-Z0-9]+)/g) {
   my ($p,$a,$b)=($1,$-[0],$+[0]); my $one=$p =~ /\A(.)\1*\z/ ? 1:0;
-  my $join=defined($end)&&$a-$end<=2&&($single||$one||substr($s,$end,$a-$end)!~/\s/);
-  push @tok,[$p,$a,$b,$join]; ($end,$single)=($b,$one);
+  my $join=_join_tokens($s,$a,$end,$single,$one,$prev,$p);
+  push @tok,[$p,$a,$b,$join]; ($end,$single,$prev)=($b,$one,$p);
  }
  return \@tok;
 }
@@ -119,7 +157,7 @@ sub _earliest {
  return $start;
 }
 sub _collect {
- my ($tok,$spec,$out,$base)=@_; my ($m,$accept,$root,$full,$labels)=@$spec;
+ my ($tok,$spec,$out,$base,$source)=@_; my ($m,$accept,$root,$full,$labels)=@$spec;
  my $remaining=$accept;
  for my $label (@$labels) {$remaining &= ~$label->[0] if exists $out->{$label->[1]};}
  return unless $remaining;
@@ -132,9 +170,12 @@ sub _collect {
   my $hit=$state&$remaining; next unless $hit;
   for my $label (@$labels) {
    my ($bit,$w)=@$label; next unless $hit&$bit;
-   $out->{$w}={rule=>$w,kind=>'normalized',start=>$base+_earliest($tok,$i,$w),end=>$base+$b};
+   my $start=_earliest($tok,$i,$w);
+   next if _guarded_short($w) && !_short_evidence(substr($source,$start,$b-$start));
+   $out->{$w}={rule=>$w,kind=>'normalized',start=>$base+$start,end=>$base+$b};
+   $remaining &= ~$bit;
   }
-  $remaining &= ~$hit; last unless $remaining;
+  last unless $remaining;
  }
 }
 
@@ -269,6 +310,22 @@ sub append_chunk {
   }
   push @{$s->{groups}{$k}},[{%m},$accept,$root,0,[@labels]] if $offset;
  }
+ # Compile or extend one bounded prefilter per build chunk. It only rejects
+ # skeletons that contain none of the keys; matching still uses the original
+ # directional verifier. Disable this optimization for larger dictionaries.
+ if (%by && !$s->{fast_gate_disabled}) {
+  my $gate=$s->{fast_gate}||=[];
+  my $tail=$s->{fast_gate_tail}||=[];
+  my @keys=sort keys %by;
+  if (@$tail && @$tail+@keys<=64) {push @$tail,@keys;pop @$gate;}
+  else {$tail=$s->{fast_gate_tail}=[@keys];}
+  if (keys(%{$s->{groups}})>256 || @$tail>64 || @$gate>=8) {
+   delete $s->{fast_gate};delete $s->{fast_gate_tail};$s->{fast_gate_disabled}=1;
+  } else {
+   my $alternation=join('|',map {quotemeta($_)} @$tail);
+   push @$gate,qr/(?:$alternation)/;
+  }
+ }
 }
 sub _prepare {my ($text)=@_;return uc($text =~ /[^\x00-\x7f]/?_project($text):$text)}
 
@@ -284,8 +341,25 @@ sub _windows {
  my ($self,$s)=@_;my ($sk,$lo,$hi)=_run_bounds($s);my %windows;my $n=length($sk);
  for my $i(0..$#$lo){next unless defined $lo->[$i];for my $k($self->_keys_at($sk,$i,$n)){my $b=$hi->[$i+length($k)-1];next unless defined $b;my $a=$lo->[$i];next unless $a<$b;my $w=$windows{$k}||=[];if(@$w&&$a<=$w->[-1][1]){$w->[-1][1]=$b if $b>$w->[-1][1]}else{push @$w,[$a,$b]}}}return \%windows;
 }
+sub _mark_projection {
+ my ($text)=@_;
+ return ($text,undef) unless $text =~ /\p{M}/;
+ my @map=(0); my $result=''; my $end=0;
+ while ($text =~ /([\p{L}\p{M}\p{N}\@\$]+|[^\p{L}\p{M}\p{N}\@\$]+)/g) {
+  my $token=$1;
+  my $marked=()=$token =~ /[A-Za-z]\p{M}+/g;
+  my $fold=$marked>=2 && $token =~ /\A(?:[A-Za-z]\p{M}*|[0-9\@\$])+\z/;
+  for my $ch (split //,$token) {
+   ++$end;
+   if ($fold && $ch =~ /\p{M}/) {$map[-1]=$end; next;}
+   $result.=$ch; push @map,$end;
+  }
+ }
+ return ($text,undef) if length($result)==length($text);
+ return ($result,\@map);
+}
 sub check_chars {
- my ($self,$text)=@_;my $s=_prepare($text);while($s =~ /([A-Z0-9@\$]+)/g){return 1 if $self->{gate}{exact}{$1}}
+ my ($self,$text)=@_; ($text)=_mark_projection($text) if $text =~ /[^\x00-\x7f]/;my $s=_prepare($text);while($s =~ /([A-Z0-9@\$]+)/g){return 1 if $self->{gate}{exact}{$1}}
  my $sk;
  if ($self->{compound}{count}) {
   $sk=_skeleton($s) if %{$self->{lens}} && %{$self->{compound}{groups}};
@@ -293,6 +367,12 @@ sub check_chars {
  }
  return 0 unless %{$self->{lens}};
  $sk=_skeleton($s) unless defined $sk;my $n=length($sk);my (%seen,@groups);
+ # A negative prefilter is conclusive; a positive is only a candidate.
+ if (my $gate=$self->{fast_gate}) {
+  my $possible=0;
+  for my $re (@$gate) {if ($sk =~ /$re/) {$possible=1;last}}
+  return 0 unless $possible;
+ }
  # For a narrow set of lengths, the flat hash avoids extra dispatch.
  my @len=keys %{$self->{lens}};
  if(@len<=3){return $self->_flat_candidates($s,$sk,$n,\@len)}
@@ -315,10 +395,10 @@ sub _verify_windows {
 }
 
 sub matches_chars {
- my ($self,$text)=@_;my $s=_prepare($text);my %out;while($s =~ /([A-Z0-9@\$]+)/g){my ($w,$a,$b)=($1,$-[0],$+[0]);$out{$w}//={rule=>$w,kind=>'exact',start=>$a,end=>$b} if $self->{gate}{exact}{$w};}
+ my ($self,$original)=@_;my ($text,$map)=_mark_projection($original);my $s=_prepare($text);my %out;while($s =~ /([A-Z0-9@\$]+)/g){my ($w,$a,$b)=($1,$-[0],$+[0]);$out{$w}//={rule=>$w,kind=>'exact',start=>$a,end=>$b} if $self->{gate}{exact}{$w};}
  $self->_compound_hits($s,\%out,$text) if $self->{compound}{count};
- my $windows=%{$self->{lens}} ? $self->_windows($s) : {};for my $key(keys %$windows){for my $w(@{$windows->{$key}}){my @pending=grep {my $g=$_;grep {!exists $out{$_->[1]}} @{$g->[4]}} @{$self->{groups}{$key}};last unless @pending;my ($a,$b)=@$w;my $tok=_tokens(substr($s,$a,$b-$a));_collect($tok,$_ ,\%out,$a) for @pending;}}
- return [map {my $r=$out{$_};$r->{fragment}=substr($text,$r->{start},$r->{end}-$r->{start});$r} sort keys %out];
+ my $windows=%{$self->{lens}} ? $self->_windows($s) : {};for my $key(keys %$windows){for my $w(@{$windows->{$key}}){my @pending=grep {my $g=$_;grep {!exists $out{$_->[1]}} @{$g->[4]}} @{$self->{groups}{$key}};last unless @pending;my ($a,$b)=@$w;my $tok=_tokens(substr($s,$a,$b-$a));_collect($tok,$_ ,\%out,$a,substr($s,$a,$b-$a)) for @pending;}}
+ return [map {my $r=$out{$_};if ($map) {my ($a,$b)=@$r{qw(start end)}; $r->{start}=$map->[$a];$r->{end}=$map->[$b];$r->{kind}='normalized' if $r->{end}-$r->{start}!=$b-$a;} $r->{fragment}=substr($original,$r->{start},$r->{end}-$r->{start});$r} sort keys %out];
 }
 
 1;
@@ -335,8 +415,8 @@ use Encode qw(decode FB_QUIET);
 use File::Temp qw(tempfile);
 use Data::Dumper ();
 use IO::Handle ();
-our $VERSION='0.29';
-# Experimental limits. No message is truncated. Limits apply to administrative
+our $VERSION='0.35';
+# Administrative source limits. No message is truncated. Limits apply to administrative
 # sources only. A single job, including retirement, is allowed.
 our $MAX_RULES=10_000;
 our $MAX_SOURCE_BYTES=2*1024*1024;
@@ -394,7 +474,7 @@ sub _chars {
     my $d=decode('UTF-8',$remaining,FB_QUIET);
     return $d unless length $remaining;
     ++$invalid_utf8;
-    # Explicit lab policy: invalid UTF-8 bytes are interpreted as Latin-1.
+    # Encoding policy: invalid UTF-8 bytes are interpreted as Latin-1.
     return decode('ISO-8859-1',$s);
 }
 # Native debug category, with the original check trace format. Reuse the
@@ -623,7 +703,7 @@ sub status_display_lines {
 
 # Offline preflight source handling. Use the existing data parsers, but do NOT
 # call their repair/persistence paths. Reject malformed or unsupported rules
-# rather than silently dropping any. Source symlinks are refused in this lab.
+# rather than silently dropping any. Source symlinks are refused.
 sub _read_file {
     my ($path,$budget)=@_;
     sysopen(my $fh,$path,O_RDONLY|O_NOFOLLOW|O_NONBLOCK) or die "open $path: $!";
@@ -915,8 +995,7 @@ sub _tick_inner {
     if ($p =~ /\A(?:SCAN_|SOURCE_)/) {_scan_step($j);return}
     if ($p eq 'PLAN') {
         $j->{files}=delete $j->{scan}{files};delete $j->{scan};
-        # Reuse the validated edit semantics from v0.18. This remains a
-        # monolithic CPU phase for edits and is explicitly timed in the lab.
+        # The edit plan is a monolithic CPU phase and is timed separately.
         $j->{plan}=_edit_plan($j->{files},$j->{op},$j->{words});
         if ($j->{plan} && exists $j->{plan}{rejected}) {_fail($j->{plan}{rejected},'REJECTED');return}
         $j->{sources}=keys %{$j->{files}};$j->{union_names}=[keys %{$j->{files}}];$j->{union_pos}=0;$j->{union}={};$j->{phase}='UNION';return;

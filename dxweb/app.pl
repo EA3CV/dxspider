@@ -22,6 +22,7 @@ use FindBin;
 use lib "$FindBin::Bin/lib";
 use DXWeb::Turnstile;
 use DXWeb::TurnstileGate;
+use DXWeb::TurnstileConfig;
 use lib "$FindBin::Bin/../perl";
 use DXWeb::Admission;
 use JSON::PP ();
@@ -144,21 +145,9 @@ my $turnstile_gate = DXWeb::TurnstileGate->new( max_inflight => 16 );
 my %outage_last_ip;
 
 sub turnstile_settings() {
-    return undef unless -e $TURNSTILE_CONFIG;
-    return { broken => 1 } if !-f $TURNSTILE_CONFIG || -l $TURNSTILE_CONFIG;
-    my @st = stat($TURNSTILE_CONFIG);
-    return { broken => 1 } unless @st && !( $st[2] & 0077 );
-    open my $fh, '<', $TURNSTILE_CONFIG or return { broken => 1 };
-    local $/;
-    my $raw = <$fh>;
-    close $fh;
-    my $d = eval { decode_json($raw) };
-    return { broken => 1 } unless ref($d) eq 'HASH';
-    return undef           unless $d->{enabled};
-    return { broken => 1 }
-      unless ( $d->{site_key} // '' ) =~ /\A[A-Za-z0-9_-]{8,256}\z/
-      && ( $d->{secret_key} // '' )   =~ /\A[A-Za-z0-9_-]{8,256}\z/;
-    return $d;
+    my $d = DXWeb::TurnstileConfig::read_config($TURNSTILE_CONFIG);
+    return $d if $d && $d->{broken};
+    return $d && $d->{enabled} ? $d : undef;
 }
 
 sub registration_rejected( $id, $reason ) {
@@ -995,6 +984,9 @@ s{(\b(?:src|href)=["'](?:\./|/)?(?:app\.js|style\.css)\?v=)[^"']+}{$1 . $DXWEB_R
 get '/turnstile-config.json' => sub($c) {
     $c->res->headers->cache_control('no-store');
     my $d = turnstile_settings();
+    if ($d && $d->{broken}) {
+        return $c->render(status => 503, json => {error => 'Turnstile configuration unavailable'});
+    }
     $c->render(
         json => {
             enabled  => ( $d                  ? \1             : \0 ),
@@ -1278,13 +1270,13 @@ websocket '/ws' => sub($c) {
                     );
                 };
                 unless ($d) { $forward->(); return; }
-                if     ( $clients{$id}{turnstile_ok} ) {
-                    $forward->();
-                    return;
-                }
                 if ( $d->{broken} ) {
                     registration_rejected( $id,
                         'Turnstile configuration error' );
+                    return;
+                }
+                if ( $clients{$id}{turnstile_ok} ) {
+                    $forward->();
                     return;
                 }
                 my $reservation = $turnstile_gate->reserve($id);

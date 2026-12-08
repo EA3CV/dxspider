@@ -34,6 +34,14 @@ sub command_output {
     return ($out, $ok ? 1 : 0);
 }
 
+# Shared configuration must remain readable after unit identity changes.
+sub check_turnstile_access {
+    return unless -e '/etc/dxweb/turnstile.json' || -l '/etc/dxweb/turnstile.json' || -d '/etc/dxweb';
+    system($^X, "$FindBin::Bin/tools/turnstile-config.pl", '--check-access',
+        '--path', '/etc/dxweb/turnstile.json') == 0
+        or die "Turnstile access check failed; inspect identities and repair access from the menu\n";
+}
+
 sub service_property {
     my ($svc, $prop) = @_;
     my ($value, $ok) = command_output('systemctl', 'show',
@@ -347,7 +355,7 @@ GetOptions(
 ) or die "Invalid options\n";
 if ( $o{help} ) {
     print <<'HELP';
-DXWeb Installer v0.54
+DXWeb Installer v0.55
   --action plan|install|rollback|status|defaults    Default: plan
   --root /spider                    Installation root
   --components dxweb|admin|both     Default: both
@@ -597,6 +605,7 @@ if ( $o{action} eq 'rollback' ) {
         }
         system( 'systemctl', 'daemon-reload' ) == 0
           or die "daemon-reload failed\n";
+        check_turnstile_access();
         if ($nginx_config) {
             system( 'nginx', '-t' ) == 0
               or die "Nginx configuration invalid after restore\n";
@@ -1265,6 +1274,7 @@ my $success            = eval {
     );
     system( 'systemctl', 'daemon-reload' ) == 0
       or die "systemd reload failed\n";
+    check_turnstile_access();
     if ($nginx) {
         for my $c (sort keys %stop_before_proxy) {
             my $svc = $c eq 'dxweb' ? 'dxweb.service' : 'dxweb-admin.service';

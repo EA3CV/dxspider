@@ -566,8 +566,7 @@ sub idle_loop
 sub on_connect
 {
 	my $conn = shift;
-	$conn->send_later("A$call|$connsort width=$cols enhanced");
-	$conn->send_later("I$call|set/page " . ($maxshist-5));
+	$conn->send_later("A$call|$connsort width=$cols enhanced page=" . ($maxshist-5));
 	$conn->send_later("I$call|set/nobeep");
 }
 

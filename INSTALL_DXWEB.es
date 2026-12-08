@@ -1,44 +1,99 @@
-DXWEB Y DXWEB ADMIN - INSTALACION, ACTUALIZACION Y RECUPERACION
+DXWEB Y DXWEB ADMIN - INSTALACIÓN, ACTUALIZACIÓN Y RECUPERACIÓN
 ================================================================
-Manual operativo en espanol.
-Revision: 2 de diciembre de 2026 (instalador v0.54, menu v0.11).
+Manual operativo en español.
+Revisión: 8 de diciembre de 2026 (motor v0.55, menú v0.12).
+
+ÍNDICE
+------
+  1. Objeto, arquitectura y alcance
+  2. Archivos, requisitos y preparación
+     2.1. Comprobaciones iniciales y conceptos básicos
+  3. Menú principal y orden de trabajo
+  4. Elección del despliegue desde el menú
+     4.1. Primera instalación directa HTTP
+     4.2. HTTPS directo
+     4.3. Nginx HTTP o HTTPS
+     4.4. Actualización y gestión de una sola aplicación
+     4.5. Ciclo de vida y actualizaciones de servicios
+     4.6. Recopilación de métricas (DXWeb Admin)
+     4.7. Cambio de configuración existente y migración
+  5. Cloudflare Turnstile: obtención y configuración de claves
+     5.1. Obtención de las claves
+     5.2. Guardado y activación desde el menú
+     5.3. Comprobación funcional de Turnstile
+  6. Comprobaciones y pruebas de seguridad
+     6.1. Estado, arranque, parada y reinicio individual
+     6.2. Pruebas desde el navegador
+     6.3. Pruebas con curl
+     6.4. Comprobación funcional y lista de verificación
+  7. Recuperación desde el menú
+  8. Referencia técnica: modos, puertos y configuración
+     8.1. Modos y puertos
+     8.2. Variables de configuración y puertos
+     8.3. Direcciones de escucha y de acceso
+  9. Registros y diagnóstico
+ 10. Ejemplos técnicos de systemd
+ 11. Limitaciones y seguridad
+     11.1. Firewall, red y responsabilidades del SYSOP
+  A. Referencia técnica del motor (no es el procedimiento normal)
+  B. Antecedentes de validación
 
 1. OBJETO, ARQUITECTURA Y ALCANCE
 ---------------------------------
-Este es el manual de instalacion y gestion para el SYSOP. El unico
+Este es el manual de instalación y gestión para el SYSOP. El único
 punto de entrada interactivo documentado es:
 
   cd /spider
   perl dxweb/dxweb-menu.pl
 
-El menu utiliza internamente el motor transaccional existente para
-planificar, instalar, consultar el estado y recuperar configuraciones.
-El SYSOP NO tiene que ejecutar directamente ese motor. El menu no
-copia ni actualiza codigo de las aplicaciones: DXWeb y DXWeb Admin
-proceden del arbol Git de DXSpider.
+El menú utiliza internamente dxweb/dxweb-manager.pl, motor transaccional
+que planifica, instala, consulta el estado y recupera configuraciones.
+El SYSOP no necesita ejecutar directamente ese motor. El menú NO copia
+ni actualiza el código de las aplicaciones: DXWeb y DXWeb Admin forman
+parte del árbol Git de DXSpider.
 
-DXWeb y DXWeb Admin son aplicaciones distintas: se pueden instalar,
-configurar y gestionar individualmente o conjuntamente. Turnstile protege el login de ambas aplicaciones y el registro
-publico de DXWeb cuando esta habilitado y bien configurado. Las
-versiones probadas anteriormente no indican las versiones actuales.
-La proteccion no sustituye la contrasena ni la autorizacion SYSOP.
+DXWeb y DXWeb Admin son aplicaciones independientes: pueden instalarse,
+configurarse y gestionarse por separado o conjuntamente. DXWeb es la
+interfaz de usuario; DXWeb Admin es la de administración y supervisión.
+No es obligatorio instalar ambas. Sus funciones de clúster requieren
+un DXSpider compatible y disponible. Instalar las webs no es instalar
+DXSpider. Las versiones verificadas en el pasado no identifican las
+versiones actuales; consúltelas en el nodo real.
 
-2. ARCHIVOS, REQUISITOS Y PREPARACION
+Turnstile protege el inicio de sesión en ambas aplicaciones y el
+registro público en DXWeb cuando está habilitado y bien configurado.
+No sustituye contraseñas ni autorización de SYSOP.
+
+Se proporcionan DOS arquitecturas de referencia para cada aplicación:
+
+  A. Acceso directo, sin Nginx (no necesita Docker).
+  B. Proxy inverso Nginx en el mismo servidor que las aplicaciones.
+
+Cada arquitectura admite HTTP o HTTPS y los puertos públicos elegidos
+en el menú. No son cuatro arquitecturas distintas. Cualquier otra
+variante (proxy remoto, otro proxy, subrutas, balanceadores, cambios
+manuales de direcciones de escucha, etc.) es responsabilidad del SYSOP,
+incluidas seguridad, mantenimiento y validación. Los ejemplos no
+garantizan la compatibilidad con todas las redes.
+
+2. ARCHIVOS, REQUISITOS Y PREPARACIÓN
 -------------------------------------
-  /spider/dxweb/dxweb-menu.pl              Interfaz unica para el SYSOP
-  /spider/dxweb/dxweb-manager.pl           Motor interno existente
-  /spider/dxweb/tools/turnstile-config.pl  Configuracion Turnstile
+  /spider/dxweb/dxweb-menu.pl              Interfaz del SYSOP
+  /spider/dxweb/dxweb-manager.pl           Motor interno
+  /spider/dxweb/tools/turnstile-config.pl  Configuración Turnstile
   /spider/INSTALL_DXWEB.es                 Este manual
-  /spider/dxweb/                           Aplicacion DXWeb
-  /spider/dxweb-admin/                     Aplicacion DXWeb Admin
+  /spider/INSTALL_DXWEB.en                 Manual en inglés
+  /spider/dxweb/                           Aplicación DXWeb
+  /spider/dxweb-admin/                     Aplicación DXWeb Admin
 
-El instalador dxweb/install.pl copia un arbol fuente a otro destino;
-NO es el procedimiento normal de configuracion de servicios.
-El diagrama previo se conserva en
-/spider/dxweb/docs/DXWeb_Configuration_ES.png; comprobar los puertos
-antes de emplearlo para una instalacion concreta.
+El instalador dxweb/install.pl copia un árbol fuente a otro destino
+y conserva el anterior; NO es el procedimiento habitual de gestión
+de servicios ni de actualización del código integrado en /spider.
+El diagrama en español está en:
+  /spider/dxweb/docs/DXWeb_Configuration_ES.png
+Compruebe los puertos antes de usarlo para un despliegue concreto.
 
-Como root en el servidor DXSpider, comprobar:
+Como root en el servidor DXSpider:
 
   cd /spider || exit 1
   ls -ld dxweb dxweb-admin
@@ -49,132 +104,192 @@ Como root en el servidor DXSpider, comprobar:
   systemctl cat dxweb.service
   systemctl cat dxweb-admin.service
 
-Las dos ultimas unidades pueden no existir en una primera instalacion.
+Las dos últimas unidades pueden no existir en la primera instalación.
 El motor conserva la identidad de servicios existentes o intenta
-heredarla del servicio DXSpider. El menu permite indicar usuario y
-grupo explicitos cuando corresponda. Comprobar antes que existen:
+heredarla de DXSpider. El menú permite indicar otro usuario y grupo.
+Compruebe antes que existen:
 
   id sysop
   getent group spider
 
-Son ejemplos: no presuponer que todos los sistemas utilizan sysop:spider.
-No cambiar recursivamente permisos ni propietarios de /spider.
+Son ejemplos; no todos los sistemas usan sysop:spider. No cambie la
+identidad existente sin verificar acceso al código y datos operativos.
+No modifique recursivamente propietario ni permisos bajo /spider.
 
-3. MENU PRINCIPAL Y ORDEN DE TRABAJO
+2.1. COMPROBACIONES INICIALES Y CONCEPTOS BÁSICOS
+------------------------------------------------
+Ejecute los comandos en una terminal Linux del servidor DXSpider como
+root, salvo que se indique otro equipo. No los introduzca en la consola
+radio de DXSpider. Si administra mediante SSH, abra esa sesión antes.
+
+  cd /spider || exit 1
+  pwd -P
+  git branch --show-current
+  git status --short
+  command -v perl systemctl curl ss
+  systemctl is-active dxspider.service
+  ss -lntp | grep -E ':(7380|7381|7480|7481|27754)\b'
+
+pwd -P muestra la ruta física aunque /spider sea un enlace simbólico.
+No continúe si apunta a otra instalación. git status muestra cambios
+locales: no los descarte ni cambie de rama para instalar las webs.
+Si falta una herramienta, instálela mediante el procedimiento habitual
+de su distribución Linux. Consulte Guia_DXS_ES para requisitos de
+DXSpider y dependencias Perl. Una comprobación sintáctica correcta no
+demuestra que estén disponibles todas las dependencias de ejecución.
+Nginx requiere una instalación Nginx compatible y operativa; HTTPS
+requiere certificados y claves existentes. El acceso directo no
+requiere Nginx.
+
+Si DXSpider no está activo o no escucha en el puerto técnico esperado,
+resuelva primero ese problema. Es normal que los puertos web aún no
+existan en una primera instalación. Si están ocupados, identifique el
+proceso con ss; no detenga procesos desconocidos.
+
+En las preguntas del menú, el valor entre corchetes es la propuesta.
+Pulse Enter para aceptarla. Lea siempre la pregunta: la propuesta puede
+proceder de una instalación anterior y no ser el valor de fábrica.
+Plan es una simulación (dry-run); Apply modifica la configuración.
+No confirme si alguna diferencia no está clara.
+
+3. MENÚ PRINCIPAL Y ORDEN DE TRABAJO
 ------------------------------------
-Al ejecutar el comando de la seccion 1 aparece:
+El comando de la sección 1 presenta:
 
   1. DXWeb
   2. DXWeb Admin
   3. Both applications (ambas aplicaciones)
   4. Cloudflare Turnstile
-  5. Rollback (recuperacion)
+  5. Rollback (recuperación, simulación previa)
   6. Exit (salir)
 
-En las opciones 1, 2 y 3 hay un submenu:
+Las opciones 1, 2 y 3 ofrecen un submenú:
   1. Service status (estado del servicio)
-  2. Plan / install / update (planificar, instalar, actualizar)
+  2. Plan / install / update (planificar, instalar o actualizar)
   3. Back (volver)
 
-Secuencia para una primera instalacion:
-  A. Verificar requisitos y codigo presente en /spider.
-  B. Elegir 1, 2 o 3 segun las aplicaciones que se desean instalar.
-  C. Elegir 2 para seleccionar modo y esquema; revisar el plan.
+Secuencia para una primera instalación:
+  A. Verificar requisitos y código presente bajo /spider.
+  B. Elegir 1, 2 o 3 según las aplicaciones que se quieran instalar.
+  C. Elegir 2, modo de acceso y esquema; revisar el plan.
   D. Confirmar Apply SOLO si el plan es correcto.
-  E. Configurar las claves de Turnstile en la opcion 4.
-  F. Comprobar los servicios desde opcion 1 y realizar pruebas web.
+  E. Configurar Turnstile si se desea, mediante la opción principal 4.
+  F. Comprobar servicios en la opción 1 del submenú y probar las webs.
 
-Para actualizar: actualizar primero el codigo por el procedimiento
-habitual del repositorio; abrir el menu, elegir el componente, revisar
-el plan y aplicar. El menu gestiona configuracion y servicios, no Git.
+Para actualizar: primero actualice el código con el procedimiento
+normal del repositorio; abra el menú, seleccione el componente, revise
+el plan y aplíquelo. El menú gestiona configuración y servicios, no Git.
 
-4. ELECCION DEL DESPLIEGUE DESDE EL MENU
+4. ELECCIÓN DEL DESPLIEGUE DESDE EL MENÚ
 ----------------------------------------
-Dentro de Plan / install / update, el menu pregunta:
+En Plan / install / update el menú pregunta:
 
   Access: 1 Direct, 2 Nginx
   Scheme: 1 HTTP, 2 HTTPS
   DXWeb public port (existing configuration) [7380]
   DXWeb Admin public port (existing configuration) [8381]
 
-Solo se solicitan los puertos de las aplicaciones seleccionadas.
-Cada pregunta muestra el puerto publico propuesto y su procedencia:
-configuracion existente o valor predeterminado. Pulsar Enter acepta
-el valor mostrado. En modo Nginx se lee el puerto publico del proxy
-gestionado, no el del backend. Los puertos deben ser
-enteros entre 1 y 65535, distintos de otros listeners gestionados y
-estar disponibles. El plan como root comprueba sockets TCP en escucha;
-la instalacion repite la comprobacion antes de modificar ficheros.
-Se permite reutilizar el puerto del propio servicio gestionado.
-En modo directo se configura el puerto elegido en systemd; en Nginx
-se usa como puerto publico y se mantienen los internos 7480/7481 en
-loopback. En actualizaciones mantener el modo de acceso existente.
-En modo directo, los puertos bajos requieren permiso de escucha.
+8381 es un ejemplo de puerto personalizado existente, NO el valor
+predeterminado. En una instalación nueva lo habitual es 7380 (DXWeb)
+y 7381 (DXWeb Admin). Solo se solicitan los puertos de las aplicaciones
+seleccionadas. Cada pregunta muestra el puerto público propuesto y su
+origen: configuración existente o valor predeterminado. Enter acepta
+el valor mostrado. En Nginx, el puerto público se lee del proxy
+administrado, no del backend. Los puertos deben ser enteros entre 1 y
+65535, distintos de otros listeners gestionados y estar disponibles.
+Como root, el plan comprueba sockets TCP en escucha; la instalación
+repite la comprobación antes de modificar archivos. Puede reutilizarse
+el puerto propio del servicio gestionado.
+En modo directo, el puerto seleccionado se configura en systemd; en
+Nginx es el público y los puertos internos 7480/7481 siguen en loopback.
+Al actualizar, conserve el modo de acceso existente. En modo directo,
+los puertos bajos requieren permiso para abrirlos.
 
-Si se elige HTTPS, solicita hostname publico, certificado y clave
-privada existentes. Valida rutas y existencia antes de enviar el plan
-al motor, que ademas comprueba la validez del certificado, que la
-clave coincida y que cubra el hostname. No emite certificados.
+Si selecciona HTTPS, el menú solicita hostname público, certificado
+y clave privada existentes. Comprueba rutas y existencia antes de
+pasar el plan al motor, que verifica vigencia, coincidencia de clave
+y certificado y cobertura del hostname. No emite certificados.
 
-El menu lista las cuentas detectadas de DXSpider, DXWeb y DXWeb Admin,
-y muestra el usuario y grupo propuestos con el origen de cada valor.
-  1. Usar usuario/grupo propuestos (se muestra usuario:grupo)
-  2. Indicar otro usuario y grupo expresamente
-Los servicios web seleccionados existentes tienen prioridad sobre
-DXSpider. Si no se puede detectar una identidad comun valida, se debe
-indicar expresamente o cancelar y configurar cada aplicacion por
-separado. Los valores aceptados se pasan explicitamente al plan y a la
-instalacion. La consulta de solo lectura --action defaults usa la misma
-logica del motor que el plan.
+El menú muestra las cuentas detectadas de DXSpider, DXWeb y DXWeb
+Admin y propone usuario y grupo, indicando el origen de cada valor:
 
-El motor realiza primero una simulacion (plan). El menu solo aplica
-los cambios tras la confirmacion expresa del SYSOP. Si el plan falla,
-no ofrece aplicar. La instalacion puede crear o actualizar servicios,
-configurar Nginx si se eligio y reiniciar servicios afectados.
-Al finalizar correctamente una primera instalacion, los nuevos servicios
-seleccionados quedan arrancados y habilitados; no hay que iniciarlos a
-mano. Las actualizaciones conservan el estado detenido o deshabilitado
-intencionadamente de servicios existentes. El resumen final indica
-puerto publico, estado, arranque automatico, comprobacion HTTP y URLs.
-Si no se indica hostname, muestra preferentemente la IPv4 de la
-interfaz de la ruta por defecto, excluyendo redes de contenedores y
-otras interfaces auxiliares. Sin ruta por defecto, identifica las
-interfaces LAN elegibles. Si no detecta una IPv4 adecuada, muestra
-SERVER_IP. El acceso externo depende del firewall y el routing.
-El resumen distingue servicios activos y detenidos, indica el codigo
-HTTP real de las comprobaciones y confirma cuando no hace falta
-arrancar nada. Tras aplicar, el menu espera Enter para regresar; solo
-muestra codigos de salida si hay errores. La comprobacion HTTP no
-valida login ni la comunicacion con DXSpider.
-Si cambia el puerto interno de DXWeb, se actualiza la referencia de
-Admin ya instalado cuando procede, conservando su listener y estado.
-Si hay un drop-in de systemd que sobrescribe ajustes de escucha o
-identidad de servicio, debe
-conciliarse antes de usar el instalador; este no lo elimina en silencio.
+  1. Usar usuario/grupo propuestos (se muestra user:group).
+  2. Especificar explícitamente otro usuario y grupo.
 
+Los servicios web existentes seleccionados tienen prioridad sobre
+DXSpider. Si no puede detectarse una identidad común válida, indíquela
+explícitamente o cancele y configure cada aplicación por separado.
+Los valores aceptados se pasan explícitamente al plan y a la instalación.
+La consulta de solo lectura --action defaults comparte la lógica del
+motor. Para Turnstile se requiere un grupo de lectura común (sección 5).
 
-4.1. PRIMERA INSTALACION DIRECTA HTTP
+El motor realiza primero una simulación. El menú solo aplica después
+de la confirmación explícita del SYSOP. Si falla el plan no ofrece
+Apply. La instalación puede crear o actualizar servicios, configurar
+Nginx si se seleccionó y reiniciar los servicios afectados.
+Los nuevos servicios seleccionados se arrancan y habilitan al terminar;
+no es necesario iniciarlos manualmente. Las actualizaciones conservan
+el estado intencionadamente parado o deshabilitado de los existentes.
+El resumen final muestra puerto público, estado, arranque automático,
+comprobación HTTP y URL. Sin hostname especificado, muestra preferentemente
+la IPv4 de la interfaz de la ruta predeterminada, excluyendo redes de
+contenedores y auxiliares; sin ruta predeterminada, identifica interfaces
+LAN elegibles. Si no detecta una IPv4 adecuada, muestra SERVER_IP.
+El acceso externo depende de firewall y rutas. Distingue servicios
+arrancados y parados, muestra el código HTTP real de las comprobaciones
+e indica cuando no hay que arrancar nada.
+Después de aplicar, el menú espera Enter antes de volver; los códigos
+de salida se muestran solo si hay error. La comprobación HTTP no valida
+login ni comunicación con DXSpider. Si cambia el puerto interno de
+DXWeb, se actualiza cuando procede la referencia en Admin ya instalado,
+conservando su listener y estado. Si un drop-in de systemd sobrescribe
+listeners o identidad, debe reconciliarse antes de usar el instalador;
+este no lo elimina silenciosamente.
+
+4.1. PRIMERA INSTALACIÓN DIRECTA HTTP
 -------------------------------------
-Recomendado como caso base, sin Nginx. 
-Seleccionar opcion 3 (ambas),
-submenu 2, 
-Direct y HTTP, identidad detectada o explicita segun el sistema. 
-Revisar el plan y confirmar. 
-Para una sola web, usar 1 o 2.
+Caso base recomendado, sin Nginx. Seleccione 3 (ambas), submenú 2,
+Direct y HTTP, e identidad detectada o explícita según proceda.
+Revise el plan y confirme. Para una sola web, elija 1 o 2.
 
-4.2. DIRECTO HTTPS
-------------------
-Seleccionar 1, 2 o 3, 
-submenu 2, 
-Direct y HTTPS. 
-Indicar nombre DNS, certificado y clave existentes. 
-El cifrado se termina en las propias aplicaciones. 
-Verificar que el certificado incluye el hostname.
+Ejemplo completo de instalación de ambas aplicaciones:
+  cd /spider || exit 1
+  perl dxweb/dxweb-menu.pl
+  - Menú principal: 3 (Both applications).
+  - Submenú: 2 (Plan / install / update).
+  - Access: 1 (Direct).
+  - Scheme: 1 (HTTP).
+  - DXWeb public port: aceptar 7380 si es el valor deseado.
+  - DXWeb Admin public port: aceptar 7381 si es el valor deseado.
+  - Revisar usuario y grupo. Elegir 1 si son correctos; elegir 2 e
+    indicar cuentas existentes cuando corresponda.
+  - Leer todo el plan. Si es correcto, responder 1 a
+    Apply installation/update?; responder 2 para cancelar.
+  - Pulsar Enter al terminar y seleccionar Service status.
+  - Realizar las comprobaciones de la sección 6.
+
+Si solo necesita DXWeb elija 1 en el menú principal; para Admin, 2.
+El menú solicita únicamente puertos de componentes seleccionados.
+Algunas funciones de Admin que consultan DXWeb requieren que DXWeb
+esté disponible. No habilite Turnstile hasta disponer de claves y
+hostnames correctos; consulte la sección 5.
+
+4.2. HTTPS DIRECTO
+-------------------
+Seleccione 1, 2 o 3, submenú 2, Direct y HTTPS. Indique un nombre DNS,
+certificado y clave existentes. TLS termina en las propias aplicaciones.
+Compruebe que el certificado cubre el hostname.
+El menú solicita Public hostname, Absolute certificate path y Absolute
+private key path. Introduzca rutas absolutas reales; no use literalmente
+las rutas de ejemplo. El navegador debe usar el hostname cubierto por
+el certificado y confiar en su emisor. No use la IP ni localhost con
+HTTPS si el certificado no cubre esa identidad. Si el plan rechaza un
+certificado, corríjalo antes de aplicar; no eluda TLS.
 
 4.3. NGINX HTTP O HTTPS
------------------------
-Es un ejemplo tecnico sin soporte oficial general para proxies en
-otros servidores ni subrutas. Antes de instalar:
+------------------------
+Ejemplo técnico sin garantía general para proxies de otros servidores
+o subrutas. Antes de instalar:
 
   nginx -t
   ls -la /etc/nginx/sites-enabled/
@@ -183,316 +298,600 @@ otros servidores ni subrutas. Antes de instalar:
   cp -a /etc/nginx/sites-available /root/dxweb-nginx-backup/
   cp -a /etc/nginx/sites-enabled /root/dxweb-nginx-backup/
 
-Elegir Nginx en el submenu y HTTP o HTTPS segun corresponda. Para
-HTTPS aportar hostname, certificado y clave. El motor utiliza
-/etc/nginx/sites-available/dxweb-installer.conf y su enlace en
-sites-enabled, y genera proxies a los puertos internos 7480 y 7481.
-No borrar sitios ajenos ni forzar la instalacion si detecta un sitio
-incompatible (por ejemplo dxweb.conf preexistente). Para una primera
-instalacion Nginx se recomienda elegir ambas aplicaciones. El motor
-puede preservar el otro bloque en una actualizacion parcial cuando
-reconoce exactamente la configuracion gestionada.
+Seleccione Nginx en el submenú y HTTP o HTTPS. Para HTTPS, indique
+hostname, certificado y clave. El motor usa:
+  /etc/nginx/sites-available/dxweb-installer.conf
+  /etc/nginx/sites-enabled/dxweb-installer.conf (enlace)
+Genera proxies a los puertos internos 7480 y 7481, incluyendo Upgrade
+para WebSocket y cabeceras de proxy. No confíe en cabeceras de clientes.
+No elimine sitios ajenos ni fuerce la instalación ante incompatibilidades
+(por ejemplo un dxweb.conf existente). Para la primera instalación Nginx
+se recomienda elegir ambas aplicaciones. En una actualización parcial
+puede conservar el otro bloque si reconoce exactamente la configuración
+gestionada.
 
-4.4. ACTUALIZACION Y UNA SOLA APLICACION
-----------------------------------------
-Seleccionar DXWeb o DXWeb Admin en el menu principal. 
-Mantener modo,esquema, hostname y certificados de la instalacion operativa;
-revisar las diferencias del plan. 
-No mezclar Direct y Nginx sin planificar una migracion. 
-Actualizar el codigo desde Git es un paso separado.
-No es necesario reiniciar DXSpider para actualizar solo las webs.
-Consultar la seccion 4.5 para el ciclo de vida de los servicios.
+Recorrido: opción principal 1/2/3, submenú 2, Access 2 (Nginx),
+Scheme 1 (HTTP) o 2 (HTTPS), puertos públicos y Public hostname.
+El hostname se pide también en HTTP. Al seleccionar ambas aplicaciones
+en una operación se solicita un hostname y, en HTTPS, un certificado
+y una clave. Los puertos distinguen las dos URL. Si desea hostnames
+diferentes, planifique por separado y revise el plan. Para HTTPS
+proporcione las rutas de certificado y clave. Revise identidad, plan y
+confirmación como en 4.1. Verifique Nginx y backends según 6.2 y 6.3.
+No exponga 7480/7481 externamente. El ejemplo supone la estructura
+sites-available/sites-enabled; otras requieren adaptación por el SYSOP.
 
-4.5. CICLO DE VIDA DE SERVICIOS Y ACTUALIZACIONES
+4.4. ACTUALIZACIÓN Y GESTIÓN DE UNA SOLA APLICACIÓN
 ---------------------------------------------------
-DXSpider, DXWeb y DXWeb Admin son tres servicios systemd separados:
+Seleccione DXWeb o DXWeb Admin. Conserve modo, esquema, hostname y
+certificados de la instalación operativa; revise diferencias del plan.
+No mezcle Direct y Nginx sin migración. Actualizar Git es un paso
+separado. No necesita reiniciar DXSpider si solo actualiza las webs.
+Consulte 4.5 para el ciclo de vida.
+Antes de actualizar, compruebe ambos servicios y respalde configuración
+y datos locales mediante su procedimiento habitual. Registre la revisión:
+  git log -1 --oneline
+Actualice según Guia_DXS_ES y la rama autorizada del nodo; este manual
+no indica cambiar de rama ni forzar git pull sobre cambios locales.
+Vuelva al menú y elija solo el componente actualizado o ambos si procede.
+Revise puertos y conserve modo y esquema. Incluso si el plan muestra
+NO CONFIG CHANGES, aplíquelo tras actualizar código para recargar los
+servicios afectados. Si estaban intencionadamente parados, seguirán
+parados. Compruebe estado y versiones. No reinicie DXSpider salvo que la
+actualización afecte también al código que tiene cargado.
+
+4.5. CICLO DE VIDA Y ACTUALIZACIONES DE SERVICIOS
+------------------------------------------------
+DXSpider, DXWeb y DXWeb Admin son tres servicios systemd independientes:
   dxspider.service
   dxweb.service
   dxweb-admin.service
-
-Cada servicio puede iniciarse, detenerse, habilitarse o deshabilitarse
-independientemente. Las funciones web que intercambian informacion con
-DXSpider necesitan que este se encuentre disponible.
-
-Actualizar los ficheros de codigo no recarga automaticamente los procesos.
-Tras una actualizacion, reiniciar los servicios afectados:
-  - Modulos Perl de DXSpider cargados por cluster.pl: dxspider.service.
-  - Codigo de DXWeb: dxweb.service.
-  - Codigo de DXWeb Admin: dxweb-admin.service.
+Cada servicio puede arrancarse, pararse, habilitarse o deshabilitarse por
+separado. Las funciones web que intercambian información con DXSpider
+requieren que esté disponible.
+Actualizar archivos no recarga los procesos en ejecución. Reinicie
+los servicios afectados:
+  - Módulos Perl cargados por cluster.pl: dxspider.service.
+  - Código DXWeb: dxweb.service.
+  - Código DXWeb Admin: dxweb-admin.service.
   - Componentes compartidos: todos los servicios que los carguen.
-
-Ejemplo de reinicio coordinado si una actualizacion de DXSpider tambien
-modifica las dos aplicaciones web (interrumpira temporalmente las
-conexiones de DXSpider y las sesiones web):
+Ejemplo de reinicio coordinado si se modifica DXSpider y ambas webs
+(interrumpirá temporalmente conexiones DX y sesiones web):
 
   systemctl restart dxspider.service
   systemctl restart dxweb.service dxweb-admin.service
   systemctl status dxspider.service dxweb.service dxweb-admin.service --no-pager
 
-Si solo cambia codigo web, no es necesario reiniciar DXSpider. Cuando
-una actualizacion afecta a los tres componentes, se recomienda reiniciar
-los tres servicios de forma coordinada. Verificar los nombres y las
-dependencias de las unidades instaladas antes de ejecutar los comandos.
-Reiniciar servicios no actualiza Git ni aplica cambios de configuracion
-del instalador.
+Si solo cambia código web, no es necesario reiniciar DXSpider. Cuando
+la actualización afecta a los tres, se recomienda reinicio coordinado.
+Verifique nombres y dependencias reales de unidades. Reiniciar no
+actualiza Git ni aplica cambios de configuración del instalador.
 
-4.6. RECOPILACION DE METRICAS (DXWEB ADMIN)
---------------------------------------------
-La recopilacion de metricas esta desactivada por defecto en DXWeb Admin.
-Para activar la recogida y almacenamiento de nuevas metricas, acceder a:
+4.6. RECOPILACIÓN DE MÉTRICAS (DXWEB ADMIN)
+------------------------------------------
+La recopilación está deshabilitada por defecto. Para activar recopilación
+y almacenamiento de nuevas métricas vaya a:
   Supervision -> System -> Metrics collection
-Activar la opcion. Desactivar la recopilacion no impide la supervision
-en vivo, las vistas administrativas ni consultar datos historicos existentes.
+Habilite la opción. Deshabilitarla no impide supervisión en vivo, vistas
+administrativas ni acceso a datos históricos existentes.
 
-5. CLOUDFLARE TURNSTILE: OBTENCION Y CONFIGURACION DE CLAVES
-------------------------------------------------------------
-Turnstile NO crea automaticamente las claves. 
-El SYSOP debe obtenerlas de Cloudflare. Este es un paso imprescindible 
-cuando la proteccion se activa. 
-Se requiere acceso a la cuenta Cloudflare correspondiente.
+4.7. CAMBIO DE CONFIGURACIÓN EXISTENTE Y MIGRACIÓN
+-------------------------------------------------
+No reinstale DXSpider para cambiar puerto, modo o TLS de las webs.
+Antes de cambiar nada, compruebe y registre:
 
-5.1. SOLICITAR LAS CLAVES
--------------------------
-  1. Abrir https://dash.cloudflare.com/ y entrar o crear cuenta.
-  2. Abrir Turnstile y crear un widget (Add widget).
-  3. Elegir el modo Managed.
-  4. Registrar los nombres de host EXACTOS por los que accederan los
-     navegadores a DXWeb y DXWeb Admin. Si comparten hostname con
-     distintos puertos, registrar el hostname; los puertos no forman
-     parte del nombre autorizado. Si son hostnames distintos, incluir
-     ambos en la configuracion del widget cuando se permita.
-  5. Para pruebas con tunel SSH y http://localhost:17380 y :17381,
-     comprobar que localhost esta autorizado en la configuracion de
-     Turnstile. 127.0.0.1 no equivale al hostname localhost.
-  6. Copiar la Site Key (publica, utilizada por el navegador) y la
-     Secret Key (privada, utilizada por el servidor para verificar).
-  7. Mantener la Secret Key fuera de capturas, tickets, repositorios,
-     logs, archivos publicos y comandos que puedan quedar en history.
+  systemctl cat dxweb.service
+  systemctl cat dxweb-admin.service
+  systemctl is-active dxweb.service dxweb-admin.service
+  systemctl is-enabled dxweb.service dxweb-admin.service
+  ss -lntp | grep -E ':(7380|7381|7480|7481|27754)\b'
 
-5.2. GUARDAR Y ACTIVAR DESDE EL MENU
-------------------------------------
-Abrir el menu principal, opcion 4 (Cloudflare Turnstile):
+Guarde unidades y drop-ins en respaldo privado; con Nginx, también su
+configuración (4.3). No comparta salidas con secretos. Registre URL y
+estado actual. Abra el menú, elija aplicación o ambas, submenú 2,
+introduzca los nuevos valores y revise el plan. Aplique solo si coincide
+con lo previsto. Registre la transacción y pruebe nuevas URL, acceso a
+DXSpider y la otra aplicación si está instalada.
+Cambio de puerto: actualice enlaces de usuarios, DNS si procede, firewall
+y proxy externo si existe. Verifique que Admin mantiene su conexión con
+DXWeb. Si hay un drop-in incompatible, resuélvalo con respaldo y revise
+otra vez el plan; no lo borre sin comprobarlo.
+Direct -> Nginx: Nginx pasa a ocupar puertos públicos y las aplicaciones
+se trasladan a 7480/7481. Compruebe conflictos, TLS y configuraciones
+ajenas antes de confirmar. Prevea interrupción del servicio.
+Nginx -> Direct: el motor rechaza Direct si detecta un sitio habilitado
+dxweb.conf o dxweb-installer.conf. No insista ni borre el sitio sin
+comprobar dependencias. El SYSOP debe respaldar, planificar la retirada
+del sitio correspondiente sin tocar sitios ajenos, validar con nginx -t
+y aplicar controladamente la configuración Nginx. Solo después repita
+el plan Direct y compruebe ambos servicios.
+Si no se garantiza migración o recuperación, cancele. No se proporciona
+migración universal automática de sitios Nginx personalizados. El rollback
+no revierte firewall, DNS, certificados externos ni modificaciones
+manuales anteriores a la transacción.
+
+5. CLOUDFLARE TURNSTILE: OBTENCIÓN Y CONFIGURACIÓN DE CLAVES
+-----------------------------------------------------------
+Turnstile NO genera claves automáticamente. Si desea habilitar la
+protección, obténgalas en Cloudflare; necesita acceso a su cuenta.
+
+5.1. OBTENCIÓN DE LAS CLAVES
+----------------------------
+  1. Abra https://dash.cloudflare.com/ e inicie sesión o cree una cuenta.
+  2. Abra Turnstile y cree un widget (Add widget).
+  3. Seleccione el modo Managed.
+  4. Registre los hostnames EXACTOS que emplearán los navegadores para
+     acceder a DXWeb y DXWeb Admin. Si comparten hostname con distintos
+     puertos, registre el hostname; el puerto no forma parte del nombre
+     autorizado. Si son distintos, incluya ambos cuando se permita.
+  5. Para pruebas con túnel SSH y http://localhost:17380 y :17381,
+     compruebe que localhost está autorizado en Turnstile. 127.0.0.1
+     no equivale al hostname localhost.
+  6. Copie Site Key (pública, navegador) y Secret Key (privada, servidor).
+  7. No incluya Secret Key en capturas, tickets, repositorios, registros,
+     archivos públicos ni comandos que permanezcan en el historial.
+
+5.2. GUARDADO Y ACTIVACIÓN DESDE EL MENÚ
+----------------------------------------
+Abra el menú principal, opción 4 (Cloudflare Turnstile):
   1. Setup instructions (instrucciones)
-  2. Show configuration status (estado)
+  2. Show configuration status (estado y acceso)
   3. Store / replace keys (guardar o sustituir claves)
-  4. Enable Turnstile (activar)
-  5. Disable Turnstile (desactivar)
+  4. Enable Turnstile (habilitar)
+  5. Disable Turnstile (deshabilitar)
   6. Back (volver)
+  7. Repair configuration access (reparar acceso, conservar claves y estado)
 
-Seleccionar 3 y confirmar. 
-Introducir Site Key y Secret Key cuando el programa lo solicite. 
-La entrada de Secret Key se oculta si se utiliza una terminal interactiva.
-Las claves se almacenan en /etc/dxweb/turnstile.json con permisos 
-restrictivos 0600; 
-la configuracion se crea inicialmente DESACTIVADA. 
-A continuacion elegir 4 para activar. 
-Elegir 2 para comprobar CONFIGURED y ENABLED.
-El script requiere root para modificar la configuracion.
+Seleccione 3, confirme e introduzca Site Key y Secret Key. En una
+terminal interactiva se oculta la entrada de Secret Key. Se guardan en
+/etc/dxweb/turnstile.json. Una configuración nueva empieza DISABLED;
+sustituir claves conserva el estado anterior. Seleccione 4 para habilitar,
+5 para deshabilitar y 2 para comprobar estado y acceso. Para modificar
+la configuración se requiere root.
 
-La configuracion es compartida por las aplicaciones que leen ese
-archivo. El menu no crea claves diferentes por aplicacion ni verifica
-por si mismo que los hostnames registrados en Cloudflare sean validos.
-Al cambiar claves o activar/desactivar, verificar si las aplicaciones
-requieren reinicio para releer la configuracion; hacerlo de manera
-controlada, sin reiniciar DXSpider.
+El directorio pertenece a root y tiene modo 0750; el archivo pertenece
+a root y tiene modo 0640, con un grupo común a los servicios web instalados.
+Con sysop:spider el propietario y grupo son root:spider. Los servicios
+pueden leer pero no modificar la configuración, salvo si se ejecutan
+como root. Otros miembros del grupo elegido también pueden leer; limite
+sus miembros a cuentas de confianza.
+La herramienta detecta User y Group efectivos de systemd, incluidos
+drop-ins, y comprueba acceso bajo las identidades Unix correspondientes.
+Usuarios distintos pueden compartir grupo; si no existe grupo común,
+la operación falla explícitamente. No relaje permisos: configure un
+grupo común de confianza o la misma identidad. DynamicUser no está
+soportado. Para archivos antiguos root:root 0600, seleccione la opción 7
+tras actualizar ambas aplicaciones: migra permisos sin cambiar claves
+ni estado. El instalador comprueba el acceso antes de arrancar servicios
+si existe la configuración predeterminada y rechaza cambios incompatibles.
+El menú gestiona la ruta compartida predeterminada. Si se ha modificado
+DXWEB_TURNSTILE_CONFIG manualmente, configure y verifique esa ruta como
+root mediante --path. Restricciones adicionales del sandbox systemd
+requieren comprobar los servicios en ejecución.
 
-5.3. COMPROBACION REAL DE TURNSTILE
------------------------------------
-Abrir las dos webs con su hostname autorizado. Comprobar que el widget
-se muestra y puede completarse. En DXWeb probar login, logout y nuevo
-login en la misma sesion; abrir una sesion nueva y comprobar la nueva
-verificacion. Probar tambien el registro publico. En DXWeb Admin,
-comprobar CAPTCHA antes del login y autorizacion administrativa
-habitual (privilegios suficientes); el CAPTCHA no otorga privilegios.
+Las aplicaciones comparten las claves. El menú no crea claves por
+aplicación ni valida los hostnames de Cloudflare. Ambas leen configuración
+bajo demanda: no es necesario reiniciar DXSpider al cambiar claves;
+pruebe con una sesión de navegador nueva. Para actualizar el código del
+lector, reinicie ambos servicios web instalados que estén activos (4.5).
+Una configuración inaccesible, incorrecta o insegura bloquea peticiones
+protegidas y el endpoint de configuración devuelve HTTP 503; solo una
+configuración realmente ausente o deshabilitada explícitamente desactiva
+CAPTCHA. La política existente de contingencia del registro público DXWeb
+es independiente: solo un fallo de transporte o HTTP 5xx clasificado
+permite una excepción limitada (un intento por IP cada 60 segundos).
+Tokens inválidos, errores de configuración y respuestas ambiguas no
+permiten esa excepción. El inicio de sesión no utiliza esa contingencia.
 
-Para diagnostico, comprobar las rutas /turnstile-config.json en cada
-servidor: deben mostrar enabled y site_key publica, NUNCA secret_key.
-Si no aparece el widget, revisar consola del navegador, carga del
-script Cloudflare, hostname autorizado y errores de inicializacion.
-Si la clave es incorrecta, no eludir el control: revisar la
-configuracion y los registros. Un HTTP 200 o WS 101 no demuestra por
-si solo que se pueda autenticar.
+5.3. COMPROBACIÓN FUNCIONAL DE TURNSTILE
+----------------------------------------
+Abra ambas webs mediante su hostname autorizado. Compruebe que aparece
+el widget y puede completarse. En DXWeb pruebe login, logout y nuevo
+login en la misma sesión; abra otra sesión y compruebe nueva verificación.
+Pruebe también el registro público. En DXWeb Admin compruebe CAPTCHA
+antes del login y autorización administrativa habitual (privilegios
+suficientes); CAPTCHA no concede privilegios.
+Para diagnosticar, consulte /turnstile-config.json en ambos servidores:
+debe mostrar enabled y site_key pública, NUNCA secret_key. Si no aparece
+el widget, revise consola del navegador, carga del script Cloudflare,
+hostname autorizado y errores de inicialización. Si la clave es incorrecta,
+no eluda el control; revise configuración y registros. HTTP 200 o WS 101
+por sí solos no demuestran que funcione la autenticación.
 
-6. VERIFICACION Y PRUEBAS DE SEGURIDAD
---------------------------------------
-En menu, elegir 1/2/3 y luego Service status. Verificar adicionalmente:
+6. COMPROBACIONES Y PRUEBAS DE SEGURIDAD
+----------------------------------------
+En el menú elija 1/2/3 y Service status. Compruebe además:
 
   systemctl is-active dxweb.service dxweb-admin.service
   systemctl show dxweb.service -p ActiveState -p MainPID
   systemctl show dxweb-admin.service -p ActiveState -p MainPID
   ss -lntp | grep -E ':(7380|7381|7480|7481)\b'
 
-Para HTTP directo (ejemplos con puertos predeterminados; sustituir por los configurados):
+En HTTP directo (puertos predeterminados; sustituya por los configurados):
+
   curl -f http://127.0.0.1:7380/software-version.json
   curl -f http://127.0.0.1:7381/software-versions.json
 
-Para Nginx, comprobar nginx -t y las URLs publicas. Probar login,
-registro, WebSocket, spots, supervision y permisos.
+Con Nginx, compruebe nginx -t y las URL públicas. Pruebe login, registro,
+WebSocket, spots, supervisión y permisos.
 
-7. RECUPERACION DESDE EL MENU
+6.1. ESTADO, ARRANQUE, PARADA Y REINICIO INDIVIDUAL
+--------------------------------------------------
+Desde el menú: seleccione 1 (DXWeb), 2 (Admin) o 3 (ambas) y Service status.
+Desde la terminal Linux:
+
+  systemctl status dxweb.service
+  systemctl status dxweb-admin.service
+
+active (running) indica proceso activo; inactive (dead), parado;
+failed, fallo. Unit not found significa que no existe o no se ha cargado
+la unidad. Pulse q para salir del visor. Para obtener solo el estado
+use systemctl is-active seguido del nombre de unidad. is-enabled informa
+si está habilitado el arranque automático.
+
+Arrancar DXWeb o Admin, respectivamente:
+  systemctl start dxweb.service
+  systemctl start dxweb-admin.service
+
+Parar DXWeb o Admin, respectivamente:
+  systemctl stop dxweb.service
+  systemctl stop dxweb-admin.service
+
+Reiniciar DXWeb o Admin, respectivamente:
+  systemctl restart dxweb.service
+  systemctl restart dxweb-admin.service
+
+Ejecute SOLO la línea del servicio que quiera gestionar; no necesita
+parar o reiniciar DXSpider. Parar o reiniciar una web puede interrumpir
+las sesiones de sus usuarios.
+
+Habilitar arranque automático:
+  systemctl enable dxweb.service
+  systemctl enable dxweb-admin.service
+
+Deshabilitar arranque automático:
+  systemctl disable dxweb.service
+  systemctl disable dxweb-admin.service
+
+Enable no equivale a start; disable no equivale a stop. Compruebe siempre
+is-active e is-enabled tras cambiar el estado. No habilite una unidad
+que no vaya a utilizar. Si el motor acaba de instalar una unidad nueva
+correctamente, no es necesario arrancarla otra vez.
+
+6.2. PRUEBAS DESDE EL NAVEGADOR
+--------------------------------
+HTTP directo con navegador en el propio servidor:
+  DXWeb:       http://127.0.0.1:7380/
+  DXWeb Admin: http://127.0.0.1:7381/
+También puede usar localhost. Desde otro equipo de la LAN, sustituya
+127.0.0.1 por la IP real DEL SERVIDOR DXSpider, no la del equipo usuario.
+Ejemplo con IP ilustrativa (sustituya por la real):
+  http://192.168.1.100:7380/
+  http://192.168.1.100:7381/
+Si hay DNS, utilice el hostname que resuelve a esa IP. Con HTTPS utilice
+el hostname certificado y el esquema https.
+Nginx HTTP, ejemplo con un hostname para ambas aplicaciones:
+  http://cluster.example.com:7380/
+  http://cluster.example.com:7381/
+Nginx HTTPS:
+  https://cluster.example.com:7380/
+  https://cluster.example.com:7381/
+Los nombres example.com son ilustrativos, no servidores reales. Use
+hostname y puertos públicos del menú. No omita puerto salvo si es el
+estándar del esquema (80/443). Desde otro equipo, localhost se refiere
+a ESE equipo, no al servidor. No use 7480/7481 desde Internet.
+
+6.3. PRUEBAS CON CURL
+----------------------
+Ejecute primero en el servidor (HTTP directo, puertos habituales):
+
+  curl --max-time 10 -sS -o /dev/null -w 'DXWeb: %{http_code}\n' http://127.0.0.1:7380/
+  curl --max-time 10 -sS -o /dev/null -w 'Admin: %{http_code}\n' http://127.0.0.1:7381/
+
+Son peticiones GET; -o /dev/null descarta HTML y -w muestra código HTTP.
+--max-time limita la espera. Para inspeccionar cabeceras sin depender
+de que la aplicación admita HEAD:
+  curl --max-time 10 -sS -D - -o /dev/null http://127.0.0.1:7380/
+Compruebe rutas JSON de versión:
+  curl --max-time 10 -fsS http://127.0.0.1:7380/software-version.json
+  curl --max-time 10 -fsS http://127.0.0.1:7381/admin-version.json
+  curl --max-time 10 -fsS http://127.0.0.1:7381/software-versions.json
+Con Nginx, primero compruebe el backend desde el servidor:
+  curl --max-time 10 -fsS http://127.0.0.1:7480/software-version.json
+  curl --max-time 10 -fsS http://127.0.0.1:7481/admin-version.json
+  nginx -t
+Después pruebe la URL pública real. Ejemplo HTTP:
+  curl --max-time 10 -fsS http://cluster.example.com:7380/software-version.json
+  curl --max-time 10 -fsS http://cluster.example.com:7381/admin-version.json
+Para HTTPS (directo o Nginx), cambie http por https y use el hostname
+cubierto por el certificado. No use -k como solución a errores TLS.
+Repita desde el equipo cliente para verificar acceso remoto. Sustituya
+puertos públicos por los realmente configurados.
+
+Interpretación general:
+  200     Respuesta HTTP correcta; no prueba conectividad del clúster.
+  301/302 Redirección: comprobar Location y destino esperado.
+  401/403 Autenticación o acceso restringido: revisar permisos.
+  404     Ruta inexistente o sitio incorrecto: comprobar URL.
+  502/504 Nginx no obtiene respuesta válida/a tiempo del backend.
+  000     curl no recibió respuesta HTTP: leer el error.
+  Connection refused: comprobar listener, puerto y posibles rechazos.
+  Timeout: comprobar rutas, firewall y respuesta del servicio.
+  Error TLS: revisar hostname, fechas, certificado y confianza.
+
+6.4. COMPROBACIÓN FUNCIONAL Y LISTA DE VERIFICACIÓN
+--------------------------------------------------
+Un proceso activo y HTTP 200 son condiciones útiles pero insuficientes.
+  A. Compruebe DXSpider activo y listener accesible desde aplicaciones.
+     No pruebe 27754 con un navegador HTTP.
+  B. Abra DXWeb, compruebe carga y recepción de spots cuando haya tráfico.
+     Pruebe login/logout con una cuenta válida.
+  C. Abra Admin, autentíquese con privilegios administrativos y compruebe
+     que la supervisión refleja datos del nodo.
+  D. Si no hay tráfico, no confunda ausencia de spots con fallo;
+     compruebe otras funciones en vivo y registros de conexión.
+  E. En las herramientas de desarrollador del navegador compruebe red
+     y errores WebSocket; HTTP 101 no demuestra autenticación.
+  F. Si Turnstile está habilitado, haga las pruebas de 5.3.
+  G. Revise estado, puertos, versiones y logs de ambos servicios.
+  H. Compruebe desde el equipo que realmente utilizará la web.
+No realice registros de prueba ni comandos que cambien datos reales
+sin una cuenta de prueba y autorización del SYSOP.
+
+7. RECUPERACIÓN DESDE EL MENÚ
 -----------------------------
 Las transacciones se guardan normalmente en:
   /var/backups/dxweb-installer/
+En el menú principal elija 5 Rollback. Introduzca la ruta absoluta de la
+transacción que contiene manifest.json. Primero se presenta el plan de
+recuperación; después se pide confirmación para aplicarlo. No revierta
+sin inspeccionar el plan.
+Rollback restaura configuración y estado de servicios; NO cambia revisión
+Git. Al revertir primera instalación pueden desaparecer las unidades
+(LoadState=not-found, ActiveState=inactive). El motor crea checkpoint de
+seguridad y usa parada acotada. No repita rollback a ciegas ni restaure
+unidades manualmente sin revisar estado y registros. No borre bases de
+datos, filtros, certificados ni configuración local para recuperar.
+Localice transacciones disponibles:
+  ls -lt /var/backups/dxweb-installer/
+Cada directorio identifica una operación. Seleccione la correcta, no
+necesariamente la más reciente. Examine manifest.json localmente; no
+publique contenido privado. Tras recuperar, repita sección 6. Si una
+actualización de código es incompatible, la recuperación Git es separada.
+Turnstile se gestiona independientemente de las transacciones de unidades;
+compruebe opción 2 y, si procede, opción 7 después de recuperar identidad.
 
-En el menu principal seleccionar 5 Rollback. Introducir la ruta
-absoluta de la transaccion que contiene manifest.json. El menu
-presenta primero el plan de recuperacion; solo despues solicita
-confirmacion para aplicar. No revertir sin inspeccionar el plan.
-
-El rollback restaura configuracion y estado de servicios, NO cambia
-la revision Git del codigo. Si se revierte la primera instalacion,
-las unidades pueden quedar ausentes. El motor crea un checkpoint de
-seguridad y usa parada acotada. No repetir rollback a ciegas.
-No borrar bases de datos, filtros ni certificados para recuperar.
-
-8. REFERENCIA TECNICA: MODOS, PUERTOS Y CONFIGURACION
------------------------------------------------------
+8. REFERENCIA TÉCNICA: MODOS, PUERTOS Y CONFIGURACIÓN
+----------------------------------------------------
 8.1. MODOS Y PUERTOS
 --------------------
-La tabla utiliza los puertos publicos predeterminados, personalizables.
-
-
   Modo                 DXWeb          Admin          DXSpider IntMsg
-  -------------------  -------------- -------------- ---------------
-  DIRECTO HTTP         0.0.0.0:7380   0.0.0.0:7381   127.0.0.1:27754
-  NGINX, backend HTTP  127.0.0.1:7480 127.0.0.1:7481 127.0.0.1:27754
-  NGINX, publico       puerto 7380    puerto 7381    no publicado
+  Directo HTTP         0.0.0.0:7380   0.0.0.0:7381   127.0.0.1:27754
+  Nginx, backend HTTP  127.0.0.1:7480 127.0.0.1:7481 127.0.0.1:27754
+  Nginx, público       puerto 7380    puerto 7381    no publicado
 
-En modo directo, HTTPS configura TLS en las aplicaciones.
-En modo Nginx, HTTPS configura TLS en el proxy, mientras
-las aplicaciones siguen atendiendo HTTP en loopback.
+En Direct, HTTPS configura TLS en las aplicaciones. En Nginx, HTTPS
+configura TLS en el proxy y las aplicaciones mantienen HTTP en loopback.
+27754 no es un puerto de navegador. Predeterminado: 127.0.0.1:27754.
+Una actualización conserva DXS_HOST y DXS_PORT de las unidades existentes.
 
-El puerto 27754 no es un puerto para navegadores.
-El valor predeterminado es 127.0.0.1:27754. Una actualizacion
-conserva DXS_HOST y DXS_PORT de las unidades existentes.
-
-8.2. VARIABLES DE CONFIGURACION Y PUERTOS
+8.2. VARIABLES DE CONFIGURACIÓN Y PUERTOS
 -----------------------------------------
+Estas variables se establecen mediante Environment= en unidades systemd.
+El motor las genera según el modo; no necesita editarlas manualmente
+si utiliza el instalador.
 
-Las variables siguientes se establecen como Environment= en las
-unidades systemd. El gestor las genera segun el modo seleccionado.
-No es necesario editarlas a mano si se utiliza el instalador.
-
-  Variable              Aplicacion       Funcion
+  Variable              Aplicación       Función
   --------------------  ---------------  -----------------------------
-  DXS_HOST              Ambas            Host del listener IntMsg
-  DXS_PORT              Ambas            Puerto del listener IntMsg
-  HTTP_HOST             DXWeb            Direccion de escucha HTTP
+  DXS_HOST              Ambas            Host listener IntMsg
+  DXS_PORT              Ambas            Puerto listener IntMsg
+  HTTP_HOST             DXWeb            Dirección de escucha HTTP
   HTTP_PORT             DXWeb            Puerto de escucha HTTP
-  DXWEB_HOST            DXWeb Admin      Direccion de escucha Admin
-  DXWEB_PORT            DXWeb Admin      Puerto de escucha Admin
-  DXWEB_CLIENT_PORT     DXWeb Admin      Puerto del backend DXWeb
-  DXWEB_CLIENT_HOST     DXWeb Admin      Host de conexion con DXWeb
-  DXWEB_CLIENT_SCHEME   DXWeb Admin      Esquema de conexion DXWeb
-  DXWEB_SCHEME          Ambas            Esquema HTTP o HTTPS
-  MOJO_REVERSE_PROXY    Ambas            Confianza en proxy HTTP
-  DXSPIDER_ROOT         Ambas            Ruta del arbol DXSpider
+  DXWEB_HOST            DXWeb Admin      Dirección escucha Admin
+  DXWEB_PORT            DXWeb Admin      Puerto escucha Admin
+  DXWEB_CLIENT_PORT     DXWeb Admin      Puerto backend DXWeb
+  DXWEB_CLIENT_HOST     DXWeb Admin      Host de conexión a DXWeb
+  DXWEB_CLIENT_SCHEME   DXWeb Admin      Esquema conexión DXWeb
+  DXWEB_SCHEME          Ambas            Esquema HTTP/HTTPS
+  MOJO_REVERSE_PROXY    Ambas            Confianza proxy HTTP
+  DXSPIDER_ROOT         Ambas            Ruta árbol DXSpider
   DXWEB_TLS_CERT        Ambas            Certificado TLS directo
-  DXWEB_TLS_KEY         Ambas            Clave privada TLS directa
+  DXWEB_TLS_KEY         Ambas            Clave privada TLS directo
 
-Valores habituales para una instalacion nueva:
+Valores habituales en instalación nueva:
+  Variable              Directo HTTP      Con Nginx
+  --------------------  ----------------  -----------------------------
+  DXS_HOST              127.0.0.1         127.0.0.1
+  DXS_PORT              27754             27754
+  HTTP_HOST             0.0.0.0           127.0.0.1
+  HTTP_PORT             7380              7480
+  DXWEB_HOST            0.0.0.0           127.0.0.1
+  DXWEB_PORT            7381              7481
+  DXWEB_CLIENT_PORT     7380              7480
+  MOJO_REVERSE_PROXY    0                 1
 
-  Variable              Directo HTTP     Con Nginx
-  --------------------  ---------------  -----------------------------
-  DXS_HOST              127.0.0.1        127.0.0.1
-  DXS_PORT              27754            27754
-  HTTP_HOST             0.0.0.0          127.0.0.1
-  HTTP_PORT             7380             7480
-  DXWEB_HOST            0.0.0.0          127.0.0.1
-  DXWEB_PORT            7381             7481
-  DXWEB_CLIENT_PORT     7380             7480
-  MOJO_REVERSE_PROXY    0                1
-
-DXS_HOST y DXS_PORT identifican el servicio IntMsg de DXSpider,
-no el acceso HTTP del navegador. En una actualizacion, el gestor
-conserva sus valores si ya figuran en las unidades instaladas.
-
-HTTP_HOST y HTTP_PORT corresponden exclusivamente a DXWeb.
-DXWEB_HOST y DXWEB_PORT corresponden a DXWeb Admin. La variable
-DXWEB_CLIENT_PORT indica a Admin el puerto del backend DXWeb;
-no debe confundirse con el puerto publico del proxy.
-
-DXWEB_CLIENT_HOST y DXWEB_CLIENT_SCHEME se generan segun el modo
-y el esquema elegidos. En modo Nginx, las aplicaciones escuchan
-por HTTP en loopback, aunque el acceso publico utilice HTTPS.
-
-MOJO_REVERSE_PROXY=0 corresponde al acceso directo y el valor 1
-al acceso a traves de un proxy HTTP de confianza. Para una
-configuracion manual, validar las cabeceras del proxy y la IP
-real del cliente frente a la configuracion Nginx instalada. No activar esta confianza ante clientes directos.
-
-DXWEB_TLS_CERT y DXWEB_TLS_KEY solo se incorporan cuando las
-aplicaciones sirven HTTPS directamente. Con Nginx, el certificado
-y la clave se configuran en el proxy, no en los backends HTTP.
-
-Para comprobar los valores realmente instalados:
-
+DXS_HOST y DXS_PORT identifican IntMsg de DXSpider, no el acceso HTTP del
+navegador. Al actualizar, el motor conserva los valores existentes.
+HTTP_HOST y HTTP_PORT son exclusivos de DXWeb. DXWEB_HOST y DXWEB_PORT
+son de Admin. DXWEB_CLIENT_PORT indica a Admin el puerto backend de
+DXWeb, no el puerto público del proxy. DXWEB_CLIENT_HOST y
+DXWEB_CLIENT_SCHEME se generan según modo y esquema. Con Nginx, las webs
+escuchan HTTP en loopback aunque el acceso público use HTTPS.
+MOJO_REVERSE_PROXY=0 corresponde a acceso directo; 1, a través de proxy
+HTTP de confianza. En configuración manual, valide cabeceras de proxy
+e IP real de cliente frente a Nginx instalado. No confíe en clientes
+directos. DXWEB_TLS_CERT y DXWEB_TLS_KEY solo se incluyen cuando las webs
+sirven HTTPS directamente. Con Nginx, configure certificado y clave en
+el proxy, no en backends HTTP.
+Para comprobar los valores reales instalados:
   systemctl cat dxweb.service
   systemctl cat dxweb-admin.service
+Los ejemplos describen instalación nueva; las unidades existentes pueden
+conservar otros valores locales.
 
-Los ejemplos anteriores describen instalaciones nuevas. Las
-unidades existentes pueden conservar valores locales distintos.
+8.3. DIRECCIONES DE ESCUCHA Y DE ACCESO
+--------------------------------------
+0.0.0.0 significa escucha en todas las interfaces IPv4 del servidor.
+No es la dirección IP que identifica a un servidor remoto. 127.0.0.1 es
+loopback IPv4, accesible desde el mismo host. localhost suele resolver a
+127.0.0.1 y/o ::1; si solo hay escucha IPv4 y localhost falla, pruebe
+127.0.0.1. La IP de red del servidor identifica una interfaz concreta.
+Para localizar direcciones disponibles:
+  ip -4 addr show
+En modo directo, el motor genera 0.0.0.0. Por ello 127.0.0.1 y localhost
+suelen funcionar desde el servidor; desde otro equipo puede utilizarse
+IP o DNS del servidor si la red lo permite. En algunos sistemas Linux
+también funciona localmente http://0.0.0.0:7380/ o http://0.0.0.0:7381/;
+no es una URL portable ni recomendada: use 127.0.0.1 o localhost.
+En Nginx, backends escuchan en 127.0.0.1 y navegador usa puerto público.
+Ejemplo directo:
+  LISTEN ... 0.0.0.0:7380
+  LISTEN ... 0.0.0.0:7381
+  LISTEN ... 127.0.0.1:27754
+En pruebas anteriores, el SYSOP verificó MOJO_REVERSE_PROXY=0 y acceso
+local con 127.0.0.1, localhost y 0.0.0.0. Esto no prueba acceso remoto.
+DXWEB_CLIENT_HOST=127.0.0.1 indica a Admin dónde busca DXWeb; no restringe
+el acceso del navegador a Admin. DXS_HOST=127.0.0.1 indica el destino
+técnico DXSpider, tampoco la escucha web. Cambiar una variable no equivale
+a cambiar las demás. MOJO_REVERSE_PROXY=1 no arranca Nginx ni cambia
+puertos por sí mismo.
 
-9. REGISTROS Y DIAGNOSTICO
+9. REGISTROS Y DIAGNÓSTICO
 --------------------------
-
   journalctl -u dxweb.service -n 100 --no-pager
   journalctl -u dxweb-admin.service -n 100 --no-pager
   systemctl status dxweb.service --no-pager
   systemctl status dxweb-admin.service --no-pager
-
-Con Nginx, comprobar ademas:
-
+Con Nginx:
   nginx -t
   journalctl -u nginx.service -n 100 --no-pager
+Si se detecta un sitio Nginx incompatible, no borre su configuración;
+prepare migración con respaldo. Si aparece NO CONFIG CHANGES, aún puede
+necesitar aplicar instalación desde el menú tras actualizar Git.
+Para seguir mensajes en tiempo real en otra terminal:
+  journalctl -u dxweb.service -f
+  journalctl -u dxweb-admin.service -f
+Ctrl+C termina el visor, no los servicios.
+Orden recomendado de diagnóstico:
+  1. Servicio fallido: journalctl, rutas, cuentas, permisos,
+     dependencias Perl y certificados cuando proceda.
+  2. Activo sin acceso local: ss, puerto, esquema HTTP/HTTPS y curl;
+     revisar conflictos y drop-ins systemd.
+  3. Acceso local correcto, remoto fallido: IP, DNS, firewall y rutas
+     antes de reinstalar nada.
+  4. Nginx devuelve 502/504: nginx -t, logs y curl a backends 7480/7481
+     desde el propio servidor.
+  5. Página carga sin datos: DXSpider, IntMsg y WebSocket; revisar logs.
+     No confundir HTTP con la conexión del protocolo WebCluster.
+  6. Login falla: credenciales, privilegios y Turnstile si habilitado.
+     No desactive controles para ocultar el problema.
+No cambie permisos masivamente, reinstale ni borre como primer paso.
+Conserve los errores y diagnostique la causa.
 
-Si el gestor detecta un sitio Nginx incompatible, no borrar la
-configuracion existente. Preparar una migracion con respaldo previo.
-Si aparece NO CONFIG CHANGES, puede seguir siendo necesario aplicar la instalacion desde el menu tras actualizar el codigo Git.
-
-10. EJEMPLOS TECNICOS DE SYSTEMD
+10. EJEMPLOS TÉCNICOS DE SYSTEMD
 --------------------------------
-
-Se pueden distribuir cuatro ejemplos independientes:
-
+Se distribuyen cuatro ejemplos independientes:
   dxweb.service.example
   dxweb-admin.service.example
   dxweb.service.nginx.example
   dxweb-admin.service.nginx.example
-
-Son referencias para pruebas manuales, NO pasos de instalacion.
-El gestor genera directamente las unidades instaladas y conserva
-algunas opciones locales preexistentes. Por ello los ejemplos deben
-representar una instalacion nueva, con sysop:spider, /spider como
-ruta real y DXS_HOST=127.0.0.1, DXS_PORT=27754. Si /spider es un
-enlace simbolico, el gestor usa la ruta fisica resuelta; los ejemplos
-requieren ajustar esa ruta antes de una instalacion manual.
-
-Los ejemplos ya estan incluidos en /spider/dxweb/examples/.
-Comprobar sus valores frente al generador de unidades y la
-configuracion local antes de utilizarlos manualmente. No sustituir una unidad operativa
-por un ejemplo sin respaldo y sin comprobar sus diferencias.
+Son referencias para pruebas manuales, NO pasos de instalación. El motor
+crea directamente las unidades y conserva algunas opciones locales
+previas. Representan una instalación nueva con sysop:spider, /spider
+como ruta física y DXS_HOST=127.0.0.1, DXS_PORT=27754. Si /spider es un
+enlace simbólico, el motor usa la ruta física resuelta; ajuste esa ruta
+antes de usar los ejemplos manualmente. Están incluidos en
+/spider/dxweb/examples/. Compruebe sus valores frente al generador y
+configuración local antes de utilizarlos manualmente. No sustituya una
+unidad operativa por un ejemplo sin respaldo y revisión de diferencias.
 
 11. LIMITACIONES Y SEGURIDAD
-----------------------------
+-----------------------------
+Se recomienda HTTPS siempre que DXWeb o DXWeb Admin estén accesibles
+por Internet o redes públicas. Es especialmente importante para Admin,
+que proporciona funciones administrativas y exige autenticación. HTTP
+sin cifrado debe reservarse para redes de confianza o pruebas controladas.
+Nginx es un ejemplo de configuración, sin garantía de compatibilidad
+universal; proxies externos, subrutas y certificados requieren validación
+separada. No cambie recursivamente propietario o permisos de /spider
+para resolver problemas de acceso. La instalación no requiere detener
+ni reinstalar DXSpider. No use este manual para gestionar otros proyectos.
 
-Se recomienda utilizar HTTPS siempre que DXWeb o DXWeb Admin
-sean accesibles desde Internet o desde redes publicas.
+11.1. FIREWALL, RED Y RESPONSABILIDADES DEL SYSOP
+-------------------------------------------------
+Firewall del host, routers, NAT, restricciones del proveedor y otras
+políticas de red pueden impedir acceso aunque un servicio esté activo
+y responda localmente. El SYSOP debe configurar y mantener esas reglas;
+no se proporciona política universal. En modo directo, permita solo los
+puertos públicos necesarios (normalmente TCP 7380/7381). En Nginx,
+solo los puertos públicos del proxy que deban ser accesibles. No exponga
+7480/7481 ni listener técnico 27754 a redes no confiables. Restrinja
+Admin a redes y usuarios autorizados. No abra todos los puertos ni
+deshabilite firewall para probar. Escuchar en 0.0.0.0 no implica que todos
+los equipos puedan conectar: depende de la red y sus reglas. Si curl
+funciona en el servidor pero no en cliente, compruebe ruta de red y
+reglas antes de cambiar la instalación. DNS, certificados, renovaciones,
+permisos, exposición de servicios y variantes de configuración son
+responsabilidad del SYSOP. No comparta claves privadas ni secretos Turnstile.
 
-Esta recomendacion es especialmente importante para DXWeb
-Admin, ya que permite acceder a funciones administrativas
-y requiere autenticacion.
 
-HTTP sin cifrado debe reservarse para redes locales de
-confianza o entornos de pruebas controlados.
+A. REFERENCIA TÉCNICA DEL MOTOR (NO ES EL PROCEDIMIENTO NORMAL)
+--------------------------------------------------------------
+Se conservan los ejemplos de argumentos de la edición anterior para
+entender la operación interna y diagnosticar el motor. El procedimiento
+normal del SYSOP sigue siendo el menú (secciones 3, 4 y 7). No ejecute
+un comando --apply sin revisar antes el plan; los ejemplos de hostname,
+certificados, identidades y transacciones deben adaptarse al nodo real.
+--components dxweb o --components admin seleccionan una sola aplicación;
+--components both selecciona ambas. La instalación no requiere copiar
+manualmente archivos .service.
 
-El soporte de Nginx se proporciona como ejemplo de
-configuracion, sin garantia de compatibilidad para todos
-los escenarios. Los proxies externos, las subrutas y los
-certificados deben validarse por separado.
+  perl dxweb/dxweb-manager.pl --action plan \
+    --root /spider --components both --mode direct \
+    --scheme http --user sysop --group spider
 
-No modificar recursivamente propietarios o permisos de
-/spider para resolver problemas de acceso.
+  perl dxweb/dxweb-manager.pl --action install \
+    --root /spider --components both --mode direct \
+    --scheme http --user sysop --group spider --apply
 
-La instalacion no requiere detener ni reinstalar DXSpider.
-No usar este manual para administrar otros proyectos del nodo.
+  perl dxweb/dxweb-manager.pl --action plan \
+    --root /spider --components both --mode nginx \
+    --scheme http --hostname web.example.net \
+    --user sysop --group spider
+
+  perl dxweb/dxweb-manager.pl --action install \
+    --root /spider --components both --mode nginx \
+    --scheme http --hostname web.example.net \
+    --user sysop --group spider --apply
+
+  perl dxweb/dxweb-manager.pl --action plan \
+    --root /spider --components both --mode nginx \
+    --scheme https --hostname web.example.net \
+    --cert /etc/ssl/dxweb/fullchain.pem \
+    --key /etc/ssl/dxweb/privkey.pem \
+    --user sysop --group spider
+
+  perl dxweb/dxweb-manager.pl --action install \
+    --root /spider --components both --mode nginx \
+    --scheme https --hostname web.example.net \
+    --cert /etc/ssl/dxweb/fullchain.pem \
+    --key /etc/ssl/dxweb/privkey.pem \
+    --user sysop --group spider --apply
+
+  perl dxweb/dxweb-manager.pl --action rollback \
+    --backup /var/backups/dxweb-installer/TRANSACCION
+
+  perl dxweb/dxweb-manager.pl --action rollback \
+    --backup /var/backups/dxweb-installer/TRANSACCION --apply
+
+B. ANTECEDENTES DE VALIDACIÓN
+------------------------------
+En la revisión histórica del 27 de octubre de 2026 se inspeccionó el
+motor v0.49 y se documentaron pruebas previas de instalación y actualización
+directas, rollback inicial de ambas webs y 13 pruebas de regresión. No
+se revalidaron entonces Nginx, TLS ni los diagramas. Esta información
+histórica no certifica el estado operativo de la versión actual.
+La revisión actual normaliza ambos manuales y corrige el acceso a
+Turnstile. Las pruebas de permisos se realizan con identidades Unix;
+la comprobación de extremo a extremo con systemd, Cloudflare y navegador
+corresponde a la instalación real (secciones 5 y 6).

@@ -2455,16 +2455,9 @@ sub _pc92_k_preflight
     return 'invalid node' if _pc92_acd_wire_object($node, 1);
     return 'invalid node count' unless defined $pc->[5] && $pc->[5] =~ /\A[0-9]+\z/;
     return 'invalid user count' unless defined $pc->[6] && $pc->[6] =~ /\A[0-9]+\z/;
-    # The K address field is optional. When present, allow any syntactically
-    # valid IPv4/IPv6 or a conventional localhost name; do not impose public-IP
-    # policy. A trailing branch/build descriptor is optional.
+    # The separate K address is advisory: diagnose it only after admission.
+    # Keep every other wire-format gate unchanged.
     return 'invalid field count' if @$pc > 10;
-    if (@$pc >= 9) {
-        my $ip = $pc->[7];
-        # Empty IP is legitimate in historical K packets, even with branch metadata.
-        return 'invalid K IP' if defined($ip) && length($ip)
-            && !(is_ipaddr($ip) || $ip =~ /\A(?:localhost|localhost\.localdomain)\z/i);
-    }
     if (@$pc == 10) {
         return 'invalid K metadata' unless defined $pc->[8]
             && length $pc->[8] && $pc->[8] !~ /\s/;
@@ -2936,7 +2929,7 @@ sub _pc92_acd_guarded
             my %field = (
                 'invalid origin' => 1, 'invalid id' => 2,
                 'invalid node' => 4, 'invalid node count' => 5,
-                'invalid user count' => 6, 'invalid K IP' => 7,
+                'invalid user count' => 6,
                 'invalid K metadata' => 8, 'invalid hops' => $#$pc,
             );
             my $bad = exists $field{$reason} ? $pc->[$field{$reason}] : undef;
@@ -3559,6 +3552,18 @@ sub _pc92_handle_92_original
 				}
 				$user->put if $changed;
 				$parent->K(1); # mark this as come in on a K
+			}
+			# Report only admitted K packets, never duplicates or rejected frames.
+			if (@$pc == 8) {
+				LogDbg('err', "PC92 K protocol error: origin=$pcall peer=$self->{call} id=$t missing IP field version=$version build=$build (metadata accepted)");
+			} elsif (@$pc >= 9) {
+				my $ip = $pc->[7];
+				if (defined($ip) && length($ip)
+				    && !(is_ipaddr($ip) || $ip =~ /\A(?:localhost|localhost\.localdomain)\z/i)) {
+					my $safe = $ip;
+					$safe =~ s/([^\x21-\x7e])/sprintf('\\x%02X', ord($1))/ge;
+					LogDbg('err', "PC92 K invalid IP: origin=$pcall peer=$self->{call} id=$t ip=$safe version=$version build=$build (metadata accepted)");
+				}
 			}
 			dbg("ROUTE: reset obscount on $call now " . $parent->obscount) if isdbg('obscount');
 		}
