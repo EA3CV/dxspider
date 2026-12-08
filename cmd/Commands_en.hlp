@@ -2468,30 +2468,52 @@ latter in more important to you with, for example, FT4/8 spots).
 === 0^SHOW/ANNOUNCE [<n>][<from>-<to>][<call>] ...^Show log of announces
 Show announcements that have come in.
 
-=== 1^SHOW/BADDX^Show all the bad dx calls in the system
-Display all the bad dx callsigns in the system, see SET/BADDX
-for more information.
+=== 6^SHOW/BADDX [<string>]^Show active bad DX callsigns
+Without an argument, list all active entries in alphabetical order.
+With <string>, search for a literal substring, ignoring case.
+The stored timestamps are shown in UTC. Long output uses the normal
+DXSpider pager: press Enter to continue or A to abort (SET/PAGE 0
+disables paging). See SET/BADDX for more information.
 
-=== 1^SHOW/BADNODE^Show all the bad nodes in the system
-Display all the bad node callsigns in the system, see SET/BADNODE
-for more information.
+  SH/BADDX
+  SH/BADDX EA3
 
-=== 1^SHOW/BADSPOTTER^Show all the bad spotters in the system
-Display all the bad spotter's callsigns in the system, see SET/BADSPOTTER
-for more information.
+=== 6^SHOW/BADNODE [<string>]^Show active bad nodes
+Without an argument, list all active entries in alphabetical order.
+With <string>, search for a literal substring, ignoring case.
+The stored timestamps are shown in UTC. Long output uses the normal
+DXSpider pager: press Enter to continue or A to abort (SET/PAGE 0
+disables paging). See SET/BADNODE for more information.
 
-=== 6^SHOW/BADWORD^Show all the bad words in the system
-=== 6^SHOW/BADWORD full^Show all badwords with their Regex
-=== 6^SHOW/BADWORD <word> ...^Show all badwords with their Regex
-Display all the bad words in the system, see SET/BADWORD
-for more information.
+  SH/BADNODE
+  SH/BADNODE EA3
 
-The first form shows all the base words that are stored in a simple list.
+=== 6^SHOW/BADSPOTTER [<string>]^Show active bad spotters
+Without an argument, list all active entries in alphabetical order.
+With <string>, search for a literal substring, ignoring case.
+The stored timestamps are shown in UTC. Long output uses the normal
+DXSpider pager: press Enter to continue or A to abort (SET/PAGE 0
+disables paging). See SET/BADSPOTTER for more information.
 
-The second form list all words with their associated perl regex.
+  SH/BADSPOTTER
+  SH/BADSPOTTER EA3
 
-The third form shows just the regexes for the words asked for. If no
-answer for a word is given then it is not defined.
+=== 6^SHOW/BADWORD [<string>]^Show active badword rules
+=== 6^SHOW/BADWORD LIST [<page>]^Show active badword rules
+=== 6^SHOW/BADWORD FIND <string>^Show active badword rules
+=== 6^SHOW/BADWORD TEST <text>^Show active badword rules
+Without an argument (or with LIST), show all active rules alphabetically.
+LIST <page> selects 100 rules per numbered page.
+A plain <string> searches the rule names by literal substring, ignoring
+case, and also shows the text matching diagnostic for compatibility.
+FIND <string> shows only literal matches; use it for reserved keywords.
+TEST <text> shows only the text matching diagnostic.
+Long output uses the normal DXSpider pager:
+press Enter to continue or A to abort (SET/PAGE 0 disables paging).
+See SET/BADWORD for more information.
+
+  SH/BADWORD
+  SH/BADWORD FIND ABC
 
 === 0^SHOW/BANDS [band|region names]^Show the list of bands and regions
 Display the bands and regions (collections of bands) known to

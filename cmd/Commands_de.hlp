@@ -1596,17 +1596,51 @@ den Sysop schicken kann.
 === 0^SET/WX^Erlaubt WX Nachrichten
 === 0^UNSET/WX^Stoppt WX Nachrichten
 
-=== 1^SHOW/BADDX^Zeigt alle bad dx calls im System
-Siehe SET/BADDX fuer mehr details.
+=== 6^SHOW/BADDX [<Zeichenfolge>]^Zeigt aktive gesperrte DX-Rufzeichen
+Ohne Argument werden alle aktiven Eintraege alphabetisch angezeigt.
+Mit <Zeichenfolge> wird nach einer woertlichen Teilzeichenfolge gesucht,
+ohne Beachtung der Gross-/Kleinschreibung. Zeitangaben sind in UTC.
+Lange Ausgaben nutzen die DXSpider-Seitenanzeige: Enter zum Fortsetzen,
+A zum Abbrechen (SET/PAGE 0 deaktiviert sie). Siehe SET/BADDX.
 
-=== 1^SHOW/BADNODE^Zeigt alle bad nodes im System
-Siehe SET/BADNODE fuer mehr details.
+  SH/BADDX
+  SH/BADDX EA3
 
-=== 1^SHOW/BADSPOTTER^Zeigt alle bad spotters im System
-Siehe SET/BADSPOTTER fuer mehr details.
+=== 6^SHOW/BADNODE [<Zeichenfolge>]^Zeigt aktive gesperrte Nodes
+Ohne Argument werden alle aktiven Eintraege alphabetisch angezeigt.
+Mit <Zeichenfolge> wird nach einer woertlichen Teilzeichenfolge gesucht,
+ohne Beachtung der Gross-/Kleinschreibung. Zeitangaben sind in UTC.
+Lange Ausgaben nutzen die DXSpider-Seitenanzeige: Enter zum Fortsetzen,
+A zum Abbrechen (SET/PAGE 0 deaktiviert sie). Siehe SET/BADNODE.
 
-=== 1^SHOW/BADWORD^Zeigt alle bad words im System
-Siehe SET/BADWORD fuer mehr details.
+  SH/BADNODE
+  SH/BADNODE EA3
+
+=== 6^SHOW/BADSPOTTER [<Zeichenfolge>]^Zeigt aktive gesperrte Spotter
+Ohne Argument werden alle aktiven Eintraege alphabetisch angezeigt.
+Mit <Zeichenfolge> wird nach einer woertlichen Teilzeichenfolge gesucht,
+ohne Beachtung der Gross-/Kleinschreibung. Zeitangaben sind in UTC.
+Lange Ausgaben nutzen die DXSpider-Seitenanzeige: Enter zum Fortsetzen,
+A zum Abbrechen (SET/PAGE 0 deaktiviert sie). Siehe SET/BADSPOTTER.
+
+  SH/BADSPOTTER
+  SH/BADSPOTTER EA3
+
+=== 6^SHOW/BADWORD [<Zeichenfolge>]^Zeigt aktive Badword-Regeln
+=== 6^SHOW/BADWORD LIST [<Seite>]^Zeigt aktive Badword-Regeln
+=== 6^SHOW/BADWORD FIND <Zeichenfolge>^Zeigt aktive Badword-Regeln
+=== 6^SHOW/BADWORD TEST <Text>^Zeigt aktive Badword-Regeln
+Ohne Argument (oder mit LIST) werden alle aktiven Regeln alphabetisch gezeigt.
+LIST <Seite> zeigt 100 Regeln pro nummerierter Seite.
+Eine <Zeichenfolge> sucht woertliche Teilzeichenfolgen ohne Beachtung
+ der Gross-/Kleinschreibung und zeigt auch die Textdiagnose.
+FIND <Zeichenfolge> sucht nur woertlich, auch nach reservierten Woertern.
+TEST <Text> zeigt nur die Textdiagnose.
+Lange Ausgaben nutzen die DXSpider-Seitenanzeige: Enter zum Fortsetzen,
+A zum Abbrechen (SET/PAGE 0 deaktiviert sie). Siehe SET/BADWORD.
+
+  SH/BADWORD
+  SH/BADWORD FIND ABC
 
 === 0^SHOW/CONFIGURATION [<node>]^Zeigt alle Nodes und Users sichtbar
 Zeigt alle Nodes und User die sichtbar sind und wo sie connectet sind.

@@ -294,6 +294,52 @@ sub show
 }
 
 
+# Administrative display of the effective in-memory list. The legacy show()
+# interface and all mutation and matching paths remain unchanged.
+sub show_entries
+{
+    my ($self, $priv, $dxchan, $query) = @_;
+    return (1, $dxchan->msg('e5')) unless $dxchan->priv >= $priv;
+    $query //= '';
+    $query =~ s/^\s+|\s+$//g;
+    my $needle = uc $query;
+    my @all = sort grep { $_ ne 'name' } keys %$self;
+    my @rows = grep { index(uc($_), $needle) >= 0 } @all;
+    my $name = uc $self->{name};
+    my $search = length $needle;
+    my @out = $search ? ('Search: literal substring (case-insensitive)')
+        : ("$name - active entries", '-' x 76,
+           sprintf('Entries: %d of %d', scalar @rows, scalar @all));
+    return (1, @out, 'No matching entries.', ($search ? ('-' x 76) : ())) unless @rows;
+
+    # Keep the timestamps previously reported by show(). Use two pairs
+    # where possible; never truncate even an unusually long stored key.
+    my $width = 8;
+    for (@rows) { $width = length($_) if length($_) > $width; }
+    $width = 53 if $width > 53;
+    my $date_width = 17;
+    my $fmt = "%-${width}s  %-${date_width}s";
+    my $header = sprintf($fmt, 'Callsign', 'Timestamp (UTC)');
+    my $rule = ('-' x $width) . '  ' . ('-' x $date_width);
+    my $columns = 2 * length($header) + 3 <= 76 ? 2 : 1;
+    push @out, join('   ', ($header) x $columns), join('   ', ($rule) x $columns);
+    my @line;
+    for my $call (@rows) {
+        my $date = cldatetime($self->{$call});
+        if (length($call) > $width) {
+            push @out, join('   ', @line) if @line;
+            @line = ();
+            while (length($call) > $width) { push @out, substr($call, 0, $width, ''); }
+        }
+        push @line, sprintf($fmt, $call, $date);
+        if (@line == $columns) { push @out, join('   ', @line); @line = (); }
+    }
+    push @out, join('   ', @line) if @line;
+    push @out, '-' x 76 if $search;
+    return (1, @out);
+}
+
+
 
 # Shared data-only bad-list recovery. Each consumer validates the exact
 # sources it will load, after any migration. Never evaluate list contents.

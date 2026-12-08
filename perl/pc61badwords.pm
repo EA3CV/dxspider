@@ -1,4 +1,5 @@
 #
+# pc61badwords v0.05
 # Test incoming PC61 comments for badwords in existing chan debug logs.
 # Use the installed BadWords engine, not a separate matching algorithm.
 #
@@ -14,8 +15,6 @@ sub init
 {
     return if $ready;
     require BadWords;
-    die "BadWords v0.35 required (found $BadWords::VERSION)\n"
-        unless $BadWords::VERSION eq '0.35';
     my @status = BadWords::init();
     die "BadWords initialization failed: @status\n"
         unless grep { $_ eq 'filter: ACTIVE' } @status;

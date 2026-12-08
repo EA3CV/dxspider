@@ -2084,21 +2084,51 @@ sont activées.
 === 0^SET/WX^Permet aux annonces WX d'arriver sur votre terminal
 === 0^UNSET/WX^Interdit aux annonces WX d'arriver sur votre terminal
 
-=== 1^SHOW/BADDX^Affiche les indicatifs rejetés dans le champ DX des informations
-Affiche tous les indicatifs non admis dans le champ DX des informations DX;
-voir SET/BADDX pour plus d'informations.
+=== 6^SHOW/BADDX [<chaîne>]^Affiche les indicatifs DX rejetés actifs
+Sans argument, affiche toutes les entrées actives par ordre alphabétique.
+Avec <chaîne>, recherche une sous-chaîne littérale sans tenir compte de la
+casse. Les dates enregistrées sont affichées en UTC. Les longues sorties
+utilisent la pagination DXSpider : Entrée pour continuer, A pour abandonner
+(SET/PAGE 0 désactive la pagination). Voir SET/BADDX.
 
-=== 1^SHOW/BADNODE^Affiche les serveurs dont les informations DX sont rejetées
-Affiche tous les indicatifs de serveurs dont les informations DX
-sont rejetées; voir SET/BADNODE pour plus d'informations.
+  SH/BADDX
+  SH/BADDX EA3
 
-=== 1^SHOW/BADSPOTTER^Affiche les utilisateurs dont les informations sont rejetées
-Affiche tous les utilisateurs dont les informations DX sont rejetées;
-voir SET/BADSPOTTER pour plus d'informations.
+=== 6^SHOW/BADNODE [<chaîne>]^Affiche les serveurs rejetés actifs
+Sans argument, affiche toutes les entrées actives par ordre alphabétique.
+Avec <chaîne>, recherche une sous-chaîne littérale sans tenir compte de la
+casse. Les dates enregistrées sont affichées en UTC. Les longues sorties
+utilisent la pagination DXSpider : Entrée pour continuer, A pour abandonner
+(SET/PAGE 0 désactive la pagination). Voir SET/BADNODE.
 
-=== 1^SHOW/BADWORD^Affiche la liste des mots considérés comme grossiers
-Affiche la liste de tous les mots considérés comme grossiers par le
-système; voir SET/BADWORD pour plus d'informations.
+  SH/BADNODE
+  SH/BADNODE EA3
+
+=== 6^SHOW/BADSPOTTER [<chaîne>]^Affiche les spotters rejetés actifs
+Sans argument, affiche toutes les entrées actives par ordre alphabétique.
+Avec <chaîne>, recherche une sous-chaîne littérale sans tenir compte de la
+casse. Les dates enregistrées sont affichées en UTC. Les longues sorties
+utilisent la pagination DXSpider : Entrée pour continuer, A pour abandonner
+(SET/PAGE 0 désactive la pagination). Voir SET/BADSPOTTER.
+
+  SH/BADSPOTTER
+  SH/BADSPOTTER EA3
+
+=== 6^SHOW/BADWORD [<chaîne>]^Affiche les règles badword actives
+=== 6^SHOW/BADWORD LIST [<page>]^Affiche les règles badword actives
+=== 6^SHOW/BADWORD FIND <chaîne>^Affiche les règles badword actives
+=== 6^SHOW/BADWORD TEST <texte>^Affiche les règles badword actives
+Sans argument (ou avec LIST), affiche toutes les règles actives triées.
+LIST <page> sélectionne 100 règles par page numérotée.
+Une <chaîne> recherche une sous-chaîne littérale sans tenir compte de la
+casse et affiche aussi le diagnostic de correspondance du texte.
+FIND <chaîne> recherche uniquement les sous-chaînes, même les mots réservés.
+TEST <texte> affiche uniquement le diagnostic de correspondance du texte.
+Les longues sorties utilisent la pagination DXSpider : Entrée pour continuer,
+A pour abandonner (SET/PAGE 0 la désactive). Voir SET/BADWORD.
+
+  SH/BADWORD
+  SH/BADWORD FIND ABC
 
 === 0^SHOW/CHAT [<groupe>] [<lignes>]^Affiche tout "chat" ou conférence
 Cette commande vous permet de voir tout "chat" ou conférence qui a eu

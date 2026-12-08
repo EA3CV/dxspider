@@ -1,5 +1,5 @@
 # Copyright (c) 2000 Dirk Koopman
-# BadWords v0.35 release candidate; guarded whitespace and bounded prefilter.
+# BadWords v0.39 candidate: guard callsign joins and short numeric assignments.
 # Internal matching engine.
 # This package lives inside BadWords.pm; no separate module is required.
 package BadWords::Engine;
@@ -7,9 +7,10 @@ use strict;
 use warnings;
 use Encode qw(decode FB_CROAK LEAVE_SRC);
 use Config;
-our $VERSION = '0.35';
+use DXUtil ();
+our $VERSION = '0.39';
 
-# Mixed alphanumeric legacy spellings retain their exact identity.
+# Mixed alphanumeric primary spellings retain their exact identity.
 # They are deliberately exact-only: do not infer an intended letter.
 # Compound rules are literal identities; no user-supplied regex or spaces.
 # Limit the stored syntax, not the punctuation accepted in incoming text.
@@ -30,6 +31,8 @@ sub _short_evidence {
  # Numeric-only input must never become a short word. Mixed digits are
  # intentionally guarded: e.g. K1LL can be an ordinary callsign.
  return 0 unless $fragment =~ /[A-Z]/;
+ # A short match must not reinterpret a decimal technical assignment.
+ return 0 if $fragment =~ /\A[A-Z]{1,3}\s*=\s*[+-]?[0-9]+[.,][0-9]+\z/;
  return 1 if $fragment =~ /([A-Z0-9])\1{2,}/;
  my $n=()=$fragment =~ /(?<=[A-Z0-9])[^A-Z0-9\s]+(?=[A-Z0-9])/g;
  return 1 if $n>=2;
@@ -47,10 +50,17 @@ sub _short_evidence {
 # word without distortion. Adjacent double letters qualify as evidence.
 # Fully spelled singleton sequences still work.
 sub _join_tokens {
- my ($s,$a,$end,$single,$one,$prev,$p)=@_;
+ my ($s,$a,$end,$single,$one,$prev,$p,$raw)=@_;
  return 0 unless defined($end) && $a-$end<=8;
  my $gap=substr($s,$end,$a-$end);
  return 1 if $gap !~ /\s/;
+ # Evaluate complete raw alphanumeric tokens before leet substitution.
+ # DXUtil provides the existing syntactic callsign test. Only whitespace
+ # joins are affected; a single token and explicit exact rules are unchanged.
+ my $left=substr($raw,$end-length($prev),length($prev));
+ my $right=substr($raw,$a,length($p));
+ return 0 if ($left =~ /[0-9]/ && DXUtil::is_callsign($left))
+          || ($right =~ /[0-9]/ && DXUtil::is_callsign($right));
  return 1 if $prev =~ /([A-Z0-9])\1{1,}\z/ || $p =~ /\A([A-Z0-9])\1{1,}/;
  return 1 if $single && $one;
  return 0 if ($prev =~ /\A[AI]\z/ && !$one) || ($p =~ /\A[AI]\z/ && !$single);
@@ -78,12 +88,13 @@ sub _one {
  }
  my ($state,$prev,$end,$single,$stable)=(0,undef,undef,0,0);
  # All non-ambiguous substitutions are one-to-one in character count.
+ my $raw=$s;
  $s =~ tr/034578@$/OEASTBAS/;
  while ($s =~ /([A-Z0-9]+)/g) {
   my ($p,$a,$b)=($1,$-[0],$+[0]);
   my $same=defined($prev)&&$p eq $prev;
   my $one=$same?$single:($p =~ /\A(.)\1*\z/ ? 1:0);
-  my $join=_join_tokens($s,$a,$end,$single,$one,$prev,$p);
+  my $join=_join_tokens($s,$a,$end,$single,$one,$prev,$p,$raw);
   if ($same && $join && $stable) {$end=$b;next;}
   my $old=$state;
   # Bit i represents consuming at least the first i letters. Each input
@@ -128,10 +139,11 @@ sub _run_bounds {
 }
 sub _tokens {
  my ($s)=@_; my @tok; my ($end,$single,$prev);
+ my $raw=$s;
  $s =~ tr/034578@$/OEASTBAS/;
  while ($s =~ /([A-Z0-9]+)/g) {
   my ($p,$a,$b)=($1,$-[0],$+[0]); my $one=$p =~ /\A(.)\1*\z/ ? 1:0;
-  my $join=_join_tokens($s,$a,$end,$single,$one,$prev,$p);
+  my $join=_join_tokens($s,$a,$end,$single,$one,$prev,$p,$raw);
   push @tok,[$p,$a,$b,$join]; ($end,$single,$prev)=($b,$one,$p);
  }
  return \@tok;
@@ -293,7 +305,7 @@ sub _compound_hits {
   next unless $r;return 1 unless $out;$out->{$spec->[0]}=$r;
  }}return 0;
 }
-sub empty {bless {gate=>{exact=>{}},groups=>{},lens=>{},prefix_lengths=>{},compound=>{count=>0,exact_only=>0,groups=>{},lens=>{},prefix_lengths=>{},exact_start=>{}}},shift}
+sub empty {bless {gate=>{exact=>{}},groups=>{},lens=>{},prefix_lengths=>{},compound=>{count=>0,exact_only=>0,groups=>{},lens=>{},prefix_lengths=>{},exact_start=>{}},legacy=>{},legacy_start=>{},legacy_first=>{},legacy_gate=>{},legacy_gate_lengths=>{},legacy_punctuation=>{}},shift}
 sub build {my ($class,@words)=@_;my $s=$class->empty;while(@words){$s->append_chunk([splice @words,0,64]);}return $s}
 sub append_chunk {
  my ($s,$words)=@_;my %by;my $bits=$s->_word_bits;
@@ -359,7 +371,7 @@ sub _mark_projection {
  return ($result,\@map);
 }
 sub check_chars {
- my ($self,$text)=@_; ($text)=_mark_projection($text) if $text =~ /[^\x00-\x7f]/;my $s=_prepare($text);while($s =~ /([A-Z0-9@\$]+)/g){return 1 if $self->{gate}{exact}{$1}}
+ my ($self,$text,$shared)=@_; ($text)=_mark_projection($text) if $text =~ /[^\x00-\x7f]/;my $s=_prepare($text);$$shared=$s if $shared;while($s =~ /([A-Z0-9@\$]+)/g){return 1 if $self->{gate}{exact}{$1}}
  my $sk;
  if ($self->{compound}{count}) {
   $sk=_skeleton($s) if %{$self->{lens}} && %{$self->{compound}{groups}};
@@ -415,7 +427,7 @@ use Encode qw(decode FB_QUIET);
 use File::Temp qw(tempfile);
 use Data::Dumper ();
 use IO::Handle ();
-our $VERSION='0.35';
+our $VERSION='0.39';
 # Administrative source limits. No message is truncated. Limits apply to administrative
 # sources only. A single job, including retirement, is allowed.
 our $MAX_RULES=10_000;
@@ -444,7 +456,7 @@ my $rules_count=0;
 # Process-lifetime counters, independent of debug and reloads. Count actual
 # check() calls, not administrative evidence() probes or distinct packets.
 my ($checks,$clean_checks,$matched_checks,$inactive_checks,$failed_checks)=(0,0,0,0,0);
-my ($exact_matches,$normalized_matches,$unattributed_checks,$untracked_rule_hits)=(0,0,0,0);
+my ($exact_matches,$normalized_matches,$legacy_matches,$unattributed_checks,$untracked_rule_hits)=(0,0,0,0,0);
 my %rule_stats;
 my %job_stats=map {$_=>0} qw(COMPLETED REJECTED FAILED CANCELLED UNCERTAIN);
 my $jobs_queued=0;
@@ -486,16 +498,190 @@ sub _trace_check {
         DXDebug::dbg("BadWords: match $m->{rule} [$m->{kind}] $m->{start}..$m->{end}: $m->{fragment}") if DXDebug::isdbg('badword');
     }
 }
+# Legacy sources are literal tokens, not regex supplied by the operator.
+# Mojo compiled \b(c1+[\s\W]*c2+...cn). Reproduce the greedy capture
+# with suffix dynamic programming, rather than backtracking. The last
+# character has no quantifier. There is no required trailing word boundary.
+# Work per candidate: O(text length * rule length), O(text length) space.
+# The cheap literal subsequence test cannot reject a genuine match.
+sub _legacy_match {
+    my ($word,$text,$chars,$nonword,$starts)=@_;
+    my @rule=split //,$word;
+    my $n=@$chars;
+    return unless @rule && @$starts && @rule <= $n;
+    my $pos=$starts->[0];
+    for my $ch (@rule) {
+        $pos=index($text,$ch,$pos);
+        return if $pos<0;
+        ++$pos;
+    }
+    # For distinct adjacent word characters, the greedy run and gap
+    # cannot consume the next literal. This common path is deterministic
+    # without building a DP table. Punctuation and repeated neighbours
+    # use the general algorithm below.
+    if ($word =~ /\A[A-Z0-9_]+\z/ && $word !~ /(.)\1/) {
+        START: for my $a (@$starts) {
+            my $i=$a;
+            for my $j (0..$#rule) {
+                my $ch=$rule[$j];
+                next START if $i >= $n || $chars->[$i] ne $ch;
+                ++$i;
+                return ($a,$i) if $j==$#rule;
+                ++$i while $i<$n && $chars->[$i] eq $ch;
+                ++$i while $i<$n && $nonword->[$i];
+            }
+        }
+        return;
+    }
+    # Each cell stores the greedy endpoint of a successful suffix (undef
+    # means no match). A gap prefers consuming one more nonword character;
+    # a repeated literal prefers consuming one more copy before the gap.
+    my @suffix;
+    my $last=pop @rule;
+    for my $i (0..$n-1) {$suffix[$i]=$i+1 if $chars->[$i] eq $last}
+    for my $ch (reverse @rule) {
+        my (@gap,@run);
+        for (my $i=$n-1;$i>=0;--$i) {
+            $gap[$i]=$nonword->[$i] && defined($gap[$i+1]) ? $gap[$i+1] : $suffix[$i];
+            if ($chars->[$i] eq $ch) {
+                $run[$i]=defined($run[$i+1]) ? $run[$i+1] : $gap[$i+1];
+            }
+        }
+        @suffix=@run;
+    }
+    for my $a (@$starts) {return ($a,$suffix[$a]) if defined $suffix[$a]}
+    return;
+}
+# Index word-only rules by up to 16 distinct word-character runs. Mojo
+# permits repetitions and nonword gaps, so a true match must have this
+# collapsed prefix. Punctuation-bearing rules retain a first-character
+# index and the exact general matcher. Neither index decides a match.
+sub _legacy_add {
+    my ($engine,$rule)=@_;
+    return if exists $engine->{legacy}{$rule};
+    $engine->{legacy}{$rule}=1;
+    my $first=substr($rule,0,1);
+    my $key="P$first";
+    if ($rule =~ /\A[A-Z0-9_]+\z/) {
+        my $prefix=$rule;$prefix =~ s/(.)\1+/$1/g;
+        $key='W'.substr($prefix,0,16);
+        $engine->{legacy_first}{$first}=1;
+        my $gate=substr($prefix,0,3);
+        $engine->{legacy_gate}{$gate}{length($key)-1}=1;
+        $engine->{legacy_gate_lengths}{length($gate)}=1;
+    } else {
+        $engine->{legacy_punctuation}{$first}=1;
+    }
+    push @{$engine->{legacy_start}{$key}},$rule;
+}
+# Negative-only ASCII gate. A word-only legacy match necessarily contains
+# its indexed prefix (up to 16 runs) in the projected text.
+# Punctuation rules require a boundary followed by their first literal.
+# A positive gate never decides a match. Non-ASCII keeps the original path.
+sub _legacy_possible_ascii {
+    my ($engine,$text)=@_;
+    if (%{$engine->{legacy_punctuation}}) {
+        while ($text =~ /\b(?=(.))/gs) {
+            return 1 if $engine->{legacy_punctuation}{$1};
+        }
+    }
+    return 0 unless %{$engine->{legacy_gate_lengths}};
+    my $projection=$text;
+    $projection =~ tr/A-Z0-9_//cd;
+    $projection =~ tr/A-Z0-9_//s;
+    my $n=length($projection);
+    my $gate=$engine->{legacy_gate};
+    for my $len (keys %{$engine->{legacy_gate_lengths}}) {
+        for (my $i=0;$i+$len<=$n;++$i) {
+            my $lengths=$gate->{substr($projection,$i,$len)} or next;
+            for my $full (keys %$lengths) {
+                next if $i+$full>$n;
+                return 1 if exists $engine->{legacy_start}{'W'.substr($projection,$i,$full)};
+            }
+        }
+    }
+    return 0;
+}
+sub _legacy_evidence {
+    my ($engine,$original,$shared)=@_;
+    return [] unless %{$engine->{legacy}} && defined($original) && length($original);
+    # Match the original mojo scalar (octets or characters). Uppercase
+    # expansions are mapped back to original offsets for evidence display.
+    my $text=defined($shared) ? $shared : uc $original;
+    return [] if $original !~ /[^\x00-\x7f]/ && !_legacy_possible_ascii($engine,$text);
+    my @chars=split //,$text;
+    my @nonword=(0) x @chars;
+    while ($text =~ /\W/g) {$nonword[$-[0]]=1}
+    my (%starts,@word_starts,$projection,$last);
+    $projection='';
+    my $prev=1; # before beginning is nonword
+    for my $i (0..$#chars) {
+        my $ch=$chars[$i];
+        if (!$nonword[$i] && (!defined($last) || $ch ne $last)) {
+            $projection.=$ch;$last=$ch;
+        }
+        if ($prev != $nonword[$i]) {
+            my $p="P$ch";
+            push @{$starts{$p}},$i if exists $engine->{legacy_start}{$p};
+            if (!$nonword[$i] && $engine->{legacy_first}{$ch}) {
+                push @word_starts,[$i,length($projection)-1];
+            }
+        }
+        $prev=$nonword[$i];
+    }
+    for my $start (@word_starts) {
+        my ($i,$offset)=@$start;
+        my $left=length($projection)-$offset;$left=16 if $left>16;
+        for my $len (1..$left) {
+            my $p='W'.substr($projection,$offset,$len);
+            push @{$starts{$p}},$i if exists $engine->{legacy_start}{$p};
+        }
+    }
+    my @map;
+    if (length($text)!=length($original)) {
+        my $i=0;
+        for my $ch (split //,$original) {push @map,($i) x length(uc $ch);++$i}
+    }
+    my @out;
+    for my $first (keys %starts) {
+        for my $rule (@{$engine->{legacy_start}{$first}}) {
+            my ($a,$b)=_legacy_match($rule,$text,\@chars,\@nonword,$starts{$first});
+            next unless defined $a;
+            my $capture=substr($text,$a,$b-$a);
+            if (@map) {($a,$b)=($map[$a],$map[$b-1]+1)}
+            my $fragment=substr($original,$a,$b-$a);
+            my $m={rule=>$rule,kind=>'legacy',start=>$a,end=>$b,fragment=>$fragment};
+            # Preserve the exact mojo capture for uppercase expansions.
+            $m->{capture}=$capture if $capture ne uc $fragment;
+            push @out,$m;
+        }
+    }
+    return [sort {$a->{rule} cmp $b->{rule}} @out];
+}
+sub _rule_mode {
+    my ($rule)=@_;
+    my $primary=exists $active->{gate}{exact}{$rule};
+    my $legacy=exists $active->{legacy}{$rule};
+    my $mode=$primary ? (BadWords::Engine::approximate_rule($rule)?'normalized':'exact') : '';
+    return $legacy ? ($primary ? "$mode+legacy" : 'legacy') : $mode;
+}
+sub _active_rule {exists $active->{gate}{exact}{$_[0]} || exists $active->{legacy}{$_[0]}}
+sub _valid_source_rule {
+    my ($word,$legacy)=@_;
+    # Same literal token grammar as DXHash's legacy parser; existing
+    # source/line/physical-rule limits continue to apply.
+    return $legacy ? ($word =~ /\A[^\x00-\x20\x7f]+\z/) : BadWords::Engine::valid_rule($word);
+}
 sub evidence {
     my ($s)=@_; return [] unless $generation;
     if (!defined($s) || !length($s)) {
         _trace_check($s,[],undef) if DXDebug::isdbg('badword');
         return [];
     }
-    my $r=eval {$active->matches_chars(_chars($s))};
+    my $r=eval {my $primary=$active->matches_chars(_chars($s)); @$primary ? $primary : _legacy_evidence($active,$s)};
     unless (defined $r) {++$match_errors; return []}
     if (DXDebug::isdbg('badword')) {
-        my @out=map {uc $_->{fragment}} @$r;
+        my @out=map {$_->{capture}//uc $_->{fragment}} @$r;
         _trace_check($s,\@out,$r);
     }
     return $r;
@@ -515,10 +701,14 @@ sub check {
         }
         my $ok=eval {
             my $c=_chars($s);
-            if ($active->check_chars($c)) {
+            my $shared;
+            if ($active->check_chars($c,(%{$active->{legacy}} && $s !~ /[^\x00-\x7f]/) ? \$shared : undef)) {
                 $matches=eval {$active->matches_chars($c)};
                 @out=$matches ? map {uc $_->{fragment}} @$matches : ();
                 unless (@out) {++$match_errors;@out=('BADWORD_MATCH')}
+            } elsif (%{$active->{legacy}}) {
+                $matches=_legacy_evidence($active,$s,$shared);
+                @out=map {$_->{capture}//uc $_->{fragment}} @$matches;
             }
             1;
         };
@@ -527,12 +717,12 @@ sub check {
             ++$matched_checks;
             if ($matches && @$matches) {
                 for my $m (@$matches) {
-                    my $kind=$m->{kind} eq 'exact' ? 0 : 1;
-                    if ($kind) {++$normalized_matches} else {++$exact_matches}
+                    my $kind=$m->{kind} eq 'exact' ? 0 : $m->{kind} eq 'legacy' ? 2 : 1;
+                    if ($kind==2) {++$legacy_matches} elsif ($kind) {++$normalized_matches} else {++$exact_matches}
                     my $rule=$m->{rule};
                     if (exists $rule_stats{$rule}) {++$rule_stats{$rule}[$kind]}
                     elsif (keys(%rule_stats)<RULE_STATS_LIMIT) {
-                        $rule_stats{$rule}=$kind ? [0,1] : [1,0];
+                        $rule_stats{$rule}=[0,0,0]; ++$rule_stats{$rule}[$kind];
                     } else {++$untracked_rule_hits}
                 }
             } else {++$unattributed_checks}
@@ -600,34 +790,113 @@ sub drop_trace {
     return $msg;
 }
 sub list_regex {
-    my ($full)=@_; return map {$full ? "$_ = ".(BadWords::Engine::approximate_rule($_)?'normalized':'exact') : $_} sort keys %{$active->{gate}{exact}};
+    my ($full)=@_; return map {$full ? "$_ = ".(_rule_mode($_)) : $_} @{$active->{ordered}||[]};
 }
 # Sorted unique rules; use this order for paginated display.
 sub page {
     my ($full,$page)=@_; $page=1 unless defined $page && $page =~ /\A[1-9][0-9]{0,3}\z/;
     my $rows=$active->{ordered}||[];my $n=@$rows;my $start=100*($page-1);my $end=$start+99;$end=$n-1 if $end>=$n;
     my @out=("page: $page / ".(int(($n+99)/100)||1),"total: $n");
-    if ($start<=$end) {push @out,map {$full ? "$_ = ".(BadWords::Engine::approximate_rule($_)?'normalized':'exact') : $_} @$rows[$start..$end]}
+    if ($start<=$end) {push @out,map {$full ? "$_ = ".(_rule_mode($_)) : $_} @$rows[$start..$end]}
     return @out;
 }
+# Console presentation of the active generation, not the source files.
+# The native DXCommandmode pager consumes the returned lines. Explicit
+# numbered pages retain the historical selection of 100 rules per page.
+sub display_list {
+    my ($full,$query,$page)=@_;
+    $query //= '';
+    my $needle=uc $query;
+    my $rows=$active->{ordered}||[];
+    my @selected=grep {index($_,$needle)>=0} @$rows;
+    my @out=length($needle) ? ('Search: literal substring (case-insensitive)')
+        : ('BADWORD - active rules', '-' x 76,
+           sprintf('Filter: %s; generation: %d', $generation?'ACTIVE':'INACTIVE', $generation),
+           sprintf('Entries: %d of %d', scalar @selected, scalar @$rows));
+    if (defined $page) {
+        my $n=@selected;
+        my $pages=int(($n+99)/100)||1;
+        push @out,"Rule page: $page / $pages (100 rules per page)";
+        my $start=100*($page-1);my $end=$start+99;$end=$n-1 if $end>=$n;
+        @selected=$start<=$end ? @selected[$start..$end] : ();
+    }
+    return (@out, 'No matching entries.') unless @selected;
+    my $width=4;
+    for (@selected) {$width=length($_) if length($_)>$width;}
+    if ($width>54) {
+        # Legacy tokens may be longer than the old primary-rule limit.
+        # Use a vertical layout rather than dropping or truncating them.
+        for my $rule (@selected) {
+            my $mode=$full?'  Matching mode: '._rule_mode($rule):undef;
+            my $label='Rule: ';
+            while (length($rule)>76-length($label)) {
+                push @out,$label.substr($rule,0,76-length($label),'');$label='      ';
+            }
+            push @out,$label.$rule;
+            push @out,$mode if defined $mode;
+        }
+        return @out;
+    }
+    if ($full) {
+        push @out,sprintf("%-${width}s  %s",'Rule','Matching mode'),('-' x $width).'  '.('-' x 17);
+        push @out,map {sprintf("%-${width}s  %s",$_,_rule_mode($_))} @selected;
+    } else {
+        my $columns=int(78/($width+2));
+        $columns=1 if $columns<1;
+        push @out,join('  ',(sprintf("%-${width}s",'Rule')) x $columns),join('  ',('-' x $width) x $columns);
+        while (@selected) {
+            push @out,join('  ',map {sprintf("%-${width}s",$_)} splice(@selected,0,$columns));
+        }
+    }
+    return @out;
+}
+
+# Preserve the text-matching diagnostic, including rule identity, kind,
+# original offsets and fragment. Escape controls for a single-line console.
+sub display_evidence {
+    my ($text)=@_;
+    my $matches=evidence($text);
+    my @out=('BadWords text matching diagnostic', '-' x 76);
+    return (@out,'No matching rule') unless @$matches;
+    push @out,sprintf('Matching rules: %d',scalar @$matches),
+        sprintf('%-32s  %-10s  %s','Rule','Kind','Offsets'),
+        join('  ','-' x 32,'-' x 10,'-' x 16);
+    for my $m (@$matches) {
+        my $rule=$m->{rule};
+        if (length($rule)>32) {while(length($rule)>76){push @out,substr($rule,0,76,'')}push @out,$rule;$rule=''}
+        push @out,sprintf('%-32s  %-10s  %s..%s',$rule,$m->{kind},$m->{start},$m->{end});
+        my $fragment=$m->{fragment};
+        $fragment =~ s/([^\x20-\x7e])/sprintf('\\x{%X}',ord($1))/eg;
+        my $prefix='  Fragment: ';
+        while (length($fragment)>76-length($prefix)) {
+            push @out,$prefix.substr($fragment,0,76-length($prefix),'');
+            $prefix=' ' x length($prefix);
+        }
+        push @out,$prefix.$fragment;
+    }
+    return @out;
+}
+
 sub stats_lines {
     my ($page)=@_;$page=1 unless defined $page && $page =~ /\A[1-9][0-9]{0,3}\z/;
-    my @rules=sort {($rule_stats{$b}[0]+$rule_stats{$b}[1]) <=> ($rule_stats{$a}[0]+$rule_stats{$a}[1]) || $a cmp $b} keys %rule_stats;
+    my @rules=sort {($rule_stats{$b}[0]+$rule_stats{$b}[1]+$rule_stats{$b}[2]) <=> ($rule_stats{$a}[0]+$rule_stats{$a}[1]+$rule_stats{$a}[2]) || $a cmp $b} keys %rule_stats;
     my $n=@rules;my $pages=int(($n+99)/100)||1;my $start=100*($page-1);my $end=$start+99;$end=$n-1 if $end>=$n;
     my @out=('BadWords matching statistics (since process start)',"page: $page / $pages; matched rules: $n; untracked rule hits: $untracked_rule_hits",
-        sprintf('%-32s %10s %10s %10s %s','Rule','Exact','Normalized','Total','Active'));
+        sprintf('%-24s  %8s  %10s  %8s  %8s  %s','Rule','Exact','Normalized','Legacy','Total','Active'),
+        join('  ','-' x 24,'-' x 8,'-' x 10,('-' x 8) x 2,'-' x 6));
     for my $i ($start<=$end ? ($start..$end) : ()) {
-        my $r=$rules[$i];my ($e,$n)=@{$rule_stats{$r}};
-        push @out,sprintf('%-32s %10d %10d %10d %s',$r,$e,$n,$e+$n,exists $active->{gate}{exact}{$r}?'YES':'NO');
+        my $r=$rules[$i];my ($e,$n,$l)=@{$rule_stats{$r}};
+        if (length($r)>24) {while(length($r)>76){push @out,substr($r,0,76,'')}push @out,$r; $r='' }
+        push @out,sprintf('%-24s  %8d  %10d  %8d  %8d  %s',$r,$e,$n,$l,$e+$n+$l,_active_rule($rules[$i])?'YES':'NO');
     }
     return @out;
 }
 sub status_lines {
-    return ("BadWords $VERSION: $status", "generation: $generation", "active_rules: $rules_count", "sources: $source_count",
+    return ("BadWords $VERSION: $status", "generation: $generation", "active_rules: $rules_count", "primary_rules: ".scalar(keys %{$active->{gate}{exact}}), "legacy_rules: ".scalar(keys %{$active->{legacy}}), "sources: $source_count",
         "filter: ".($generation?'ACTIVE':'INACTIVE'), "phase: ".($job?$job->{phase}:$retired?'RETIRING':'IDLE'),
         "last_result: $last_result", "detail: $detail", "pending_rules: ".($job?$job->{count}:0), "mode: SINGLE_PROCESS", "invalid_utf8: $invalid_utf8", "latin1_fallbacks: $invalid_utf8", "match_errors: $match_errors",
         "checks: $checks", "clean_checks: $clean_checks", "matched_checks: $matched_checks", "inactive_checks: $inactive_checks", "failed_checks: $failed_checks",
-        "exact_matches: $exact_matches", "normalized_matches: $normalized_matches", "unattributed_checks: $unattributed_checks", "untracked_rule_hits: $untracked_rule_hits",
+        "exact_matches: $exact_matches", "normalized_matches: $normalized_matches", "legacy_matches: $legacy_matches", "unattributed_checks: $unattributed_checks", "untracked_rule_hits: $untracked_rule_hits",
         "jobs_queued: $jobs_queued", (map {"jobs_".lc($_).": $job_stats{$_}"} qw(COMPLETED REJECTED FAILED CANCELLED UNCERTAIN)),
         "source_read_slices: $source_read_slices", "slow_source_reads: $slow_source_reads", "slow_source_read_threshold_us: ".SLOW_READ_US,
         ($source_read_slices ? (sprintf("max_read_slice_us: %.1f",$max_read_us), "max_read_source: "._log_field($max_read_source), "max_read_offset: $max_read_offset", "max_read_file_bytes: $max_read_file_bytes", "max_read_scan: $max_read_scan", "max_read_job: $max_read_job") : ()), sprintf('last_slice_us: %.1f',$last_slice_us),sprintf('max_slice_us: %.1f',$max_slice_us),sprintf('max_request_us: %.1f',$max_request_us),map {sprintf("phase_max_%s_us: %.1f",$_,$phase_max_us->{$_})} sort keys %$phase_max_us);
@@ -671,12 +940,12 @@ sub status_display_lines {
         }
     };
     $section->('Engine status',
-        ['generation','Generation'], ['active_rules','Active rules'], ['sources','Sources'],
+        ['generation','Generation'], ['active_rules','Active rules'], ['primary_rules','Primary rules'], ['legacy_rules','Legacy rules'], ['sources','Sources'],
         ['filter','Filter'], ['phase','Phase'], ['mode','Execution'],
         ['last_result','Last result'], ['detail','Detail']);
     $section->('Matching statistics (since process start)',
         ['checks','Checks'], ['clean_checks','Clean checks'], ['matched_checks','Matched checks'],
-        ['exact_matches','Exact matches'], ['normalized_matches','Normalized matches'],
+        ['exact_matches','Exact matches'], ['normalized_matches','Normalized matches'], ['legacy_matches','Legacy matches'],
         ['inactive_checks','Inactive checks'], ['failed_checks','Failed checks'],
         ['unattributed_checks','Unattributed checks'], ['untracked_rule_hits','Untracked rule hits'],
         ['latin1_fallbacks','Latin-1 fallbacks'], ['invalid_utf8','Invalid UTF-8 (alias)'],
@@ -737,7 +1006,7 @@ sub _parse_source {
     } else {($obj,$clean,$removed)=_parse_text($s,$legacy)}
     die "invalid records in $name: $removed" if $removed;
     my @words=$hash?keys %$obj:@$obj;
-    for (@words) {die "unsupported rule in $name: $_" unless BadWords::Engine::valid_rule($_); $_=uc $_}
+    for (@words) {die "unsupported rule in $name: $_" unless _valid_source_rule($_,$legacy); $_=uc $_}
     return (\@words,$hash,$legacy);
 }
 sub _snapshot {
@@ -823,6 +1092,18 @@ sub _reclaim {
     my $r=$retired;my $e=$r->{engine};my $left=$CHUNK;
     while ($left>0) {
         if ($e->{ordered} && @{$e->{ordered}}) {pop @{$e->{ordered}};--$left;next}
+        my ($lk)=each %{$e->{legacy}};
+        if (defined $lk) {delete $e->{legacy}{$lk};--$left;next}
+        my ($k)=each %{$e->{legacy_start}};
+        if (defined $k) {
+            my $g=$e->{legacy_start}{$k};pop @$g;delete $e->{legacy_start}{$k} unless @$g;--$left;next;
+        }
+        my ($gk)=each %{$e->{legacy_gate}};
+        if (defined $gk) {delete $e->{legacy_gate}{$gk};--$left;next}
+        my ($pk)=each %{$e->{legacy_punctuation}};
+        if (defined $pk) {delete $e->{legacy_punctuation}{$pk};--$left;next}
+        # Reset the iterator for a bucket skipped by each() after a pop.
+        if (keys %{$e->{legacy}} || keys %{$e->{legacy_start}} || keys %{$e->{legacy_gate}} || keys %{$e->{legacy_punctuation}}) {next}
         if ($r->{phase}==0) {
             unless (defined $r->{key}) {my ($k)=each %{$e->{groups}};unless (defined $k) {$r->{phase}=1;next}$r->{key}=$k}
             my $g=$e->{groups}{$r->{key}};
@@ -936,7 +1217,7 @@ sub _scan_step {
             my ($obj,undef,$removed)=$c->{hash}?DXHash::_badlist_hash("{\n$line\n}",'badword','legacy'):_parse_text($line,$c->{legacy});
             die "invalid records in $c->{name}: $removed" if $removed;
             my @w=$c->{hash}?keys %$obj:@$obj;
-            for (@w) {die "unsupported rule in $c->{name}: $_" unless BadWords::Engine::valid_rule($_);push @{$c->{words}},uc $_;}
+            for (@w) {die "unsupported rule in $c->{name}: $_" unless _valid_source_rule($_,$c->{legacy});push @{$c->{words}},uc $_;}
             $s->{entries}+=@w;die 'physical rule limit exceeded' if $s->{entries}>$MAX_RULES*4;
             last if _now()>=$deadline;
         }return;
@@ -982,7 +1263,7 @@ sub _activate {
         if ($f->{legacy}) {++$legacy_files;$legacy_entries+=@{$f->{words}}}
     }
     DXDebug::dbg("BadWords: loaded $rules_count unique entries from $source_count files (job $j->{id}, $j->{op}, generation $generation)");
-    DXDebug::dbg("BadWords: loaded $legacy_entries legacy entries from $legacy_files candidate files (unified matcher; no regex patterns)");
+    DXDebug::dbg("BadWords: loaded $legacy_entries legacy entries from $legacy_files candidate files (independent mojo-compatible literal matcher)");
     if ($j->{plan}) {
         DXDebug::dbg("BadWords: persisted $j->{plan}{name} ($j->{op}: ".join(', ',@{$j->{words}}).")");
     }
@@ -1006,11 +1287,11 @@ sub _tick_inner {
             unless (defined $name) {$j->{phase}='ORDER';return}
             my $words=$j->{files}{$name}{words};
             if ($j->{union_pos}>=@$words) {shift @{$j->{union_names}};$j->{union_pos}=0;next}
-            my $w=$words->[$j->{union_pos}++];$j->{union}{$w}=1;die 'rule limit exceeded' if keys(%{$j->{union}})>$MAX_RULES;
+            my $w=$words->[$j->{union_pos}++];$j->{union}{$w}|=$j->{files}{$name}{legacy}?2:1;die 'rule limit exceeded' if keys(%{$j->{union}})>$MAX_RULES;
         }return;
     }
     if ($p eq 'ORDER') {
-        $j->{ordered}=[sort keys %{$j->{union}}];delete $j->{union};
+        $j->{ordered}=[sort keys %{$j->{union}}];
         unless (@{$j->{ordered}} || $j->{op} eq 'empty' || $j->{op} eq 'remove') {
             _fail('empty generation refused; use load/badwords empty to confirm','REJECTED');return;
         }
@@ -1018,12 +1299,17 @@ sub _tick_inner {
     }
     if ($p eq 'BUILD') {
         my $end=$j->{count}+$CHUNK;$end=@{$j->{ordered}} if $end>@{$j->{ordered}};
-        if ($end>$j->{count}) {my @b=@{$j->{ordered}}[$j->{count}..$end-1];$j->{engine}->append_chunk(\@b);push @{$j->{engine}{ordered}},@b;$j->{count}=$end;
+        if ($end>$j->{count}) {my @b=@{$j->{ordered}}[$j->{count}..$end-1];my @primary=grep {$j->{union}{$_}&1} @b;
+            $j->{engine}->append_chunk(\@primary) if @primary;
+            for my $w (@b) {
+                _legacy_add($j->{engine},$w) if $j->{union}{$w}&2;
+            }
+            push @{$j->{engine}{ordered}},@b;$j->{count}=$end;
             # As in the original add_regex, log individual rules only when
             # requested. Describe the actual policy, not a fictional regex.
-            for my $w (@b) {DXDebug::dbg("$w = ".(BadWords::Engine::approximate_rule($w)?'normalized':'exact')) if DXDebug::isdbg('badword')}
+            for my $w (@b) {DXDebug::dbg("$w = ".(($j->{union}{$w}&1)?(BadWords::Engine::approximate_rule($w)?'normalized':'exact'):'').(($j->{union}{$w}&2)?' legacy':'')) if DXDebug::isdbg('badword')}
             return}
-        _start_scan($j,1);return;
+        delete $j->{union};_start_scan($j,1);return;
     }
     if ($p eq 'VERIFY') {
         my $now=$j->{scan}{files};my $files=$j->{files};my $plan=$j->{plan};

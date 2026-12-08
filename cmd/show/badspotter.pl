@@ -9,6 +9,4 @@ my ($self, $line) = @_;
 return (1, $self->msg('e5')) if $self->remotecmd;
 # are we permitted?
 return (1, $self->msg('e5')) if $self->priv < 6;
-$line = join(' ', map {s|[/-]\d+$||; $_} split(/\s+/, $line));
-return $DXProt::badspotter->show(1, $self);
-
+return $DXProt::badspotter->show_entries(6, $self, $line);

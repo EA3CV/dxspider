@@ -2136,21 +2136,52 @@ activado si tienes duda.
 === 0^SET/WX^Habilita la recepción de mensajes WX
 === 0^UNSET/WX^Deshabilita la recepción de mensajes WWV
 
-=== 1^SHOW/BADDX^Muestra la lista de indicativos definidos como baddx
-Muestra la lista de indicativos/palabras que el sistema rechazará,
-Ver SET/BADDX para más información.
+=== 6^SHOW/BADDX [<cadena>]^Muestra los indicativos DX rechazados activos
+Sin argumento, muestra todas las entradas activas por orden alfabético.
+Con <cadena>, busca una subcadena literal sin distinguir mayúsculas.
+Las fechas almacenadas se muestran en UTC. Las salidas largas usan el
+paginador de DXSpider: pulsa Enter para continuar o A para abortar
+(SET/PAGE 0 desactiva la paginación). Ver SET/BADDX.
 
-=== 1^SHOW/BADNODE^Muestra todos los nodos definidos como badnode
-Muestra la lista de nodos que el sistema rechazará, ver SET/BADNODE
-para más información.
+  SH/BADDX
+  SH/BADDX EA3
 
-=== 1^SHOW/BADSPOTTER^Muestra la lista de indicativos definidos como badspotter
-Muestra la lista de indicativos de los cuales el sistema rechazará
-cualquier spot, ver SET/BADSPOTTER para más información.
+=== 6^SHOW/BADNODE [<cadena>]^Muestra los nodos rechazados activos
+Sin argumento, muestra todas las entradas activas por orden alfabético.
+Con <cadena>, busca una subcadena literal sin distinguir mayúsculas.
+Las fechas almacenadas se muestran en UTC. Las salidas largas usan el
+paginador de DXSpider: pulsa Enter para continuar o A para abortar
+(SET/PAGE 0 desactiva la paginación). Ver SET/BADNODE.
 
-=== 1^SHOW/BADWORD^Muestra todas las palabras a rechazar en PC10,11,12...
-Muestra la lista de palabras que el sistema rechazará al encontrarse
-en cualquier PC10,11,12... , ver SET/BADWORD para más información.
+  SH/BADNODE
+  SH/BADNODE EA3
+
+=== 6^SHOW/BADSPOTTER [<cadena>]^Muestra los spotters rechazados activos
+Sin argumento, muestra todas las entradas activas por orden alfabético.
+Con <cadena>, busca una subcadena literal sin distinguir mayúsculas.
+Las fechas almacenadas se muestran en UTC. Las salidas largas usan el
+paginador de DXSpider: pulsa Enter para continuar o A para abortar
+(SET/PAGE 0 desactiva la paginación). Ver SET/BADSPOTTER.
+
+  SH/BADSPOTTER
+  SH/BADSPOTTER EA3
+
+=== 6^SHOW/BADWORD [<cadena>]^Muestra las reglas badword activas
+=== 6^SHOW/BADWORD LIST [<página>]^Muestra las reglas badword activas
+=== 6^SHOW/BADWORD FIND <cadena>^Muestra las reglas badword activas
+=== 6^SHOW/BADWORD TEST <texto>^Muestra las reglas badword activas
+Sin argumento (o con LIST), muestra todas las reglas activas ordenadas.
+LIST <página> selecciona 100 reglas por página numerada.
+Una <cadena> busca una subcadena literal sin distinguir mayúsculas y
+muestra también el diagnóstico de coincidencias de texto por compatibilidad.
+FIND <cadena> sólo busca coincidencias literales, incluso palabras reservadas.
+TEST <texto> sólo muestra el diagnóstico de coincidencias de texto.
+Las salidas largas usan el paginador de DXSpider:
+pulsa Enter para continuar o A para abortar (SET/PAGE 0 lo desactiva).
+Ver SET/BADWORD.
+
+  SH/BADWORD
+  SH/BADWORD FIND ABC
 
 === 0^SHOW/BUDDY^Muestra tu lista de indicativos amigos.
 Ver comando SET/BUDDY para más información acerca de la lista de

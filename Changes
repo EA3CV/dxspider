@@ -7,6 +7,13 @@
    without losing keys or settings.
 3. Update and harmonise the English and Spanish DXWeb installation manuals,
    README, configuration diagrams and DXSpider guides.
+4. Improved show/baddx, show/badspotter, show/badnode and show/badword.
+5. badw_regex support with full legacy matching semantics, preserving the
+   enhanced BadWords engine and callsign protection. Optimized matching
+   performance, extended statistics and diagnostics, and added English and
+   Spanish guides for SYSOPs.
+6. Improved BadWords normalization guards to avoid false positives when
+   joining callsign-like tokens and matching short numeric assignments.
 05Dec26======================================================================
 1. Fixed automatic migration of legacy DXQSL Berkeley DB databases to SQLite.
 2. Added migration support for installations where both dxqsl.v1j and
