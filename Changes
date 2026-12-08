@@ -14,6 +14,19 @@
    Spanish guides for SYSOPs.
 6. Improved BadWords normalization guards to avoid false positives when
    joining callsign-like tokens and matching short numeric assignments.
+07Dec26======================================================================
+1. Added support for remote reverse proxies in DXWeb and DXWeb Admin through
+   the DXWEB_TRUSTED_PROXIES configuration variable.
+2. Added explicit IPv4 and IPv6 trusted proxy validation, preserving client
+   IP identification, Origin validation and per-IP security limits.
+3. Maintained backward compatibility with direct access and local Nginx
+   reverse proxy configurations.
+4. Updated English and Spanish installation documentation, including Nginx
+   configuration examples for remote reverse proxies.
+5. Added bilingual configuration diagrams illustrating direct access,
+   local reverse proxy and remote reverse proxy architectures, including
+   the required environment variables for each scenario.
+6. Updated DXWeb to 4.0.8 and DXWeb Admin to 2.0.23.
 05Dec26======================================================================
 1. Fixed automatic migration of legacy DXQSL Berkeley DB databases to SQLite.
 2. Added migration support for installations where both dxqsl.v1j and

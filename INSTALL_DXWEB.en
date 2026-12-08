@@ -1,7 +1,7 @@
 DXWEB AND DXWEB ADMIN - INSTALLATION, UPDATE AND RECOVERY
 ========================================================
 Operational manual in English.
-Revision: December 8, 2026 (installer v0.55, menu v0.12).
+Revision: December 8, 2026 (installer v0.55, menu v0.12; remote proxy addendum).
 
 
 CONTENTS
@@ -14,6 +14,7 @@ CONTENTS
      4.1. First direct HTTP installation
      4.2. Direct HTTPS
      4.3. Nginx HTTP or HTTPS
+     4.3.1. Remote Nginx (manual configuration)
      4.4. Updating and managing a single application
      4.5. Service lifecycle and updates
      4.6. Metrics collection (DXWeb Admin)
@@ -60,15 +61,17 @@ registration when enabled and correctly configured. Previously tested
 versions do not indicate the current versions.
 This protection does not replace passwords or SYSOP authorization.
 
-TWO reference architectures are supplied for each application:
+TWO manager-configured reference architectures are supplied for each application:
 
   A. Direct access, without Nginx.
   B. Nginx reverse proxy on the same server as the applications.
 
 Each architecture supports HTTP or HTTPS and the public ports that can
 be selected from the menu. These are not four different architectures.
-Any other variation (remote proxy, another proxy, subpaths, load
-balancers, manual changes to listening addresses, etc.) is the SYSOP's
+A remote Nginx proxy is also supported by explicit application-level trust
+configuration; see 4.3.1 for the manual example. Any other variation
+(another proxy, subpaths, load balancers, manual changes to listening
+addresses, etc.) is the SYSOP's
 responsibility, including its security, maintenance and validation.
 The examples do not guarantee compatibility with every network.
 
@@ -315,8 +318,9 @@ do not bypass TLS.
 
 4.3. NGINX HTTP OR HTTPS
 -----------------------
-This is a technical example without general official support for proxies
-on other servers or subpaths. Before installing:
+The following menu procedure configures Nginx on the same host only.
+For a separate Nginx server see 4.3.1. Subpaths are not covered.
+Before installing:
 
   nginx -t
   ls -la /etc/nginx/sites-enabled/
@@ -350,6 +354,20 @@ verify Nginx and the backends as described in 6.2 and 6.3. Do not expose
 7480/7481 externally.
 The example assumes the sites-available/sites-enabled layout used by
 the manager; other Nginx layouts require adaptation by the SYSOP.
+
+4.3.1. REMOTE NGINX (MANUAL CONFIGURATION)
+----------------------------------------
+Both applications accept DXWEB_TRUSTED_PROXIES, an explicit list of
+trusted immediate proxy IP addresses. The interactive manager continues
+to configure local Nginx only. For a remote reverse proxy, see:
+  /spider/dxweb/docs/DXWeb_Remote_Proxy_EN.txt
+  /spider/dxweb/docs/DXWeb_Proxy_Configuration_EN.png
+  /spider/dxweb/examples/dxweb-remote-proxy.conf.example
+  /spider/dxweb/examples/dxweb.service.remote-proxy.conf.example
+  /spider/dxweb/examples/dxweb-admin.service.remote-proxy.conf.example
+The examples document listener addresses, ports, per-application systemd
+settings, forwarding headers, firewall restrictions and WebSocket tests.
+The technical DXSpider connection (normally 127.0.0.1:27754) remains local.
 
 4.4. UPDATING AND MANAGING A SINGLE APPLICATION
 ----------------------------------------------
@@ -798,7 +816,9 @@ There is no need to edit them manually when using the installer.
   DXWEB_CLIENT_HOST     DXWeb Admin      Host for connection to DXWeb
   DXWEB_CLIENT_SCHEME   DXWeb Admin      DXWeb connection scheme
   DXWEB_SCHEME          Both             HTTP or HTTPS scheme
-  MOJO_REVERSE_PROXY    Both             HTTP proxy trust
+  MOJO_REVERSE_PROXY    Both             Mojolicious proxy processing
+  DXWEB_TRUSTED_PROXIES Both             Exact remote proxy IP list
+  DXWEB_TRUST_LOOPBACK_PROXY Both        Loopback header trust (0/1)
   DXSPIDER_ROOT         Both             Path to the DXSpider tree
   DXWEB_TLS_CERT        Both             Direct TLS certificate
   DXWEB_TLS_KEY         Both             Direct TLS private key
@@ -828,14 +848,34 @@ it must not be confused with the public proxy port.
 
 DXWEB_CLIENT_HOST and DXWEB_CLIENT_SCHEME are generated according to
 the selected mode and scheme.
-In Nginx mode, the applications listen over HTTP on loopback,
+In manager-configured local Nginx mode, the applications listen over HTTP on loopback,
 even if public access uses HTTPS.
 
-MOJO_REVERSE_PROXY=0 corresponds to direct access and the value 1
-to access through a trusted HTTP proxy.
-For a manual configuration, validate the proxy headers and the real
-client IP against the installed Nginx configuration.
-Do not enable this trust for direct clients.
+The manager sets MOJO_REVERSE_PROXY=0 for direct mode and 1 for local
+Nginx. Application-level Origin and client IP trust are controlled by
+DXWEB_TRUST_LOOPBACK_PROXY (default 1 for compatibility) and the additional
+DXWEB_TRUSTED_PROXIES list (default empty). Recommended explicit values:
+
+  Variable                    Direct   Local Nginx   Remote Nginx
+  DXWEB_TRUST_LOOPBACK_PROXY    0        1             0
+  DXWEB_TRUSTED_PROXIES         empty    empty         192.0.2.10
+  MOJO_REVERSE_PROXY            0        1             0
+
+192.0.2.10 is an example of the exact source IP of a separate Nginx server
+as seen by the backend. Replace it with the real address; comma-separate
+multiple exact IPv4/IPv6 addresses, no CIDR, DNS or wildcard. Loopback
+addresses are configured only via DXWEB_TRUST_LOOPBACK_PROXY. Restart
+each configured web application after changing its environment. Do not
+enable forwarding-header trust for direct clients. See 4.3.1.
+
+For direct access, explicitly set all three variables in each service:
+  Environment=MOJO_REVERSE_PROXY=0
+  Environment=DXWEB_TRUST_LOOPBACK_PROXY=0
+  Environment=DXWEB_TRUSTED_PROXIES=
+An empty allowlist does not disable loopback trust by itself. When changing
+architecture, inspect existing systemd drop-ins and reconcile conflicting
+values. If present, the local 90-dxweb-direct-no-proxy.conf override must
+be removed or adapted before enabling a proxy. Preserve unrelated overrides.
 
 DXWEB_TLS_CERT and DXWEB_TLS_KEY are only included when the
 applications serve HTTPS directly.
@@ -868,7 +908,7 @@ network permits it.
 On some Linux systems, http://0.0.0.0:7380/ or http://0.0.0.0:7381/
 also works locally. This is not a portable URL and is not recommended
 for normal access; use 127.0.0.1 or localhost.
-In Nginx mode, the backends listen on 127.0.0.1 and the browser uses
+In local Nginx mode, the backends listen on 127.0.0.1 and the browser uses
 the public proxy port, not the backend port.
 
 Example in direct mode:
@@ -971,8 +1011,9 @@ Unencrypted HTTP should be reserved for trusted local networks
 or controlled test environments.
 
 Nginx support is provided as a configuration example, without a
-compatibility guarantee for every scenario. External proxies,
-subpaths and certificates must be validated separately.
+compatibility guarantee for every scenario. Remote Nginx can be configured
+explicitly (4.3.1); the actual deployment, subpaths and certificates must
+be validated separately.
 
 Do not recursively change ownership or permissions under /spider
 to resolve access problems.
@@ -993,7 +1034,8 @@ public ports (normally TCP 7380/7381).
 In Nginx mode, allow only the public proxy ports that need to be
 accessible.
 Do not expose 7480/7481 or the technical listener 27754 on untrusted
-networks.
+networks. For remote Nginx, permit backend access only from its exact
+source IP(s) and required local access; see 4.3.1.
 In particular, restrict Admin to authorized networks and users.
 Do not open all ports or disable the firewall for testing.
 Listening on 0.0.0.0 does not imply that every computer can connect:
@@ -1063,3 +1105,19 @@ release. The current revision aligns both manuals and fixes Turnstile
 access. Unix identity permission tests do not replace end-to-end testing
 with systemd, Cloudflare and a browser on the actual installation
 (sections 5 and 6).
+
+Validation on docker-2, 8 December 2026 (DXWeb 4.0.8 / Admin 2.0.23
+at final verification):
+  92/92  Perl admission, proxy trust and per-IP security tests.
+  19/19  Nginx TLS/WebSocket tests with native Mojolicious 9.49 fixtures.
+  18/18  End-to-end tests against both running applications: HTTP 101,
+         ready status, direct access, unauthorized proxy and invalid
+         headers/Origin rejected with HTTP 403, restoration of settings.
+  129/129 automatic checks passed; browser connections to both applications
+         through the simulated remote proxy also confirmed by the SYSOP.
+Final direct mode: both health endpoints HTTP 200, no trusted proxies.
+The remote proxy was simulated using a distinct loopback source address
+(127.0.0.2) with an isolated Nginx instance and TLS, not two physical hosts.
+Each actual deployment still requires its own firewall, certificate,
+listener, browser login and WebSocket verification. These results do not
+certify every network topology or the Turnstile configuration of another host.

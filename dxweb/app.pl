@@ -92,6 +92,7 @@ my $DXS_FRAME_MAX = 256 * 1024;
 # Preserve local nginx deployments; direct installations may disable header trust.
 my $TRUST_LOCAL_PROXY = $ENV{DXWEB_TRUST_LOOPBACK_PROXY} // 1;
 die 'DXWEB_TRUST_LOOPBACK_PROXY must be 0 or 1' unless $TRUST_LOCAL_PROXY =~ /\A[01]\z/;
+my $TRUSTED_PROXIES = DXWeb::Admission::parse_trusted_proxies($ENV{DXWEB_TRUSTED_PROXIES});
 my $CSP_ENFORCE = $ENV{DXWEB_CSP_ENFORCE} // 0;
 die 'DXWEB_CSP_ENFORCE must be 0 or 1' unless $CSP_ENFORCE =~ /\A[01]\z/;
 my $MAX_INPUT_BYTES   = $ENV{MAX_INPUT_BYTES}   // 262144;
@@ -1018,19 +1019,24 @@ sub websocket_origin_allowed($c) {
     my $handle=$s->handle or return 0;
     my $secure=$handle->isa('IO::Socket::SSL') ? 1 : 0;
     return DXWeb::Admission::origin_allowed($h->origin,$h->host,$secure,
-        websocket_peer($c),$h->header('X-Forwarded-Proto'),$TRUST_LOCAL_PROXY);
+        websocket_peer($c),$h->header('X-Forwarded-Proto'),$TRUST_LOCAL_PROXY,$TRUSTED_PROXIES);
 }
 
-# Only Nginx on loopback may supply the browser address. Never trust
-# X-Forwarded-For from an arbitrary WebSocket client (or its first hop).
+# Only the immediate trusted proxy may supply the browser address. Never
+# trust X-Forwarded-For from an arbitrary WebSocket client or its first hop.
 sub websocket_client_ip($c) {
     return DXWeb::Admission::client_ip(websocket_peer($c),
-        $c->req->headers->header('X-Real-IP'),$TRUST_LOCAL_PROXY);
+        $c->req->headers->header('X-Real-IP'),$TRUST_LOCAL_PROXY,$TRUSTED_PROXIES);
 }
 
 websocket '/ws' => sub($c) {
     unless ( websocket_origin_allowed($c) ) {
         $c->render( status => 403, text => 'WebSocket origin forbidden' );
+        return;
+    }
+    my $ip = websocket_client_ip($c);
+    unless (length($ip)) {
+        $c->render( status => 403, text => 'WebSocket client address unavailable' );
         return;
     }
 
@@ -1051,8 +1057,7 @@ websocket '/ws' => sub($c) {
         return;
     }
     $s->high_water_mark($WS_HIGH_WATER);
-    my $ip = websocket_client_ip($c);
-    unless ( length($ip) && $admission->connect($ip) ) {
+    unless ( $admission->connect($ip) ) {
         $c->finish( 1013 => 'per-IP connection limit' );
         return;
     }

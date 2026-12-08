@@ -55,7 +55,7 @@ sub auth_allowed {
 # Canonicalize textual aliases of the same peer, including mapped IPv4.
 sub canonical_ip {
     my ($ip)=@_;
-    return unless defined $ip && !ref($ip) && length($ip)<=64;
+    return unless defined $ip && !ref($ip) && length($ip)<=64 && $ip =~ /\A[0-9A-Fa-f:.]+\z/;
     my $v4=inet_pton(AF_INET,$ip);
     return inet_ntop(AF_INET,$v4) if defined $v4;
     my $v6=inet_pton(AF_INET6,$ip);
@@ -68,10 +68,41 @@ sub local_proxy {
     $ip=canonical_ip($ip)//'';
     return $ip eq '127.0.0.1' || $ip eq '::1';
 }
+# Additional proxies must be literal addresses of the immediate TCP peer.
+# Parse once at startup. Never resolve hostnames or accept ranges/wildcards.
+sub parse_trusted_proxies {
+    my ($raw)=@_;
+    $raw //= '';
+    die "Invalid DXWEB_TRUSTED_PROXIES: expected comma-separated literal IP addresses\n"
+        if ref($raw) || length($raw)>8192;
+    my %proxies;
+    return \%proxies if $raw eq '';
+    for my $item (split /,/, $raw, -1) {
+        $item =~ s/\A[ \t]+|[ \t]+\z//g;
+        my $ip=canonical_ip($item);
+        die "Invalid DXWEB_TRUSTED_PROXIES: expected comma-separated literal IP addresses\n"
+            unless defined($ip) && $ip ne '0.0.0.0' && $ip ne '::';
+        die "DXWEB_TRUSTED_PROXIES: use DXWEB_TRUST_LOOPBACK_PROXY for loopback\n"
+            if local_proxy($ip);
+        $proxies{$ip}=1;
+    }
+    return \%proxies;
+}
+sub trusted_proxy {
+    my ($remote,$trust,$proxies)=@_;
+    my $ip=canonical_ip($remote);
+    return 0 unless defined $ip;
+    return $trust ? 1 : 0 if local_proxy($ip);
+    return ref($proxies) eq 'HASH' && exists($proxies->{$ip}) ? 1 : 0;
+}
 sub client_ip {
-    my ($remote,$real,$trust)=@_;
-    return canonical_ip($real) // canonical_ip($remote) // '' if $trust && local_proxy($remote);
-    return canonical_ip($remote) // '';
+    my ($remote,$real,$trust,$proxies)=@_;
+    my $peer=canonical_ip($remote) // '';
+    return $peer unless trusted_proxy($peer,$trust,$proxies);
+    my $client=canonical_ip($real);
+    # Preserve the historical local-proxy fallback. An explicitly configured
+    # remote proxy must supply a usable single client IP, not a shared bucket.
+    return $client // (local_proxy($peer) ? $peer : '');
 }
 # Parse an HTTP authority, not a general URL. Reject userinfo, path, query,
 # fragment, escaped delimiters, ambiguous ports and multiple header values.
@@ -93,14 +124,18 @@ sub _authority {
     return "$host:".(0+$port);
 }
 sub origin_allowed {
-    my ($origin,$host,$secure,$remote,$forwarded,$trust)=@_;
+    my ($origin,$host,$secure,$remote,$forwarded,$trust,$proxies)=@_;
     return 0 unless defined $origin && !ref($origin) && length($origin)<=320;
     return 0 unless $origin =~ /\A(https?):\/\/(.+)\z/i;
     my ($scheme,$authority)=(lc($1),$2);
     my $expected=$secure?'https':'http';
-    if ($trust && local_proxy($remote) && defined $forwarded && $forwarded ne '') {
-        return 0 unless $forwarded =~ /\Ahttps?\z/i;
-        $expected=lc($forwarded);
+    if (trusted_proxy($remote,$trust,$proxies)) {
+        # Remote proxies must forward a single, explicit public scheme.
+        return 0 if !local_proxy($remote) && (!defined($forwarded) || $forwarded eq '');
+        if (defined $forwarded && $forwarded ne '') {
+            return 0 unless !ref($forwarded) && $forwarded =~ /\Ahttps?\z/i;
+            $expected=lc($forwarded);
+        }
     }
     return 0 unless $scheme eq $expected;
     my $a=_authority($authority,$scheme);

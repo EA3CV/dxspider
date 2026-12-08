@@ -233,7 +233,7 @@ $('registerForm').addEventListener('submit',e=>{
  }
  const turnstile_token=turnstileEnabled && !turnstilePassed?window.turnstile.getResponse(registerWidget):'';
  $('registerSubmit').disabled=true;$('registerResult').textContent='Sending request…';
- if(!send({type:'reg_request',turnstile_token,call:$('registerCall').value.trim().toUpperCase(),ssids,name:$('registerName').value.trim(),email:$('registerEmail').value.trim(),locator:$('registerLocator').value.trim().toUpperCase(),language:$('registerLanguage').value||'EN',comment:$('registerComment').value.trim()})){$('registerSubmit').disabled=false;$('registerResult').textContent='DXSpider connection is not ready.'}
+ if(!send({type:'reg_request',turnstile_token,call:$('registerCall').value.trim().toUpperCase(),ssids,name:$('registerName').value.trim(),email:$('registerEmail').value.trim(),locator:$('registerLocator').value.trim().toUpperCase(),language:$('registerLanguage').value||'EN',comment:$('registerComment').value.trim()})){$('registerSubmit').disabled=false;$('registerResult').textContent='WebSocket connection is not ready.'}
 });
 
 function clearSessionData(){
@@ -268,7 +268,7 @@ $('loginForm').addEventListener('submit',e=>{
  $('loginSubmit').disabled=true;
  takeoverLogin={call,password:$('loginPass').value};
  if(turnstileEnabled && !turnstilePassed && (!turnstileReady || !window.turnstile || !window.turnstile.getResponse(turnstileWidget))){$('loginSubmit').disabled=false;$('loginError').textContent='Complete human verification before login.';return}
- if(!send({type:'auth',call,password:takeoverLogin.password,turnstile_token:turnstileEnabled&&!turnstilePassed?window.turnstile.getResponse(turnstileWidget):''})){takeoverLogin=null;$('loginSubmit').disabled=false;$('loginError').textContent='DXSpider connection is not ready';return}
+ if(!send({type:'auth',call,password:takeoverLogin.password,turnstile_token:turnstileEnabled&&!turnstilePassed?window.turnstile.getResponse(turnstileWidget):''})){takeoverLogin=null;$('loginSubmit').disabled=false;$('loginError').textContent='WebSocket connection is not ready';return}
  $('loginPass').value='';
 });
 function spotCancelPending(){const d=$('spotDialog');d.close();$('spotResult').textContent='';$('spotForm').reset()}
@@ -728,7 +728,7 @@ function handle(m){
        $('loginSubmit').disabled=true;
        if(!send({type:'auth',call:saved.call,password:saved.password,takeover_token:m.takeover_token})){
          $('loginSubmit').disabled=false;
-         $('loginError').textContent='DXSpider connection is not ready';
+         $('loginError').textContent='WebSocket connection is not ready';
          takeoverLogin=null;
        }
      }else{$('loginError').textContent='Existing session preserved.';takeoverLogin=null;}

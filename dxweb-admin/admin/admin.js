@@ -212,7 +212,7 @@ $('loginForm').addEventListener('submit',e=>{
  if(!send({type:'auth',call,password,turnstile_token:token})){
   takeoverLogin=null;
   $('loginSubmit').disabled=false;
-  $('loginError').textContent='DXSpider connection is not ready';
+  $('loginError').textContent='WebSocket connection is not ready';
   return;
  }
  $('loginPass').value='';
@@ -851,7 +851,7 @@ function decision(action){if(authPriv<9)return;
  if(!send({type:`reg_${action}`,request_id:decisionId,note:$('regActionNote').value.replace(/[\r\n]+/g,' ').trim()})){
   $('regAccept').disabled=false;
   $('regReject').disabled=false;
-  $('regActionResult').textContent='DXSpider connection is not ready.';
+  $('regActionResult').textContent='WebSocket connection is not ready.';
  }
 }
 $('deleteUserOpen').onclick=()=>{if(authPriv<9)return;
@@ -871,7 +871,7 @@ $('deleteUserForm').addEventListener('submit',e=>{
  $('deleteUserResult').textContent='Deleting…';
  if(!send({type:'reg_delete_user',target,note:$('deleteUserNote').value.trim()})){
   $('deleteUserConfirm').disabled=false;
-  $('deleteUserResult').textContent='DXSpider connection is not ready.';
+  $('deleteUserResult').textContent='WebSocket connection is not ready.';
  }
 });
 
@@ -985,7 +985,7 @@ function handleMessage(m){
      $('loginSubmit').disabled=true;
      if(!send({type:'auth',call:saved.call,password:saved.password,takeover_token:m.takeover_token})){
        $('loginSubmit').disabled=false;takeoverLogin=null;
-       showLogin('DXSpider connection is not ready');
+       showLogin('WebSocket connection is not ready');
      }
    }else{takeoverLogin=null;showLogin('Existing session preserved.');}
    return;

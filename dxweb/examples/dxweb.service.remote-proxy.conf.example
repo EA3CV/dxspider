@@ -1,0 +1,9 @@
+# Example systemd drop-in for dxweb.service ON THE DXSPIDER HOST.
+# Merge with existing overrides. Replace both example IP addresses.
+[Service]
+Environment=HTTP_HOST=192.0.2.20
+Environment=HTTP_PORT=7480
+Environment=DXWEB_SCHEME=http
+Environment=MOJO_REVERSE_PROXY=0
+Environment=DXWEB_TRUST_LOOPBACK_PROXY=0
+Environment=DXWEB_TRUSTED_PROXIES=192.0.2.10

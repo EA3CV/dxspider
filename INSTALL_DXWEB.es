@@ -1,7 +1,7 @@
 DXWEB Y DXWEB ADMIN - INSTALACIÓN, ACTUALIZACIÓN Y RECUPERACIÓN
 ================================================================
 Manual operativo en español.
-Revisión: 8 de diciembre de 2026 (motor v0.55, menú v0.12).
+Revisión: 8 de diciembre de 2026 (motor v0.55, menú v0.12; adenda proxy remoto).
 
 ÍNDICE
 ------
@@ -13,6 +13,7 @@ Revisión: 8 de diciembre de 2026 (motor v0.55, menú v0.12).
      4.1. Primera instalación directa HTTP
      4.2. HTTPS directo
      4.3. Nginx HTTP o HTTPS
+     4.3.1. Nginx remoto (configuración manual)
      4.4. Actualización y gestión de una sola aplicación
      4.5. Ciclo de vida y actualizaciones de servicios
      4.6. Recopilación de métricas (DXWeb Admin)
@@ -64,14 +65,15 @@ Turnstile protege el inicio de sesión en ambas aplicaciones y el
 registro público en DXWeb cuando está habilitado y bien configurado.
 No sustituye contraseñas ni autorización de SYSOP.
 
-Se proporcionan DOS arquitecturas de referencia para cada aplicación:
+El gestor configura DOS arquitecturas de referencia para cada aplicación:
 
   A. Acceso directo, sin Nginx (no necesita Docker).
   B. Proxy inverso Nginx en el mismo servidor que las aplicaciones.
 
 Cada arquitectura admite HTTP o HTTPS y los puertos públicos elegidos
-en el menú. No son cuatro arquitecturas distintas. Cualquier otra
-variante (proxy remoto, otro proxy, subrutas, balanceadores, cambios
+en el menú. No son cuatro arquitecturas distintas. También se admite
+Nginx remoto mediante confianza explícita en las aplicaciones (4.3.1).
+Cualquier otra variante (otro proxy, subrutas, balanceadores, cambios
 manuales de direcciones de escucha, etc.) es responsabilidad del SYSOP,
 incluidas seguridad, mantenimiento y validación. Los ejemplos no
 garantizan la compatibilidad con todas las redes.
@@ -91,6 +93,8 @@ y conserva el anterior; NO es el procedimiento habitual de gestión
 de servicios ni de actualización del código integrado en /spider.
 El diagrama en español está en:
   /spider/dxweb/docs/DXWeb_Configuration_ES.png
+Para los tres escenarios de confianza en proxies, consulte también:
+  /spider/dxweb/docs/DXWeb_Proxy_Configuration_ES.png
 Compruebe los puertos antes de usarlo para un despliegue concreto.
 
 Como root en el servidor DXSpider:
@@ -288,8 +292,9 @@ certificado, corríjalo antes de aplicar; no eluda TLS.
 
 4.3. NGINX HTTP O HTTPS
 ------------------------
-Ejemplo técnico sin garantía general para proxies de otros servidores
-o subrutas. Antes de instalar:
+El siguiente procedimiento del menú configura únicamente Nginx local.
+Para Nginx en otro servidor, consulte 4.3.1. No se cubren subrutas.
+Antes de instalar:
 
   nginx -t
   ls -la /etc/nginx/sites-enabled/
@@ -320,6 +325,20 @@ proporcione las rutas de certificado y clave. Revise identidad, plan y
 confirmación como en 4.1. Verifique Nginx y backends según 6.2 y 6.3.
 No exponga 7480/7481 externamente. El ejemplo supone la estructura
 sites-available/sites-enabled; otras requieren adaptación por el SYSOP.
+
+4.3.1. NGINX REMOTO (CONFIGURACIÓN MANUAL)
+------------------------------------------
+Ambas aplicaciones admiten DXWEB_TRUSTED_PROXIES, lista explícita de
+IP exactas de los proxies TCP inmediatos autorizados. El gestor sigue
+configurando únicamente Nginx local. Para Nginx en otra máquina:
+  /spider/dxweb/docs/DXWeb_Remote_Proxy_ES.txt
+  /spider/dxweb/docs/DXWeb_Proxy_Configuration_ES.png
+  /spider/dxweb/examples/dxweb-remote-proxy.conf.example
+  /spider/dxweb/examples/dxweb.service.remote-proxy.conf.example
+  /spider/dxweb/examples/dxweb-admin.service.remote-proxy.conf.example
+Los ejemplos documentan direcciones de escucha, puertos, configuración
+systemd de cada aplicación, cabeceras, firewall y pruebas WebSocket.
+La conexión técnica a DXSpider (normalmente 127.0.0.1:27754) sigue local.
 
 4.4. ACTUALIZACIÓN Y GESTIÓN DE UNA SOLA APLICACIÓN
 ---------------------------------------------------
@@ -693,7 +712,9 @@ si utiliza el instalador.
   DXWEB_CLIENT_HOST     DXWeb Admin      Host de conexión a DXWeb
   DXWEB_CLIENT_SCHEME   DXWeb Admin      Esquema conexión DXWeb
   DXWEB_SCHEME          Ambas            Esquema HTTP/HTTPS
-  MOJO_REVERSE_PROXY    Ambas            Confianza proxy HTTP
+  MOJO_REVERSE_PROXY    Ambas            Procesamiento proxy Mojolicious
+  DXWEB_TRUSTED_PROXIES Ambas            Lista IP exactas de proxies remotos
+  DXWEB_TRUST_LOOPBACK_PROXY Ambas        Confianza loopback (0/1)
   DXSPIDER_ROOT         Ambas            Ruta árbol DXSpider
   DXWEB_TLS_CERT        Ambas            Certificado TLS directo
   DXWEB_TLS_KEY         Ambas            Clave privada TLS directo
@@ -715,12 +736,36 @@ navegador. Al actualizar, el motor conserva los valores existentes.
 HTTP_HOST y HTTP_PORT son exclusivos de DXWeb. DXWEB_HOST y DXWEB_PORT
 son de Admin. DXWEB_CLIENT_PORT indica a Admin el puerto backend de
 DXWeb, no el puerto público del proxy. DXWEB_CLIENT_HOST y
-DXWEB_CLIENT_SCHEME se generan según modo y esquema. Con Nginx, las webs
-escuchan HTTP en loopback aunque el acceso público use HTTPS.
-MOJO_REVERSE_PROXY=0 corresponde a acceso directo; 1, a través de proxy
-HTTP de confianza. En configuración manual, valide cabeceras de proxy
-e IP real de cliente frente a Nginx instalado. No confíe en clientes
-directos. DXWEB_TLS_CERT y DXWEB_TLS_KEY solo se incluyen cuando las webs
+DXWEB_CLIENT_SCHEME se generan según modo y esquema. Con Nginx local,
+las webs escuchan HTTP en loopback aunque el acceso público use HTTPS.
+El gestor establece MOJO_REVERSE_PROXY=0 para acceso directo y 1 para
+Nginx local. La confianza de Origin y de IP del cliente se controla en
+las aplicaciones mediante DXWEB_TRUST_LOOPBACK_PROXY (por defecto 1 por
+compatibilidad) y DXWEB_TRUSTED_PROXIES (por defecto vacía).
+Valores explícitos recomendados:
+
+  Variable                    Directo  Nginx local  Nginx remoto
+  DXWEB_TRUST_LOOPBACK_PROXY    0        1            0
+  DXWEB_TRUSTED_PROXIES         vacía    vacía        192.0.2.10
+  MOJO_REVERSE_PROXY            0        1            0
+
+192.0.2.10 es una IP de ejemplo; sustituir por la dirección TCP origen
+real de Nginx vista por el backend. Se admiten varias IP exactas IPv4/IPv6
+separadas por comas, sin CIDR, DNS ni comodines. Las direcciones loopback
+se gestionan con DXWEB_TRUST_LOOPBACK_PROXY. Reinicie cada aplicación
+configurada tras cambiar su entorno. No confíe en cabeceras reenviadas
+por clientes directos. Consulte 4.3.1.
+
+Para acceso directo, defina explícitamente las tres variables en cada servicio:
+  Environment=MOJO_REVERSE_PROXY=0
+  Environment=DXWEB_TRUST_LOOPBACK_PROXY=0
+  Environment=DXWEB_TRUSTED_PROXIES=
+La lista vacía no desactiva por sí sola la confianza en loopback. Al cambiar
+de arquitectura, revise los drop-ins de systemd y resuelva valores en conflicto.
+Si existe el override local 90-dxweb-direct-no-proxy.conf, retírelo o adáptelo
+antes de activar un proxy. Conserve los demás overrides.
+
+DXWEB_TLS_CERT y DXWEB_TLS_KEY solo se incluyen cuando las webs
 sirven HTTPS directamente. Con Nginx, configure certificado y clave en
 el proxy, no en backends HTTP.
 Para comprobar los valores reales instalados:
@@ -743,7 +788,7 @@ suelen funcionar desde el servidor; desde otro equipo puede utilizarse
 IP o DNS del servidor si la red lo permite. En algunos sistemas Linux
 también funciona localmente http://0.0.0.0:7380/ o http://0.0.0.0:7381/;
 no es una URL portable ni recomendada: use 127.0.0.1 o localhost.
-En Nginx, backends escuchan en 127.0.0.1 y navegador usa puerto público.
+En Nginx local, backends escuchan en 127.0.0.1 y navegador usa puerto público.
 Ejemplo directo:
   LISTEN ... 0.0.0.0:7380
   LISTEN ... 0.0.0.0:7381
@@ -812,7 +857,8 @@ por Internet o redes públicas. Es especialmente importante para Admin,
 que proporciona funciones administrativas y exige autenticación. HTTP
 sin cifrado debe reservarse para redes de confianza o pruebas controladas.
 Nginx es un ejemplo de configuración, sin garantía de compatibilidad
-universal; proxies externos, subrutas y certificados requieren validación
+universal. Nginx remoto puede configurarse explícitamente (4.3.1);
+el despliegue real, las subrutas y los certificados requieren validación
 separada. No cambie recursivamente propietario o permisos de /spider
 para resolver problemas de acceso. La instalación no requiere detener
 ni reinstalar DXSpider. No use este manual para gestionar otros proyectos.
@@ -825,7 +871,9 @@ y responda localmente. El SYSOP debe configurar y mantener esas reglas;
 no se proporciona política universal. En modo directo, permita solo los
 puertos públicos necesarios (normalmente TCP 7380/7381). En Nginx,
 solo los puertos públicos del proxy que deban ser accesibles. No exponga
-7480/7481 ni listener técnico 27754 a redes no confiables. Restrinja
+7480/7481 ni listener técnico 27754 a redes no confiables. Para Nginx
+remoto permita los backends solo desde las IP de origen autorizadas
+y el acceso local necesario (4.3.1). Restrinja
 Admin a redes y usuarios autorizados. No abra todos los puertos ni
 deshabilite firewall para probar. Escuchar en 0.0.0.0 no implica que todos
 los equipos puedan conectar: depende de la red y sus reglas. Si curl
@@ -895,3 +943,19 @@ La revisión actual normaliza ambos manuales y corrige el acceso a
 Turnstile. Las pruebas de permisos se realizan con identidades Unix;
 la comprobación de extremo a extremo con systemd, Cloudflare y navegador
 corresponde a la instalación real (secciones 5 y 6).
+
+Validación en docker-2, 8 de diciembre de 2026 (DXWeb 4.0.8 / Admin 2.0.23
+al verificar el cierre):
+  92/92  Pruebas Perl de admisión, confianza en proxies y seguridad por IP.
+  19/19  Pruebas Nginx TLS/WebSocket con Mojolicious 9.49 nativo y fixtures.
+  18/18  Pruebas extremo a extremo contra ambas aplicaciones operativas:
+         HTTP 101, estado listo, acceso directo, rechazo HTTP 403 de proxy
+         no autorizado, cabeceras/Origin incorrectos y restauración.
+  129/129 comprobaciones automáticas superadas; el SYSOP confirmó también
+         las conexiones desde el navegador a ambas webs vía proxy simulado.
+Modo directo final: ambos healthz HTTP 200, sin proxies de confianza.
+El proxy remoto se simuló con una dirección loopback de origen distinta
+(127.0.0.2), Nginx aislado y TLS, no con dos máquinas físicas.
+Cada despliegue real requiere verificar firewall, certificados, listeners,
+login desde navegador y WebSocket. Estos resultados no certifican todas
+las topologías de red ni la configuración Turnstile de otro host.
