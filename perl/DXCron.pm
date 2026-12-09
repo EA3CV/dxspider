@@ -83,7 +83,7 @@ sub cread
 		my $err = '';
 
 		if (defined $min && defined $hour && defined $cmd) { # it isn't all of them, but should be enough to tell if this is a real line
-			$err .= parse($ref, 'min', $min, 0, 60);
+			$err .= parse($ref, 'min', $min, 0, 59);
 			$err .= parse($ref, 'hour', $hour, 0, 23);
 			$err .= parse($ref, 'mday', $mday, 1, 31);
 			$err .= parse($ref, 'month', $month, 1, 12, "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec");
@@ -116,30 +116,34 @@ sub parse
 	my $high = shift;
 	my @req;
 
-	# handle '*' values
+	# A bare wildcard has the original unrestricted representation.
 	if ($val eq '*') {
 		$ref->{$sort} = 0;
 		return '';
 	}
 
-	# handle comma delimited values
-	my @comma = split /,/o, $val;
-	for (@comma) {
-		my @minus = split /-/o;
-		if (@minus == 2) {
-			return  ", $sort should be $low >= $minus[0] <= $high" if $minus[0] < $low || $minus[0] > $high;
-			return  ", $sort should be $low >= $minus[1] <= $high" if $minus[1] < $low || $minus[1] > $high;
-			my $i;
-			for ($i = $minus[0]; $i <= $minus[1]; ++$i) {
-				push @req, 0 + $i; 
-			}
+	# Expand numbers, inclusive ranges and steps at load time. The
+	# scheduler continues to use the same lists of allowed values.
+	for my $part (split /,/, $val, -1) {
+		my ($first, $last, $step);
+		if ($part =~ /\A\*\/([0-9]+)\z/) {
+			($first, $last, $step) = ($low, $high, $1);
+		} elsif ($part =~ /\A([0-9]+)-([0-9]+)(?:\/([0-9]+))?\z/) {
+			($first, $last, $step) = ($1, $2, defined($3) ? $3 : 1);
+		} elsif ($part =~ /\A[0-9]+\z/) {
+			($first, $last, $step) = ($part, $part, 1);
 		} else {
-			return ", $sort should be $low >= $val <= $high" if $_ < $low || $_ > $high;
-			push @req, 0 + $_;
+			return ", $sort invalid value '$part'";
+		}
+		return ", $sort step must be positive" unless $step > 0;
+		return ", $sort should be between $low and $high" if $first < $low || $first > $high || $last < $low || $last > $high;
+		return ", $sort range start exceeds end" if $first > $last;
+		for (my $i = 0 + $first; $i <= $last; $i += $step) {
+			push @req, $i;
 		}
 	}
+	return ", $sort empty value" unless @req;
 	$ref->{$sort} = \@req;
-	
 	return '';
 }
 
@@ -168,7 +172,7 @@ sub process
 			if ((!$cron->{min} || grep $_ eq $min, @{$cron->{min}}) &&
 				(!$cron->{hour} || grep $_ eq $hour, @{$cron->{hour}}) &&
 				(!$cron->{mday} || grep $_ eq $mday, @{$cron->{mday}}) &&
-				(!$cron->{mon} || grep $_ eq $mon, @{$cron->{mon}}) &&
+				(!$cron->{month} || grep $_ eq $mon, @{$cron->{month}}) &&
 				(!$cron->{wday} || grep $_ eq $wday, @{$cron->{wday}})	){
 				
 				if ($cron->{cmd}) {

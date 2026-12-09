@@ -1,5 +1,5 @@
 # Copyright (c) 2000 Dirk Koopman
-# BadWords v0.39 candidate: guard callsign joins and short numeric assignments.
+# BadWords v0.40: support the explicit global administrative destination.
 # Internal matching engine.
 # This package lives inside BadWords.pm; no separate module is required.
 package BadWords::Engine;
@@ -8,7 +8,7 @@ use warnings;
 use Encode qw(decode FB_CROAK LEAVE_SRC);
 use Config;
 use DXUtil ();
-our $VERSION = '0.39';
+our $VERSION = '0.40';
 
 # Mixed alphanumeric primary spellings retain their exact identity.
 # They are deliberately exact-only: do not infer an intended letter.
@@ -427,7 +427,7 @@ use Encode qw(decode FB_QUIET);
 use File::Temp qw(tempfile);
 use Data::Dumper ();
 use IO::Handle ();
-our $VERSION='0.39';
+our $VERSION='0.40';
 # Administrative source limits. No message is truncated. Limits apply to administrative
 # sources only. A single job, including retirement, is allowed.
 our $MAX_RULES=10_000;
@@ -1049,8 +1049,17 @@ sub _edit_plan {
     return undef if $op eq 'load' || $op eq 'empty';
     my %want=map {uc($_)=>1} @$words; my %where;
     for my $n (keys %$files) {for (@{$files->{$n}{words}}) {push @{$where{$_}},$n}}
-    my $name='badword.new';
-    if ($op eq 'add') {for (sort keys %want) {return {rejected=>"already defined: $_"} if exists $where{$_}}}
+    my $global=$op eq 'add_global';
+    $op='add' if $global;
+    my $name=$global?'badword.global':'badword.new';
+    if ($op eq 'add') {
+        for (sort keys %want) {
+            # Explicit GLOBAL targets that layer only; ordinary ADD keeps
+            # its original duplicate check across all sources.
+            return {rejected=>"already defined: $_"}
+                if $where{$_} && (!$global || grep {$_ eq $name} @{$where{$_}});
+        }
+    }
     elsif ($op eq 'remove') {
         my %targets;
         for (sort keys %want) {return {rejected=>"not defined: $_"} unless $where{$_};$targets{$_}=1 for @{$where{$_}}}
@@ -1377,11 +1386,11 @@ sub _request {
     my ($op,@words)=@_;my $request_start=_now();
     return 'BadWords: busy; use show/badword status' if $job||$retired;
     return 'BadWords: missing local_data' unless defined $main::local_data && length $main::local_data;
-    return 'BadWords: empty batch' if $op=~/^(?:add|remove)$/ && !@words;
+    return 'BadWords: empty batch' if $op=~/^(?:add|add_global|remove)$/ && !@words;
     return 'BadWords: batch limit 64' if @words>64;
     for (@words) {return 'BadWords: invalid rule (3..32 ASCII; letters/digits, supported compound separators . , ; : _ / + -)' unless BadWords::Engine::valid_rule($_);$_=uc $_}
     my %seen;@words=grep {!$seen{$_}++} @words;
-    return 'BadWords: load a valid generation before editing' if !$generation && $op=~/^(?:add|remove)$/;
+    return 'BadWords: load a valid generation before editing' if !$generation && $op=~/^(?:add|add_global|remove)$/;
     my $ok=eval {$timer=Mojo::IOLoop->recurring($INTERVAL=>\&_tick);defined $timer};return 'BadWords: cannot schedule reload' unless $ok;
     $job={id=>++$next_id,op=>$op,words=>\@words,dir=>$main::local_data,data=>$main::data,engine=>BadWords::Engine->empty,count=>0,deadline=>_now()+$TIMEOUT,previous_status=>$status};
     ++$jobs_queued;
@@ -1402,7 +1411,13 @@ sub init {
 }
 sub load {my $r=_request('load');if (!$job && !$generation) {$status='FAILED';$last_result='FAILED';$detail=$r}return $r}
 sub load_empty {return _request('empty')}
-sub add_word {return _request('add',@_)}
+sub add_word {
+    my @words=@_;
+    my $global=@words && defined($words[0]) && lc($words[0]) eq 'global';
+    shift @words if $global;
+    return 'BadWords: global must be the first argument' if grep {defined($_) && lc($_) eq 'global'} @words;
+    return _request($global?'add_global':'add',@words);
+}
 sub remove_word {return _request('remove',@_)}
 sub cancel {
     return 'BadWords: no pending reload' unless $job;

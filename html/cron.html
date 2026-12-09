@@ -69,6 +69,16 @@ Last modified: Mon Apr 23 01:00:44 BST 2001
     <p>Lists are allowed.  A list is a set of numbers (or ranges)
     separated by commas.  Examples: <tt>1,2,5,9</tt> or <tt>0-3,5,8-12</tt>.
 
+    <p>Steps are allowed in all five time fields. Use <tt>*/5</tt> in the
+    minute field to run at minutes 0, 5, 10, ..., 55 of each hour.
+    A step may also follow an inclusive range: <tt>10-30/5</tt> selects
+    10, 15, 20, 25 and 30. Steps must be positive integers, starting
+    from the field minimum for <tt>*</tt>, or from the start of the range.
+    They may be combined with other values in a comma-separated list.
+    For example, <tt>0,15-45/10</tt> selects 0, 15, 25, 35 and 45.
+    Steps select calendar field values, not an interval measured from
+    when the daemon started.
+
 	<p>Commands are actually small snippets of perl. They can be anything legal within
 	  perl and the context of the DXSpider <tt>cluster.pl</tt> daemon. The normal use will be connecting
 	  to another cluster and a set of routines are specially provided in the context

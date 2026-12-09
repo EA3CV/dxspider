@@ -407,6 +407,322 @@ DX cluster <indicativo>. Este proceso crea un nuevo proceso 'client'
 que usará el script en /spider/connect/<indicativo> para realizar
 la conversación necesaria y efectuar la conexión con el cluster.
 
+=== 9^CRON^Programación de tareas automáticas en DXSpider
+DXCron es el planificador interno de tareas de DXSpider. Permite
+ejecutar comandos del clúster, mantener conexiones, comprobar la
+presencia de estaciones, ejecutar programas externos y utilizar
+funciones Perl.
+
+Su funcionamiento es independiente del cron del sistema operativo.
+
+FICHEROS DE CONFIGURACIÓN
+-------------------------
+
+/spider/cmd/crontab        Tareas estándar de DXSpider.
+/spider/local_cmd/crontab  Tareas personalizadas por el SYSOP.
+
+Las tareas de ambos ficheros se combinan. Se recomienda modificar
+exclusivamente el fichero local.
+
+DXSpider comprueba los cambios de los ficheros existentes en los
+cambios de minuto. No es necesario reiniciar después de editarlos.
+Para retirar tareas, edite el fichero en vez de eliminarlo.
+Las líneas vacías y las que comienzan por # se ignoran.
+
+SINTAXIS
+--------
+
+Cada tarea consta de cinco campos temporales y una expresión Perl.
+
+  Minuto  Hora  Día   Mes   Día semana  Expresión Perl
+  ------  ----  ---   ---   ----------  --------------
+   0-59   0-23  1-31  1-12     0-6      acción
+
+Los días de la semana son:
+
+  0  Domingo
+  1  Lunes
+  2  Martes
+  3  Miércoles
+  4  Jueves
+  5  Viernes
+  6  Sábado
+
+Todos los campos temporales deben coincidir para ejecutar la tarea,
+incluidos el día del mes y el día de la semana (AND).
+
+EXPRESIONES TEMPORALES
+---------------------
+
+  *              Cualquier valor.
+  5              Un valor específico.
+  1,5,10         Lista de valores.
+  10-20          Rango de valores inclusivo.
+  */5            Intervalos de cinco unidades.
+  10-30/5        Intervalos dentro de un rango.
+  0,15-45/10     Combinación de valores, rangos e intervalos.
+
+Los intervalos deben ser números enteros positivos y comienzan
+en el valor mínimo del campo o del rango especificado, no a partir
+del arranque del nodo. Se admiten en los cinco campos.
+
+No se admiten nombres de meses, nombres de días ni las expresiones
+especiales @reboot, @daily, @hourly, etc.
+
+EJEMPLOS DE PROGRAMACIÓN
+------------------------
+
+  * * * * *         Cada minuto.
+  */5 * * * *       Cada 5 minutos.
+  */15 * * * *      Cada 15 minutos.
+  0 * * * *         Cada hora.
+  0 */2 * * *       Cada 2 horas.
+  0 0 * * *         Todos los días a medianoche.
+  30 2 * * 3        Los miércoles a las 02:30.
+  0 8 * * 1-5       De lunes a viernes a las 08:00.
+  0 8 * * 0,6       Sábados y domingos a las 08:00.
+  0 0 1 * *         Primer día de cada mes.
+  0 0 1 1 *         Primer día de cada año.
+  10-30/5 * * * *   Minutos 10, 15, 20, 25 y 30.
+  */5 8-20 * * *    Cada 5 minutos de 08:00 a 20:55.
+  */10 8-18 * * 1-5 Cada 10 minutos, lunes a viernes, 08:00-18:50.
+  0 12 * 6-8 *      A las 12:00 de junio a agosto.
+  0 0 1 */3 *       El día 1 de enero, abril, julio y octubre.
+  0 12 1 * 1        El día 1 del mes si es lunes.
+
+ZONA HORARIA
+------------
+
+DXCron utiliza UTC por defecto.
+
+  LOCALE=UTC         Utilizar la hora UTC.
+  LOCALE=LOCAL       Utilizar la hora local del servidor.
+
+Esta configuración afecta a todas las tareas del planificador.
+Si existen varias declaraciones, prevalece la última leída.
+Se recomienda UTC para evitar ambigüedades con el horario de verano.
+
+FUNCIONES DISPONIBLES
+---------------------
+
+run_cmd("comando")
+
+  Ejecuta un comando de DXSpider utilizando el indicativo del
+  propio nodo. Su salida se registra con la depuración cron activa.
+
+    run_cmd("show/cluster")
+    run_cmd("load/badip")
+    run_cmd("load/badwords")
+    run_cmd("export_users")
+
+spawn("comando")
+
+  Ejecuta un programa externo mediante un subproceso, sin esperar
+  a que termine dentro de la tarea principal de cron.
+  Se ejecuta con los permisos de DXSpider. Su salida estándar se
+  registra con la depuración cron activa.
+
+    spawn("df -h")
+    spawn("perl /spider/local/maintenance.pl")
+
+spawn_cmd("comando")
+
+  Ejecuta un comando de DXSpider mediante un subproceso.
+
+    spawn_cmd("show/dxstats")
+
+  No debe utilizarse para modificar el estado en memoria del proceso
+  principal: el subproceso tiene su propia memoria.
+
+connected("indicativo")
+
+  Comprueba si el indicativo especificado está conectado directamente
+  al nodo local. Debe incluirse el SSID si existe.
+
+    connected("EA3CV-2")
+
+start_connect("indicativo")
+
+  Inicia una conexión utilizando el mecanismo normal de DXSpider.
+
+    start_connect("EA3CV-2")
+
+disconnect("indicativo")
+
+  Desconecta una estación o nodo conectado localmente.
+
+    disconnect("EA3CV-2")
+
+present("indicativo")
+
+  Comprueba si el indicativo exacto está presente en las tablas de
+  routing, aunque no esté conectado directamente al nodo local.
+
+    present("EA3CV-5")
+
+presentish("indicativo")
+
+  Comprueba la presencia del indicativo base, incluyendo sus variantes
+  con SSID del 1 al 15.
+
+    presentish("EA3CV")
+
+present_on("indicativo", "nodo")
+
+  Comprueba si el indicativo exacto aparece como usuario del nodo.
+
+    present_on("EA3CV-5", "GB7DJK")
+
+presentish_on("indicativo", "nodo")
+
+  Comprueba si existe un usuario cuyo indicativo comienza por la
+  secuencia indicada en el nodo especificado. Esta búsqueda por prefijo
+  puede incluir otros indicativos que comiencen por la misma secuencia.
+
+    presentish_on("EA3CV", "GB7DJK")
+
+last_connect("indicativo")
+
+  Devuelve la última conexión registrada como Unix timestamp (segundos
+  desde el 1 de enero de 1970). Si está conectado localmente, devuelve
+  el tiempo actual. Si el indicativo no existe, devuelve cero.
+
+    last_connect("EA3CV-2")
+
+rcmd("nodo", "comando")
+
+  Envía un comando remoto a otro nodo mediante RCMD. El nodo debe
+  ser conocido en las tablas de routing y disponer de versión.
+  La ejecución depende de la autorización del nodo receptor.
+
+    rcmd("EA3CV-2", "show/cluster")
+
+EXPRESIONES PERL
+----------------
+
+La acción de cada tarea es una expresión Perl. Se pueden utilizar
+condiciones, operadores lógicos, variables y funciones.
+
+  if        Ejecutar si se cumple la condición.
+  unless    Ejecutar si no se cumple la condición.
+  &&        Y lógico.
+  ||        O lógico.
+  !         Negación.
+  ;         Separador de instrucciones.
+
+Algunas variables disponibles:
+
+  $main::mycall     Indicativo del nodo local.
+  $main::systime    Tiempo actual de DXSpider.
+  $main::root       Directorio raíz de DXSpider.
+  $main::version    Versión de DXSpider.
+
+Algunas funciones auxiliares:
+
+  cldate()          Fecha actual UTC.
+  ztime()           Hora UTC.
+  cldatetime()      Fecha y hora actuales UTC.
+
+También pueden utilizarse funciones de otros módulos Perl disponibles
+dentro de DXSpider.
+
+EJEMPLOS PRÁCTICOS
+------------------
+
+Mantener una conexión comprobando su estado cada cinco minutos:
+
+  */5 * * * * start_connect("EA3CV-2") unless connected("EA3CV-2")
+
+Conectar con un nodo alternativo cuando el principal no esté conectado:
+
+  */5 * * * * start_connect("EA3CV-3") unless connected("EA3CV-2")
+
+Esta condición sólo comprueba el nodo principal.
+
+Desconectar un nodo todos los días a medianoche:
+
+  0 0 * * * disconnect("EA3CV-2") if connected("EA3CV-2")
+
+Recargar la lista BADIP cada quince minutos:
+
+  */15 * * * * run_cmd("load/badip")
+
+Recargar las listas BadWords cada hora:
+
+  0 * * * * run_cmd("load/badwords")
+
+Exportar la base de usuarios semanalmente:
+
+  30 2 * * 3 run_cmd("export_users")
+
+Ejecutar un programa externo todos los días a las 04:00:
+
+  0 4 * * * spawn("perl /spider/local/maintenance.pl")
+
+El programa debe existir y disponer de los permisos necesarios.
+
+Ejecutar un comando remoto cada treinta minutos:
+
+  */30 * * * * rcmd("EA3CV-2", "show/cluster")
+
+Ejecutar varios comandos consecutivamente:
+
+  0 4 * * * run_cmd("load/badip"); run_cmd("load/badwords")
+
+Ejecutar directamente una función interna de DXSpider:
+
+  2 0 * * * DXDebug::dbgclean()
+
+Cada tarea debe escribirse en una única línea física del fichero.
+
+DIAGNÓSTICO
+-----------
+
+Para activar la depuración del planificador:
+
+  set/debug cron
+
+Permite observar la lectura de los ficheros, la incorporación de
+tareas, la ejecución de comandos y los errores encontrados.
+
+Para desactivar la depuración:
+
+  unset/debug cron
+
+Para consultar los niveles de depuración activos:
+
+  show/debug
+
+CONSIDERACIONES IMPORTANTES
+---------------------------
+
+Las expresiones Perl se ejecutan dentro del proceso principal
+de DXSpider, salvo las operaciones delegadas a subprocesos.
+Una tarea lenta o bloqueante puede afectar a todo el nodo.
+Utilice spawn() para programas externos que puedan requerir
+un tiempo considerable de ejecución.
+No utilice sleep() ni operaciones bloqueantes prolongadas
+dentro del proceso principal.
+
+La resolución del planificador es de un minuto. Las tareas que
+coincidan en el mismo minuto se invocan en el orden de carga:
+primero las estándar, después las locales.
+Las tareas no ejecutadas durante una parada no se recuperan al arrancar.
+DXCron no impide que varias ejecuciones de un subproceso se solapen.
+Antes de incorporar una tarea, compruebe que no existe ya en el
+crontab estándar.
+Los ficheros crontab deben ser modificados exclusivamente por
+administradores autorizados.
+
+Véase también:
+
+  SET/DEBUG
+  UNSET/DEBUG
+  SHOW/DEBUG
+  CONNECT
+  DISCONNECT
+  RCMD
+
 === 9^DELETE/USDB <indicativo> ...^Borra este usuario de la base de datos USA
 Este comando borrará por completo uno o más indicativos de
 la base de datos de indicativos americanos.
@@ -1605,9 +1921,27 @@ Este es por defecto el estado de este comando.
 
 === 5^SET/ARCLUSTER <indicativo> [<indicativo>..]^Define el nodo como AR-Cluster
 
-=== 8^SET/BADDX <indicativo>..^Rechaza <indicativo> en un spot de DX
+=== 8^SET/BADDX [global] <indicativo>..^Rechaza <indicativo> en un spot de DX
 Puede ser un indicativo o una palabra que no queremos ver en nuestro
 sistema. Tampoco es enviado a ninguno de nuestros enlaces.
+
+El comando SET se puede utilizar de dos formas:
+
+  set/baddx XX2YYY
+    Añade la entrada a local_data/baddx.local (uso normal).
+
+  set/baddx global XX2YYY
+    Añade la entrada a local_data/baddx.global.
+
+La palabra opcional global está reservada y debe ser el primer argumento
+(en mayúsculas o minúsculas). Puede ir seguida de una o más entradas.
+Si el fichero .global no existe, se crea. Se conservan las entradas
+existentes y no se añaden duplicados a ese fichero. Una entrada que ya
+figure en otro fichero de la lista puede añadirse también a .global
+sin eliminarla del otro fichero. Solo se modifica el fichero local
+.global; no se publica.
+La lista activa se actualiza automáticamente.
+
 === 8^UNSET/BADDX <indicativo>..^Acepta de nuevo <indicativo> en un spot de DX
 Definiendo una palabra como 'baddx' evitará spots con esa palabra
 en el campo del indicativo de un spot de DX ( como en: DX 14001.1 FR0G)
@@ -1622,11 +1956,56 @@ Para permitir una palabra de nuevo, usa el siguiente comando ...
 
   unset/baddx VIDEO
 
-=== 8^SET/BADNODE <indicativo>..^Rechazar spots generados en este nodo
+=== 6^SET/BADIP [global|sufijo] <IP|IP-IP|IP/prefijo>..^Bloquea conexiones y spots de estas direcciones IP
+Este comando impide las conexiones a este nodo desde las IP indicadas.
+También descarta los spots PC61 procedentes de estas direcciones.
+
+  set/badip 192.0.2.10
+    Añade la dirección a local_data/badip.local (por defecto).
+
+  set/badip global 192.0.2.10
+    Añade la dirección a local_data/badip.global.
+
+El sufijo opcional es el primer argumento, antes de las direcciones.
+Usa global (en minúsculas) para seleccionar badip.global; también se
+admiten otros sufijos. El fichero seleccionado se crea si no existe.
+Las entradas ya cubiertas por completo en ese fichero no se añaden de
+nuevo. Se conservan las entradas existentes. La lista IP activa se
+recarga automáticamente después de cada incorporación correcta.
+Solo se modifica el fichero local; no se publica.
+
+Se admiten direcciones IPv4 e IPv6, rangos y prefijos CIDR.
+Las entradas pueden separarse por espacios o comas. Por ejemplo:
+
+  set/badip global 192.0.2.10 198.51.100.0/24 2001:db8::1
+  set/badip global 203.0.113.10-203.0.113.20
+
+Para eliminar una dirección del mismo fichero, usa:
+
+  unset/badip global 192.0.2.10
+
+=== 8^SET/BADNODE [global] <indicativo>..^Rechazar spots generados en este nodo
 === 8^UNSET/BADNODE <indicativo>..^Admitir de nuevo spots generados en este nodo
 Definiendo un indicativo como un 'badnode' evitará que los spots que
 se generen en ese nodo sean propagados. No serán mostrados a los usuarios
 ni enviados a otros nodos.
+
+El comando SET se puede utilizar de dos formas:
+
+  set/badnode XX2YYY-1
+    Añade la entrada a local_data/badnode.local (uso normal).
+
+  set/badnode global XX2YYY-1
+    Añade la entrada a local_data/badnode.global.
+
+La palabra opcional global está reservada y debe ser el primer argumento
+(en mayúsculas o minúsculas). Puede ir seguida de una o más entradas.
+Si el fichero .global no existe, se crea. Se conservan las entradas
+existentes y no se añaden duplicados a ese fichero. Una entrada que ya
+figure en otro fichero de la lista puede añadirse también a .global
+sin eliminarla del otro fichero. Solo se modifica el fichero local
+.global; no se publica.
+La lista activa se actualiza automáticamente.
 
 El indicativo tiene que ser completo, exacto ej:
 
@@ -1640,29 +2019,64 @@ Aceptará spots generados en ese nodo de nuevo.
 
 Usar con extremo cuidado. Este comando puede ser ignorado por filtros. 
 
-=== 8^SET/BADSPOTTER <indicativo>..^No aceptar spots de este indicativo
+=== 8^SET/BADSPOTTER [global] <indicativo>..^No aceptar spots de este indicativo
 === 8^UNSET/BADSPOTTER <indicativo>..^Aceptar spots de este indicativo de nuevo
 Definir un indicativo como 'badspotter' evitará que los spots que este
 indicativo genere vayan muy lejos. Estos no serán mostrados al usuario
 ni enviado a otros enlaces.
 
+El comando SET se puede utilizar de dos formas:
+
+  set/badspotter XX2YYY
+    Añade la entrada a local_data/badspotter.local (uso normal).
+
+  set/badspotter global XX2YYY
+    Añade la entrada a local_data/badspotter.global.
+
+La palabra opcional global está reservada y debe ser el primer argumento
+(en mayúsculas o minúsculas). Puede ir seguida de una o más entradas.
+Si el fichero .global no existe, se crea. Se conservan las entradas
+existentes y no se añaden duplicados a ese fichero. Una entrada que ya
+figure en otro fichero de la lista puede añadirse también a .global
+sin eliminarla del otro fichero. Solo se modifica el fichero local
+.global; no se publica.
+La lista activa se actualiza automáticamente.
+
 El indicativo tiene que escribirse completo, no se aceptan comodines ej:
 
   set/badspotter VE2STN 
 
-rechazará cualquier spot generado por VE2STN. Si el indicativo tiene
-algún SSID este debe ser especificado.
+rechazará cualquier spot generado por VE2STN, con cualquier SSID.
+Usa el indicativo base, sin SSID.
 
   unset/badspotter VE2STN
 aceptará spots de este indicativo de nuevo 
 
 Usar con extremo cuidado. Este comando puede ser ignorado por otros filtros. 
 
-=== 8^SET/BADWORD <palabra>..^Ignorar cualquier PC10,11,12... con esta palabra en el.
+=== 8^SET/BADWORD [global] <palabra>..^Ignorar cualquier PC10,11,12... con esta palabra en el.
 === 8^UNSET/BADWORD <palabra>..^Aceptar de nuevo PCs con esta palabra
 Definir una palabra en 'badword' evitará que cosas como spots, anuncios
 o talks en las que se incluya esta palabra como parte del texto no sea
 admitido. No será mostrado al usuario ni enviado a otros nodos.
+
+El comando SET se puede utilizar de dos formas:
+
+  set/badword TESTWORD
+    Añade la entrada a local_data/badword.new (uso normal).
+
+  set/badword global TESTWORD
+    Añade la entrada a local_data/badword.global.
+
+La palabra opcional global está reservada y debe ser el primer argumento
+(en mayúsculas o minúsculas). Puede ir seguida de una o más entradas.
+Si el fichero .global no existe, se crea. Se conservan las entradas
+existentes y no se añaden duplicados a ese fichero. Una entrada que ya
+figure en otro fichero de la lista puede añadirse también a .global
+sin eliminarla del otro fichero. Solo se modifica el fichero local
+.global; no se publica.
+La lista activa se actualiza automáticamente al terminar la recarga.
+Comprueba su finalización con show/badword status.
 
 La palabra debe escribirse completa, sin comodines ej:
 

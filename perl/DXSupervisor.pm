@@ -16,8 +16,9 @@ use Msg;
 use Spot;
 use Route::Node;
 use DXUser;
+use DXUtil ();
 
-our $VERSION = '0.8';
+our $VERSION = '0.9';
 our $SCHEMA_VERSION = 1;
 our $MAX_CONNECTIONS = 512;
 our $boot_id = join('-', time(), $$, int(rand(0x7fffffff)));
@@ -146,6 +147,7 @@ sub _configured_peers {
         my $path = "$dir/$name";
         next unless -f $path && !-l $path && -r $path;
         my $call = uc($name);
+        next unless DXUtil::is_callsign($call);
         my $login;
         if (open my $fh, '<', $path) {
             my $lines = 0;

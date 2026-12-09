@@ -330,6 +330,321 @@ Startet eine Node_to_Node Verbindung. Dieser Prozess erzeugt einen neuen
 'client' Prozess, welcher das Skript /spider/connect/<callsign> benutzt.
 Also vorher entsprechendes Skript erzeugen!
 
+=== 9^CRON^Automatische Aufgaben in DXSpider planen
+DXCron ist die interne Aufgabenplanung von DXSpider. Damit lassen sich
+Cluster-Kommandos ausfuehren, Verbindungen aufrechterhalten, Stationen
+auf Anwesenheit pruefen, externe Programme starten und Perl-Funktionen
+verwenden.
+
+DXCron arbeitet unabhaengig vom Cron-Dienst des Betriebssystems.
+
+KONFIGURATIONSDATEIEN
+---------------------
+
+/spider/cmd/crontab        Standardaufgaben von DXSpider.
+/spider/local_cmd/crontab  Eigene Aufgaben des SYSOP.
+
+Die Aufgaben beider Dateien werden zusammengefuehrt. Nur die lokale
+Datei sollte bearbeitet werden.
+
+DXSpider prueft vorhandene Dateien bei jedem Minutenwechsel auf
+Aenderungen. Nach dem Bearbeiten ist kein Neustart erforderlich.
+Zum Entfernen von Aufgaben die Datei bearbeiten, nicht loeschen.
+Leere Zeilen und Zeilen, die mit # beginnen, werden ignoriert.
+
+SYNTAX
+------
+
+Jede Aufgabe besteht aus fuenf Zeitfeldern und einem Perl-Ausdruck.
+
+  Minute  Stunde  Tag   Monat  Wochentag  Perl-Ausdruck
+  ------  ------  ---   -----  ---------  -------------
+   0-59    0-23   1-31  1-12      0-6     Aktion
+
+Die Wochentage sind:
+
+  0  Sonntag
+  1  Montag
+  2  Dienstag
+  3  Mittwoch
+  4  Donnerstag
+  5  Freitag
+  6  Samstag
+
+Alle Zeitfelder muessen uebereinstimmen, damit die Aufgabe ausgefuehrt
+wird. Dies gilt auch fuer den Monatstag und Wochentag (logisches UND).
+
+ZEITAUSDRUECKE
+--------------
+
+  *              Beliebiger Wert.
+  5              Ein bestimmter Wert.
+  1,5,10         Liste von Werten.
+  10-20          Wertebereich einschliesslich beider Grenzen.
+  */5            Schrittweite von fuenf Einheiten.
+  10-30/5        Schrittweite innerhalb eines Bereichs.
+  0,15-45/10     Kombination von Werten, Bereichen und Schrittweiten.
+
+Schrittweiten muessen positive ganze Zahlen sein. Sie beginnen beim
+kleinsten Wert des Feldes oder Bereichs, nicht beim Start des Knotens.
+Schrittweiten sind in allen fuenf Feldern erlaubt.
+
+Monatsnamen, Wochentagsnamen und Sonderausdruecke wie @reboot,
+@daily und @hourly werden nicht unterstuetzt.
+
+PLANUNGSBEISPIELE
+-----------------
+
+  * * * * *         Jede Minute.
+  */5 * * * *       Alle 5 Minuten.
+  */15 * * * *      Alle 15 Minuten.
+  0 * * * *         Jede Stunde.
+  0 */2 * * *       Alle 2 Stunden.
+  0 0 * * *         Taeglich um Mitternacht.
+  30 2 * * 3        Mittwochs um 02:30.
+  0 8 * * 1-5       Montag bis Freitag um 08:00.
+  0 8 * * 0,6       Samstag und Sonntag um 08:00.
+  0 0 1 * *         Am ersten Tag jedes Monats.
+  0 0 1 1 *         Am ersten Tag jedes Jahres.
+  10-30/5 * * * *   In Minute 10, 15, 20, 25 und 30.
+  */5 8-20 * * *    Alle 5 Minuten von 08:00 bis 20:55.
+  */10 8-18 * * 1-5 Alle 10 Minuten, Mo-Fr, 08:00-18:50.
+  0 12 * 6-8 *      Um 12:00 von Juni bis August.
+  0 0 1 */3 *       Am 1. Januar, April, Juli und Oktober.
+  0 12 1 * 1        Am ersten Tag des Monats, wenn er Montag ist.
+
+ZEITZONE
+--------
+
+DXCron verwendet standardmaessig UTC.
+
+  LOCALE=UTC         UTC verwenden.
+  LOCALE=LOCAL       Ortszeit des Servers verwenden.
+
+Diese Einstellung gilt fuer alle geplanten Aufgaben. Bei mehreren
+Angaben gilt die zuletzt gelesene.
+UTC wird empfohlen, um Mehrdeutigkeiten bei Zeitumstellungen zu vermeiden.
+
+VERFUEGBARE FUNKTIONEN
+----------------------
+
+run_cmd("Kommando")
+
+  Fuehrt ein DXSpider-Kommando unter dem Rufzeichen des eigenen
+  Knotens aus. Die Ausgabe wird bei aktivem Cron-Debug protokolliert.
+
+    run_cmd("show/cluster")
+    run_cmd("load/badip")
+    run_cmd("load/badwords")
+    run_cmd("export_users")
+
+spawn("Kommando")
+
+  Startet ein externes Programm in einem Unterprozess, ohne in der
+  Hauptaufgabe auf dessen Ende zu warten. Das Programm laeuft mit
+  den Rechten von DXSpider. Die Standardausgabe wird bei aktivem
+  Cron-Debug protokolliert.
+
+    spawn("df -h")
+    spawn("perl /spider/local/maintenance.pl")
+
+spawn_cmd("Kommando")
+
+  Fuehrt ein DXSpider-Kommando in einem Unterprozess aus.
+
+    spawn_cmd("show/dxstats")
+
+  Nicht fuer Aenderungen am Speicherzustand des Hauptprozesses
+  verwenden: der Unterprozess hat seinen eigenen Speicher.
+
+connected("Rufzeichen")
+
+  Prueft, ob das Rufzeichen direkt mit dem lokalen Knoten verbunden
+  ist. Falls vorhanden, muss die SSID angegeben werden.
+
+    connected("EA3CV-2")
+
+start_connect("Rufzeichen")
+
+  Startet eine Verbindung mit dem normalen DXSpider-Verfahren.
+
+    start_connect("EA3CV-2")
+
+disconnect("Rufzeichen")
+
+  Trennt eine lokal verbundene Station oder einen Knoten.
+
+    disconnect("EA3CV-2")
+
+present("Rufzeichen")
+
+  Prueft, ob das genaue Rufzeichen in den Routingtabellen vorhanden
+  ist, auch wenn es nicht direkt mit dem lokalen Knoten verbunden ist.
+
+    present("EA3CV-5")
+
+presentish("Rufzeichen")
+
+  Prueft das Basisrufzeichen einschliesslich der Varianten mit
+  den SSIDs 1 bis 15.
+
+    presentish("EA3CV")
+
+present_on("Rufzeichen", "Knoten")
+
+  Prueft, ob das genaue Rufzeichen als User des angegebenen Knotens
+  vorhanden ist.
+
+    present_on("EA3CV-5", "GB7DJK")
+
+presentish_on("Rufzeichen", "Knoten")
+
+  Sucht nach einem User des Knotens, dessen Rufzeichen mit der
+  angegebenen Zeichenfolge beginnt. Diese Praefixsuche kann auch
+  andere Rufzeichen mit demselben Anfang finden.
+
+    presentish_on("EA3CV", "GB7DJK")
+
+last_connect("Rufzeichen")
+
+  Liefert den letzten gespeicherten Verbindungszeitpunkt als Unix-
+  Zeitstempel (Sekunden seit dem 1. Januar 1970). Bei lokaler Verbindung
+  wird die aktuelle Zeit geliefert, bei unbekanntem Rufzeichen Null.
+
+    last_connect("EA3CV-2")
+
+rcmd("Knoten", "Kommando")
+
+  Sendet mit RCMD ein Kommando an einen anderen Knoten. Der Knoten
+  muss in den Routingtabellen bekannt sein und Versionsinformationen
+  besitzen. Die Ausfuehrung haengt von der Berechtigung am Ziel ab.
+
+    rcmd("EA3CV-2", "show/cluster")
+
+PERL-AUSDRUECKE
+----------------
+
+Die Aktion jeder Aufgabe ist ein Perl-Ausdruck. Bedingungen, logische
+Operatoren, Variablen und Funktionen koennen verwendet werden.
+
+  if        Ausfuehren, wenn die Bedingung wahr ist.
+  unless    Ausfuehren, wenn die Bedingung falsch ist.
+  &&        Logisches UND.
+  ||        Logisches ODER.
+  !         Logisches NICHT.
+  ;         Trenner zwischen Anweisungen.
+
+Einige verfuegbare Variablen:
+
+  $main::mycall     Rufzeichen des lokalen Knotens.
+  $main::systime    Aktuelle Zeit von DXSpider.
+  $main::root       Wurzelverzeichnis von DXSpider.
+  $main::version    DXSpider-Version.
+
+Einige Hilfsfunktionen:
+
+  cldate()          Aktuelles UTC-Datum.
+  ztime()           UTC-Zeit.
+  cldatetime()      Aktuelles UTC-Datum und UTC-Zeit.
+
+Funktionen anderer in DXSpider verfuegbarer Perl-Module koennen
+ebenfalls aufgerufen werden.
+
+PRAKTISCHE BEISPIELE
+--------------------
+
+Eine Verbindung alle fuenf Minuten pruefen und aufrechterhalten:
+
+  */5 * * * * start_connect("EA3CV-2") unless connected("EA3CV-2")
+
+Einen Ersatzknoten verbinden, wenn der Hauptknoten nicht verbunden ist:
+
+  */5 * * * * start_connect("EA3CV-3") unless connected("EA3CV-2")
+
+Diese Bedingung prueft nur den Hauptknoten.
+
+Einen Knoten taeglich um Mitternacht trennen:
+
+  0 0 * * * disconnect("EA3CV-2") if connected("EA3CV-2")
+
+Die BADIP-Liste alle fuenfzehn Minuten neu laden:
+
+  */15 * * * * run_cmd("load/badip")
+
+Die BadWords-Listen jede Stunde neu laden:
+
+  0 * * * * run_cmd("load/badwords")
+
+Die User-Datenbank woechentlich exportieren:
+
+  30 2 * * 3 run_cmd("export_users")
+
+Ein externes Programm taeglich um 04:00 starten:
+
+  0 4 * * * spawn("perl /spider/local/maintenance.pl")
+
+Das Programm muss vorhanden sein und die erforderlichen Rechte besitzen.
+
+Alle dreissig Minuten ein Kommando an einen anderen Knoten senden:
+
+  */30 * * * * rcmd("EA3CV-2", "show/cluster")
+
+Mehrere Kommandos nacheinander ausfuehren:
+
+  0 4 * * * run_cmd("load/badip"); run_cmd("load/badwords")
+
+Eine interne DXSpider-Funktion direkt aufrufen:
+
+  2 0 * * * DXDebug::dbgclean()
+
+Jede Aufgabe muss in einer einzigen physischen Dateizeile stehen.
+
+DIAGNOSE
+--------
+
+Debug-Ausgabe der Aufgabenplanung einschalten:
+
+  set/debug cron
+
+Zeigt das Lesen der Dateien, das Hinzufuegen und Ausfuehren von
+Aufgaben sowie aufgetretene Fehler an.
+
+Debug-Ausgabe ausschalten:
+
+  unset/debug cron
+
+Aktive Debug-Stufen anzeigen:
+
+  show/debug
+
+WICHTIGE HINWEISE
+-----------------
+
+Perl-Ausdruecke laufen im DXSpider-Hauptprozess, ausser wenn Aufgaben
+ausdruecklich an Unterprozesse uebergeben werden. Langsame oder
+blockierende Aufgaben koennen den gesamten Knoten beeintraechtigen.
+Fuer externe Programme mit langer Laufzeit spawn() verwenden.
+Im Hauptprozess weder sleep() noch lange blockierende Operationen
+verwenden.
+
+Die Zeitaufloesung betraegt eine Minute. Aufgaben fuer dieselbe Minute
+werden in Ladereihenfolge gestartet: Standardaufgaben vor lokalen
+Aufgaben. Waehrend eines Stillstands verpasste Aufgaben werden beim
+Start nicht nachgeholt. DXCron verhindert keine Ueberlappung mehrerer
+Ausfuehrungen eines Unterprozesses.
+Vor dem Hinzufuegen pruefen, ob die Aufgabe schon im Standard-crontab
+enthalten ist. Nur berechtigte Administratoren duerfen die crontab-
+Dateien bearbeiten.
+
+Siehe auch:
+
+  SET/DEBUG
+  UNSET/DEBUG
+  SHOW/DEBUG
+  CONNECT
+  DISCONNECT
+  RCMD
+
 === 9^DELETE/USER <callsign> ...^Loescht den User aus der User Datenbank
 Dieses Kommando loescht den User Eintrag UNWIDERRUFLICH aus der
 Datenbank.
@@ -1257,12 +1572,29 @@ schaltet diese wieder ein. Das ist auch der default.
 
 === 5^SET/ARCLUSTER <rufzeichen> [<rufzeichen>..]^Macht das Rufzeichen zum AR-Cluster Node
 
-=== 8^SET/BADDX <rufzeichen>..^
+=== 8^SET/BADDX [global] <rufzeichen>..^
 === 8^UNSET/BADDX <rufzeichen>..^
 Wird z.B. ein Rufzeichen gespottet welches offensichtlich ein Pirat ist
 oder es werden generell das DX Feld im Spot fuer anderes als DX
 gebraucht (Schlagwort: WSJT, VIDEO, V1DEO usw.), kann man diese
 in 'baddx' eintragen um diese von da an zu unterdruecken.
+
+Der SET-Befehl kann auf zwei Arten verwendet werden:
+
+  set/baddx XX2YYY
+    Fuegt den Eintrag zu local_data/baddx.local hinzu (normaler Gebrauch).
+
+  set/baddx global XX2YYY
+    Fuegt den Eintrag zu local_data/baddx.global hinzu.
+
+Das optionale Wort global ist reserviert und muss das erste Argument
+sein (Gross- oder Kleinschreibung). Danach koennen ein oder mehrere
+Eintraege folgen. Die Datei .global wird bei Bedarf angelegt. Vorhandene
+Eintraege bleiben erhalten; Duplikate werden in dieser Datei vermieden.
+Ein Eintrag aus einer anderen Listendatei kann auch in .global
+aufgenommen werden, ohne ihn aus der anderen Datei zu entfernen.
+Nur die lokale Datei .global wird geaendert; sie wird nicht veroeffentlicht.
+Die aktive Liste wird automatisch aktualisiert.
 
 Das Wort muss voll ausgeschrieben werden, wild cards sind nicht
 erlaubt z.B.:-
@@ -1273,10 +1605,55 @@ Um ein Wort/Rufzeichen wieder zu erlauben...
 
   unset/baddx VIDEO
 
-=== 8^SET/BADNODE <rufzeichen>..^
+=== 6^SET/BADIP [global|suffix] <IP|IP-IP|IP/praefix>..^Sperrt Anmeldungen und Spots von diesen IP-Adressen
+Dieser Befehl verhindert Anmeldungen an diesem Knoten von diesen IP-Adressen.
+Er verwirft auch PC61-Spots von diesen Adressen.
+
+  set/badip 192.0.2.10
+    Fuegt die Adresse zu local_data/badip.local hinzu (Standard).
+
+  set/badip global 192.0.2.10
+    Fuegt die Adresse zu local_data/badip.global hinzu.
+
+Das optionale Suffix ist das erste Argument vor den Adressen.
+Mit global (Kleinschreibung) wird badip.global ausgewaehlt; andere Suffixe
+sind ebenfalls erlaubt. Die ausgewaehlte Datei wird bei Bedarf angelegt.
+Eintraege, die in dieser Datei bereits vollstaendig abgedeckt sind, werden
+nicht erneut hinzugefuegt. Vorhandene Eintraege bleiben erhalten.
+Die aktive IP-Liste wird nach jedem erfolgreichen Hinzufuegen automatisch
+neu geladen. Nur die lokale Datei wird geaendert, nicht veroeffentlicht.
+
+IPv4- und IPv6-Adressen, Adressbereiche und CIDR-Praefixe sind erlaubt.
+Mehrere Eintraege koennen durch Leerzeichen oder Kommas getrennt werden:
+
+  set/badip global 192.0.2.10 198.51.100.0/24 2001:db8::1
+  set/badip global 203.0.113.10-203.0.113.20
+
+Zum Entfernen einer Adresse aus derselben Datei:
+
+  unset/badip global 192.0.2.10
+
+=== 8^SET/BADNODE [global] <rufzeichen>..^
 === 8^UNSET/BADNODE <rufzeichen>..^
 Setzt ein Node Rufzeichen als 'badnode' und unterdrueckt spots von
 diesem.
+
+Der SET-Befehl kann auf zwei Arten verwendet werden:
+
+  set/badnode XX2YYY-1
+    Fuegt den Eintrag zu local_data/badnode.local hinzu (normaler Gebrauch).
+
+  set/badnode global XX2YYY-1
+    Fuegt den Eintrag zu local_data/badnode.global hinzu.
+
+Das optionale Wort global ist reserviert und muss das erste Argument
+sein (Gross- oder Kleinschreibung). Danach koennen ein oder mehrere
+Eintraege folgen. Die Datei .global wird bei Bedarf angelegt. Vorhandene
+Eintraege bleiben erhalten; Duplikate werden in dieser Datei vermieden.
+Ein Eintrag aus einer anderen Listendatei kann auch in .global
+aufgenommen werden, ohne ihn aus der anderen Datei zu entfernen.
+Nur die lokale Datei .global wird geaendert; sie wird nicht veroeffentlicht.
+Die aktive Liste wird automatisch aktualisiert.
 
 Das Rufzeichen darf nicht abgekuerzt werden z.B.:-
 
@@ -1292,18 +1669,36 @@ werden keine Nodes unterdrueckt.
 
 Use with extreme care. This command may well be superceeded by FILTERing.
 
-=== 8^SET/BADSPOTTER <rufzeichen>..^
+=== 8^SET/BADSPOTTER [global] <rufzeichen>..^
 === 8^UNSET/BADSPOTTER <rufzeichen>..^
 Setzt ein Rufzeichen als 'badspotter'. ALLES von <rufzeichen> wird
 nicht an die lokalen User weitergereicht und auch nicht an andere Nodes
 (PC11) weitergeschickt.
+
+Der SET-Befehl kann auf zwei Arten verwendet werden:
+
+  set/badspotter XX2YYY
+    Fuegt den Eintrag zu local_data/badspotter.local hinzu (normaler Gebrauch).
+
+  set/badspotter global XX2YYY
+    Fuegt den Eintrag zu local_data/badspotter.global hinzu.
+
+Das optionale Wort global ist reserviert und muss das erste Argument
+sein (Gross- oder Kleinschreibung). Danach koennen ein oder mehrere
+Eintraege folgen. Die Datei .global wird bei Bedarf angelegt. Vorhandene
+Eintraege bleiben erhalten; Duplikate werden in dieser Datei vermieden.
+Ein Eintrag aus einer anderen Listendatei kann auch in .global
+aufgenommen werden, ohne ihn aus der anderen Datei zu entfernen.
+Nur die lokale Datei .global wird geaendert; sie wird nicht veroeffentlicht.
+Die aktive Liste wird automatisch aktualisiert.
 
 Das Rufzeichen darf nicht abgekuerzt werden, wildcards sind nicht
 erlaubt z.B:-
 
   set/badspotter VE2STN 
 
-stoppt ALLES von VE2STN. SSIDs sind natuerlich auch gueltig.
+stoppt ALLES von VE2STN, unabhaengig von der SSID.
+Das Basisrufzeichen ohne SSID verwenden.
 
   unset/badspotter VE2STN
 
@@ -1311,11 +1706,29 @@ macht dieses setting rueckgaengig.
 
 Use with extreme care. This command may well be superceded by FILTERing.
 
-=== 8^SET/BADWORD <word>..^
+=== 8^SET/BADWORD [global] <word>..^
 === 8^UNSET/BADWORD <word>..^
 Das setzen eines 'badword' unterdrueckt alles, also spots, announce,
 talks und Nachrichten, die dieses Wort enthalten. Es wird auch
 nichts dergleichen an andere Nodes geforwardet.
+
+Der SET-Befehl kann auf zwei Arten verwendet werden:
+
+  set/badword TESTWORD
+    Fuegt den Eintrag zu local_data/badword.new hinzu (normaler Gebrauch).
+
+  set/badword global TESTWORD
+    Fuegt den Eintrag zu local_data/badword.global hinzu.
+
+Das optionale Wort global ist reserviert und muss das erste Argument
+sein (Gross- oder Kleinschreibung). Danach koennen ein oder mehrere
+Eintraege folgen. Die Datei .global wird bei Bedarf angelegt. Vorhandene
+Eintraege bleiben erhalten; Duplikate werden in dieser Datei vermieden.
+Ein Eintrag aus einer anderen Listendatei kann auch in .global
+aufgenommen werden, ohne ihn aus der anderen Datei zu entfernen.
+Nur die lokale Datei .global wird geaendert; sie wird nicht veroeffentlicht.
+Die aktive Liste wird nach Abschluss des Ladens automatisch aktualisiert.
+Den Abschluss mit show/badword status pruefen.
 
 Das Wort darf nicht abgekuerzt werden, wildcards sind nicht
 erlaubt z.B:-

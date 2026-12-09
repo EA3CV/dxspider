@@ -1,3 +1,15 @@
+09Dec26======================================================================
+1. Restored the global option in set/baddx, set/badspotter, set/badnode and 
+   set/badword.
+   The corresponding .global files are automatically created if necessary.
+2. Added support for cron step expressions (*/5, 10-30/5, etc.) in all five 
+   DXCron scheduling fields.
+3. Fixed month filtering and invalid minute range validation in DXCron.
+4. Updated html/cron.html and added comprehensive DXCron help (HELP CRON).
+5. DXWeb Admin: Fixed incorrect offline node entries in Connections
+   and Neighbours by validating connect script filenames using the native 
+   DXSpider callsign validator.
+6. Updated DXWeb Admin to 2.0.24.
 08Dec26======================================================================
 1. Fix console page length overriding user startup settings.
 2. Fix DXWeb and DXWeb Admin Turnstile configuration permissions based on the

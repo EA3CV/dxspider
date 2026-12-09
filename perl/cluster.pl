@@ -1101,7 +1101,11 @@ sub setup_start
 	QSL::init(1);
 
 	# load bad words
-	dbg(join("; ", BadWords::init()));
+	{
+		my ($status, @details) = BadWords::init();
+		$status =~ s/^BadWords\s+\S+:/BadWords:/;
+		dbg($status eq 'BadWords: READY' ? $status : join('; ', $status, @details));
+	}
 
 	# get any bad IPs 
 	DXCIDR::init();
