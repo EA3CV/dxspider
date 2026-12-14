@@ -20,7 +20,7 @@ sub handle
 
 	if ($line) {
 		$line =~ s/[^\w\-\/]+//g;
-		$line = uc"\Q$line";
+		$line = uc $line;
 	}
 
 	if ($self->{_nospawn} || $main::is_win == 1 ||  DXUser::using_database()) {

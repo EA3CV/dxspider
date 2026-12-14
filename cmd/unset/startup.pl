@@ -9,4 +9,5 @@ my ($self, $line) = @_;
 return (1, $self->msg('e5')) if $self->remotecmd || $self->inscript;
 return (1, $self->msg('e5')) if $line && $self->priv < 5;
 
-return (1, Script::erase($self));
+my $s = Script->new($line || $self->call);
+return (1, $s ? scalar $s->erase : 0);

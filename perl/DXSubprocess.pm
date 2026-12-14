@@ -25,39 +25,30 @@ sub new
 
 sub freeze
 {
-	my $r;
-	my $j = shift;
-	unless ($j) {
-		LogDbg('DXUser', "DXSubcommand::freeze: undefined or empty input");
-		return q{[null, '']};
-	}
-	
-	eval { $r = encode_json($j) };
-	if ($@) {
-		my $dd = dd($j);
-		LogDbg('DXUser', "DXSubcommand::freeze: json error on '$dd': $@");
-		$r = qq{['$@','']};
-	}
-	return $r;
+    my $j = shift;
+    unless (ref($j) eq 'ARRAY' && @$j) {
+        return encode_json(['DXSubprocess: invalid serialization envelope']);
+    }
+    my $r = eval { encode_json($j) };
+    if ($@) {
+        my $err = "$@";
+        LogDbg('DXUser', "DXSubprocess::freeze: json error: $err");
+        return encode_json([$err]);
+    }
+    return $r;
 }
 
 sub thaw
 {
-	my $r;
-	my $j = shift;
-	unless ($j) {
-		LogDbg('DXUser', "DXSubcommand::thaw: empty string on input");
-		return [undef,[0]];
-	}
-
-	return [undef, [1]] unless $j; 
-	eval { $r = decode_json($j) };
-	if ($@) {
-		LogDbg('DXUser', "DXSubcommand::thaw: json error on '$j': $@");
-		$r = [$@,[0]];
-	}
-	return $r;
+    my $j = shift;
+    return ['DXSubprocess: empty serialization envelope'] unless defined($j) && length($j);
+    my $r = eval { decode_json($j) };
+    if ($@) {
+        my $err = "$@";
+        LogDbg('DXUser', "DXSubprocess::thaw: json error: $err");
+        return [$err];
+    }
+    return ['DXSubprocess: invalid serialization envelope'] unless ref($r) eq 'ARRAY' && @$r;
+    return $r;
 }
 1;
-
-	

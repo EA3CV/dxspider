@@ -198,10 +198,11 @@ sub search
 	my $eval;
 	my $count;
 
-	if ($t == $main::systime && ($to <= $maxcache)) {
+	if ($t == $main::systime && ($to && $to <= @cache)) {
 		dbg("using wwv cache") if isdbg('wwv');
 		@out = reverse @cache;
 		pop @out while @out > $to;
+		splice @out, 0, $from - 1 if $from > 1;
 	} else {
 		dbg("using wwv file(s))") if isdbg('wwv');
 		$search = 1;

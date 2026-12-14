@@ -30,6 +30,6 @@ for my $ip (@in) {
         : "unset/badip: '$ip' not found in badip.$suffix";
 }
 
-DXCIDR::reload();
+push @removed, "unset/badip: reload failed; previous index retained" unless defined DXCIDR::reload();
 
 return (1, @removed);

@@ -815,6 +815,10 @@ Exportiert eine Nachricht in ein File. Dieses Kommando kann nur von einem
 prviligiertem User an der Konsole ausgefuehrt werden.
 Das daraus produzierte File kann in das Cluster zurueck importiert werden,
 da es in das Import Directory (/spider/msg/import) plaziert wurde.
+Nach einem unvollstaendigen Import verbleibende Dateien in versteckten
+.import-* Verzeichnissen muessen vor einem erneuten Import geprueft werden:
+Einige Empfaenger koennten die Nachricht bereits erhalten haben. Das Log
+nennt die zurueckbehaltene Datei.
 
 Das Kommando ueberschreibt kein existierendes File.
 
@@ -1834,10 +1838,13 @@ an den anderen Node uebertragen.
 === 9^UNSET/ISOLATE^Stoppt Isolation eines Nodes vom Rest des Netzwerkes
 
 === 0^SET/LANGUAGE <lang>^Setzt die System Sprache
-Zur Zeit werden en (english), nl (nederlandse), es (espanol), it (italiano) 
-und de (deutsch) unterstuetzt.
+Zur Zeit werden en (Englisch), nl (Niederlaendisch), es (Spanisch),
+de (Deutsch), it (Italienisch), cz (Tschechisch), pt (Portugiesisch)
+und fr (Franzoesisch) unterstuetzt.
 
 === 0^SET/LOCATION <lat & long>^Setzt Breiten- und Laengengrad der eigenen Station
+Der QRA Locator wird ebenfalls neu berechnet. Ein abweichender
+bisheriger Locator wird ersetzt.
 Beispiel:-
 
  SET/LOCATION 52 22 N 0 57 E
@@ -1845,16 +1852,24 @@ Beispiel:-
 === 9^SET/SYS_LOCATION <lat & long>^Setzt Breiten- und Laengengrad des Clusters
 Diese Eingabe ist notwendig um genaue Angaben von einigen Tools des
 Systems zu erhalten (z.B. SHOW/SUN).
-Wenn noch nicht SET/QRA gesetzt wurde, sollte man dies jetzt nachholen
-mit dem Kommando Beispiel :-
+Der Locator des Clusters wird nur berechnet, wenn noch keiner
+gesetzt ist. Beispiel :-
   
  SET/LOCATION 52 22 N 0 57 E
 
 === 0^SET/LOGININFO^Informiert wenn eine Station lokal einloggt
-=== 0^UNSET/LOGININFO^Informiert wenn eine Station lokal ausloggt
+=== 0^UNSET/LOGININFO^Deaktiviert Meldungen ueber lokale Verbindungen und Trennungen
 
 === 9^SET/LOCKOUT <rufzeichen>^Verhindert das connecten von <rufzeichen>
 === 9^UNSET/LOCKOUT <rufzeichen>^Erlaubt das connecten von <rufzeichen>
+
+=== 8^SET/MAXCONNECT <Wert> <Rufzeichen> [<Rufzeichen> ..]^Setzt die Grenze eingehender Verbindungen
+Speichert die individuelle Verbindungsgrenze fuer jeden Benutzer oder Node.
+Die Standardwerte des Kerns sind 12 fuer Benutzer und 0 fuer Nodes;
+die lokale Konfiguration kann diese Werte aendern. Weitere Regeln fuer
+Verbindungen, Routing und Wiederverbindungen gelten weiterhin.
+Die Gleichwertigkeit nativer und Web-Verbindungen ist noch zu pruefen.
+Verbindungsgrenze und Wiederverbindungsfrequenz sind verschieden.
 
 === 0^SET/NAME <your name>^Setzt den eigenen Namen
 Beispiel :-
@@ -1969,9 +1984,8 @@ behandelt wird und das neue DX Protokoll Verwendung findet.
 === 9^SET/SYS_QRA <locator>^Setzt den QRA Grid Locator vom Cluster
 === 0^SET/QRA <locator>^Setzt den QRA Grid Locator
 Teilt dem System den eigenen QRA (oder Maidenhead) Locator mit.
-Aus dem QRA Locator kann das System mehr oder weniger genau den
-Breiten - und Laengengrad ermitteln, so das die Eingabe von
-SET/LOCATION nicht mehr notwendig wird.
+Aus dem QRA Locator berechnet das System den ungefaehren Breiten-
+und Laengengrad neu. Abweichende bisherige Koordinaten werden ersetzt.
 Beispiel:-
 
   SET/QRA JO02LQ
@@ -2223,7 +2237,7 @@ oder in drei Tagen
 Dieses Kommando erlaubt eine geschaetzte Vorhersage der HF Bedingungen
 zu einer Station/Land wenn der Prefix angegeben wurde.
 Als Output wird eine Leistung von 20dBW angenommen, die Empfaenger-
-empfindlichkeit betraegt -123dBm (0.15muV/10dB SINAD).
+empfindlichkeit betraegt -128dBm.
 
 Das Resultat sagt eine wahrscheinliche Arbeitsfrequenz und die
 zu erwartenden Signalstaerken fuer den spezifizierten Tag des
@@ -2246,7 +2260,7 @@ Beispiel:-
 
   SH/MUF W
 
-ergibt:
+ergab dieses historische Beispiel (mit anderer Empfaengerempfindlichkeit):
 
   RxSens: -123 dBM SFI: 159   R: 193   Month: 10   Day: 21
   Power :   20 dBW    Distance:  6283 km    Delay: 22.4 ms
@@ -2320,7 +2334,7 @@ Dieser Befehl befragt den QRZ Callbook Server ueber das Internet nach
 ausgegeben. Dieser Service steht Usern auch unter http://www.qrz.com
 zur Verfuegung, Man kann sich dort auch selbst eintragen.
 
-=== 9^SHOW/REGISTERED [<prefix>]^Zeigt die registrierten User
+=== 9^SHOW/REGISTERED [ALL|<Rufzeichen>]^Zeigt die registrierten User
 
 === 0^SHOW/ROUTE <callsign> ...^Zeigt die route zum Rufzeichen...
 Dieser Befehl erlaubt es zu sehen bei welchem Node ein bestimmtes

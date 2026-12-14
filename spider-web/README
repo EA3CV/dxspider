@@ -1,4 +1,7 @@
-Spider-WEB v0.6b
+Spider-WEB v1.0
+
+Historical Java client. The installation instructions below are retained
+from the earlier release and have not been validated on modern browsers.
 
 Completely based on a clx web client written in Java by dl6dbh
 (ftp://clx.muc.de/pub/clx/clx-java_10130001.tgz)

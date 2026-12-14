@@ -19,6 +19,7 @@ foreach $call (@args) {
 	$call = uc $call;
 	my $user = DXUser::get_current($call);
 	if ($user) {
+		my %previous = %$user;
 		$user->wantusstate(1);
 #		if ($user->wantdxitu) {
 #			push @out, $self->msg('dxituu', $call);
@@ -28,7 +29,11 @@ foreach $call (@args) {
 #			push @out, $self->msg('dxcqu', $call);
 #			$user->wantdxcq(0);
 #		}
-		$user->put;
+		unless (eval { $user->put() }) {
+			%$user = %previous;
+			push @out, $self->msg('e2', "Unable to save user preference for $call");
+			next;
+		}
 		push @out, $self->msg('usstates', $call);
 	} else {
 		push @out, $self->msg('e3', "Set US State", $call);

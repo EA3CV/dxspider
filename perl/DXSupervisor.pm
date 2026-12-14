@@ -18,7 +18,7 @@ use Route::Node;
 use DXUser;
 use DXUtil ();
 
-our $VERSION = '0.9';
+our $VERSION = '0.10';
 our $SCHEMA_VERSION = 1;
 our $MAX_CONNECTIONS = 512;
 our $boot_id = join('-', time(), $$, int(rand(0x7fffffff)));
@@ -386,15 +386,28 @@ sub topology {
     my $MAX_TOPOLOGY_EDGES = 3000;
     my @all = sort { ($a->{call}||'') cmp ($b->{call}||'') } Route::Node::get_all();
     my $node_truncated = @all > $MAX_TOPOLOGY_NODES ? 1 : 0;
-    splice(@all, $MAX_TOPOLOGY_NODES) if @all > $MAX_TOPOLOGY_NODES;
-
-    my %included = map { (($_->{call}||'') => 1) } @all;
-    my %node_index; my $next_index=0; for my $n (@all) { my$c=$n->{call}||''; $node_index{$c}=$next_index++ if length$c }
     my %direct;
     for my $c (DXChannel::get_all()) {
         next unless eval { $c->is_node };
         $direct{$c->{call}} = 1 if $c->{call};
     }
+    if ($node_truncated) {
+        # Reserve the observed root first, then observed direct peers.
+        # Within each group retain the existing callsign ordering.
+        my $root = $main::mycall || '';
+        my (@roots, @peers, @others);
+        for my $n (@all) {
+            my $call = $n->{call} || '';
+            if (length($root) && $call eq $root) { push @roots, $n }
+            elsif ($direct{$call}) { push @peers, $n }
+            else { push @others, $n }
+        }
+        @all = (@roots, @peers, @others);
+        splice(@all, $MAX_TOPOLOGY_NODES);
+    }
+
+    my %included = map { (($_->{call}||'') => 1) } @all;
+    my %node_index; my $next_index=0; for my $n (@all) { my$c=$n->{call}||''; $node_index{$c}=$next_index++ if length$c }
 
     my (@nodes,@edges); my %edge_seen; my $edge_truncated=0;
     for my $n (@all) {

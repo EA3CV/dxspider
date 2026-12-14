@@ -24,9 +24,14 @@ foreach $call (@args) {
 	} else {
 		$user = DXUser::get($call);
 		if ($user) {
-			$user->del;
-			push @out, $self->msg('deluser', $call);
-			Log('DXCommand', $self->msg('deluser', $call));
+			my $deleted = eval { $user->del };
+			if ($deleted) {
+				push @out, $self->msg('deluser', $call);
+				Log('DXCommand', $self->msg('deluser', $call));
+			} else {
+				Log('DXCommand', "Delete/User: deletion failed for $call" . ($@ ? ": $@" : ''));
+				push @out, $self->msg('e2', "Delete/User: deletion failed for $call");
+			}
 		} else {
 			push @out, $self->msg('e3', "Delete/User", $call);
 		}

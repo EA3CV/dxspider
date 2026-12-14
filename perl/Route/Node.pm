@@ -303,7 +303,7 @@ sub new
 	my $self = $pkg->SUPER::new($call);
 	$self->{parent} = ref $pkg ? [ $pkg->{call} ] : [ ];
 	$self->{version} = shift || 5401;
-	$self->{flags} = shift || Route::here(1);
+	$self->{flags} = shift // Route::here(1);
 	$self->{users} = [];
 	$self->{nodes} = [];
 	$self->{PC92C_dxchan} = {};

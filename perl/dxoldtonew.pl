@@ -29,6 +29,22 @@ BEGIN {
 use DXUtil;
 use Spot;
 use Prefix;
+use Time::Local qw(timegm);
+
+# Archive dates are independent of the live cluster date acceptance window.
+sub archive_time {
+    my ($date, $time) = @_;
+    return undef unless $date =~ /^\s*(\d{1,2})-([A-Za-z]{3})-((?:19|20)\d{2})$/;
+    my ($day, $name, $year) = ($1, lc($2), $3);
+    my %months;
+    @months{qw(jan feb mar apr may jun jul aug sep oct nov dec)} = (0..11);
+    return undef unless exists $months{$name};
+    return undef unless $time =~ /^([01]\d|2[0-3])([0-5]\d)Z$/;
+    my ($hour, $minute) = ($1, $2);
+    my $value = eval { timegm(0, $minute, $hour, $day, $months{$name}, $year) };
+    return undef if $@;
+    return $value;
+}
 
 $ifn = "$root/data/DX.DAT";
 $ifn = shift if @ARGV;
@@ -39,18 +55,30 @@ sysopen(IN, $ifn, 0) or die "can't open $ifn ($!)";
 Prefix::init();
 Spot::init();
 
-while (sysread(IN, $buf, 86)) {
+binmode IN or die "binmode failed: $!\n";
+my $failed = 0;
+while (1) {
+  $buf = '';
+  while (length($buf) < 86) {
+    my $n = sysread(IN, $buf, 86 - length($buf), length($buf));
+    die "read failed: $!\n" unless defined $n;
+    last unless $n;
+  }
+  last unless length $buf;
+  die "incomplete record: " . length($buf) . " of 86 bytes\n" unless length($buf) == 86;
   ($freq,$call,$date,$time,$comment,$spotter) = unpack 'A10A13A12A6A31A14', $buf;
 #  printf "%-13s %10.1f %s %s by %s %s\n", $call, $freq, $date, $time, $spotter, $comment;
   
-  $dt = cltounix($date, $time);
+  $dt = archive_time($date, $time);
   $comment =~ s/^\s+//o;
-  if ($dt ) {
+  if (defined $dt) {
 	  my @spot = Spot::prepare($freq, $call, $dt, $comment, $spotter);
 	  Spot::add(@spot);
   } else {
+    $failed = 1;
     print "ERROR: $call $freq $date $time by $spotter $comment\n";
   }
 }
 
-close(IN);
+close(IN) or die "close input failed: $!\n";
+exit($failed);

@@ -85,6 +85,10 @@ sub open
 		mkdir($dir, 0777) if ! -e $dir;
 	}
 
+	# Release the previous handle before changing the file cursor. On an
+	# open failure the attempted date remains available to openprev/opennext,
+	# but no stale handle can be reused by write().
+	$self->close;
 	$self->{fn} = $self->_genfn($jdate);
 	
 	$mode = 'r' if !$mode;

@@ -93,18 +93,18 @@ foreach $call (@calls) {
 				   )) if isdbg('set/skim');
 		
 		my $s = '';
+		my @labels;
 		if (@want) {
-			@want = ();			# variable reuse!!
-			push @want, 'CW' if $user->wantcw;
-			push @want, 'BEACONS' if $user->wantbeacon;
-			push @want, 'PSK, FSK' if $user->wantpsk;
-			push @want, 'RTTY' if $user->wantrtty;
-			push @want, 'FT8 & FT4' if $user->wantft;
-		    $s = join(', ', @want) if @want && $user->wantrbn;
+			push @labels, 'CW' if $user->wantcw;
+			push @labels, 'BEACONS' if $user->wantbeacon;
+			push @labels, 'PSK, FSK' if $user->wantpsk;
+			push @labels, 'RTTY' if $user->wantrtty;
+			push @labels, 'FT8 & FT4' if $user->wantft;
+		    $s = join(', ', @labels) if @labels && $user->wantrbn;
 		} 
 		
 		dbg("set/skimmer \$s = $s") if isdbg('set/skim');;
-		dbg('set/skimmer @want NOW = "' . join(', ', @want) . '"') if isdbg('set/skim');
+		dbg('set/skimmer @labels = "' . join(', ', @labels) . '"') if isdbg('set/skim');
 		
 		$s ||= $user->wantrbn ? 'ALL MODES' : 'NONE';
 		$user->put;

@@ -38,6 +38,7 @@ use DXHealth;
 
 use Time::HiRes qw(gettimeofday tv_interval);
 use DXSubprocess;
+use Storable ();
 
 use strict;
 
@@ -242,8 +243,10 @@ sub update_pc92_keepalive
 sub init
 {
 	my $fn = localdata("hop_table.pl");
-	do $fn if -e $fn;
-	confess $@ if $@;
+	if (-e $fn) {
+		my $err = _read_hop_table($fn);
+		confess $err if defined $err;
+	}
 
 	my $user = DXUser::get($main::mycall);
 	die "User $main::mycall not setup or disappeared RTFM" unless $user;
@@ -260,13 +263,14 @@ sub init
 	$main::me->{version} = $main::version;
 	$main::me->{build} = $main::build;
 	$main::me->{do_pc9x} = 1;
-	$main::me->{hostname} = $main::clusteraddr;
+	require DXPublicIP;
+	DXPublicIP::sync_consumers();
 		
 	$main::me->update_pc92_next($pc92_short_update_period);
 	$main::me->update_pc92_keepalive;
 
-	# Public IP discovery runs asynchronously after startup script processing.
-	# The configured address remains the fallback if external providers fail.
+	# Startup discovery may precede this channel; its public address is now
+	# synchronised independently of the internal listener address.
 }
 
 #
@@ -1177,13 +1181,41 @@ sub adjust_hops
 #
 # load hop tables
 #
+sub _read_hop_table
+{
+	my $fn = shift;
+	my ($default, $types, $nodes);
+	my $ok = eval {
+		local $DXProt::def_hopcount = $DXProt::def_hopcount;
+		local %DXProt::hopcount = %{Storable::dclone(\%DXProt::hopcount)};
+		local %nodehops = %{Storable::dclone(\%nodehops)};
+		die "Cannot read $fn: not a regular file\n" unless -f $fn;
+		local $! = 0;
+		my $r = do $fn;
+		die $@ if $@;
+		die "Cannot read $fn: $!\n" if !defined $r && $!;
+		($default, $types, $nodes) = ($DXProt::def_hopcount, {%DXProt::hopcount}, {%nodehops});
+		1;
+	};
+	return $@ unless $ok;
+	$DXProt::def_hopcount = $default;
+	%DXProt::hopcount = %$types;
+	%nodehops = %$nodes;
+	return undef;
+}
+
 sub load_hops
 {
 	my $self = shift;
-	return $self->msg('lh1') unless -e "$main::data/hop_table.pl";
-	do "$main::data/hop_table.pl";
-	return $@ if $@;
-	return ();
+	my $local = "$main::local_data/hop_table.pl";
+	my $system = "$main::data/hop_table.pl";
+	# Same precedence as localdata() at startup, without copying files
+	# during a live reload.
+	my $fn = $local;
+	$fn = $system if -e $system && (!-e $local || (stat($system))[9] > (stat($local))[9]);
+	return $self->msg('lh1') unless -e $fn;
+	my $err = _read_hop_table($fn);
+	return defined $err ? ($err) : ();
 }
 
 sub process_rcmd
@@ -1318,8 +1350,8 @@ sub spawn_cmd
 #			 $args,
 			 sub {
 				 my ($fc, $err, @res) = @_; 
-				 my $self = DXChannel::get($call);
-				 return unless $self;
+				 my $current = DXChannel::get($call);
+				 return unless $current && $current == $self;
 
 				 if ($err) {
 					 my $s = "DXCommand::spawn_cmd: call $call error $err";
@@ -1479,7 +1511,7 @@ sub talk
 {
 	my ($self, $from, $to, $via, $line, $origin) = @_;
 
-	my $ipaddr = alias_localhost($main::me->hostname || '127.0.0.1');
+	my $ipaddr = DXPublicIP::public_address();
 	if ($self->{do_pc9x}) {
 		$self->send(pc93($to, $from, $via, $line, undef, $ipaddr));
 	} else {
@@ -1853,7 +1885,7 @@ sub import_chat
 				$via = '*' if $target eq 'ALL' || $target eq 'SYSOP';
 				Log('ann', $target, $main::mycall, $text);
 				AnnTalk::add_anncache('ann', $target, $main::mycall, $text);
-				my $ipaddr = alias_localhost($main::me->hostname || '127.0.0.1');
+				my $ipaddr = DXPublicIP::public_address();
 				$main::me->normal(DXProt::pc93($target, $main::mycall, $via, $text, undef, $ipaddr));
 			} else {
 				DXCommandmode::send_chats($main::me, $target, $text);

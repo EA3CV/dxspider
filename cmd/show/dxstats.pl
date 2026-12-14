@@ -26,8 +26,8 @@ while (@f) {
 		$days = $f;
 		next;
 	}
-	if (my $ut = Date::Parse::str2time($f)) {	# is it a parseable date?
-		$utime = $ut+3600;
+	if (defined(my $ut = Date::Parse::str2time($f, 'UTC'))) {	# is it a parseable date?
+		$utime = $ut;
 		next;
 	}
 	push @out, $self->msg('e33', $f);
@@ -41,12 +41,8 @@ $date = cldate($utime);
 
 # generate the spot list
 for ($i = 0; $i < $days; $i++) {
-	my $fh = $Spot::statp->open($now); # get the next file
-	unless ($fh) {
-		Spot::genstats($now);
-		$fh = $Spot::statp->open($now);
-	}
-	while (<$fh>) {
+	my $fh = Spot::openstats($now);
+		while ($fh && defined($_ = <$fh>)) {
 		chomp;
 		my @l = split /\^/;
 		next unless $l[0] eq 'TOTALS';
@@ -58,7 +54,7 @@ for ($i = 0; $i < $days; $i++) {
 	$now = $now->add(1);
 }
 
-my $tot;
+my $tot = 0;
 
 push @out, $self->msg('statdx', $date, $days);
 foreach my $ref (@in) {

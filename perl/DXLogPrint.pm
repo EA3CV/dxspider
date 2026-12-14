@@ -44,82 +44,59 @@ sub search
 	my $jdate = $fcb->unixtoj(shift);
 	my $pattern = shift;
 	my $who = shift;
-	my $search;
 	my @in;
-	my @out = ();
-	my $eval;
-	my $tot = $from + $to;
-	my $hint = "";
-	    
+
+	$from ||= 1;
 	$who = uc $who if defined $who;
+	dbg("from: $from to: $to pattern: " . ($pattern // '')) if isdbg('search');
 
-	dbg("from: $from to: $to pattern: $pattern hint: $hint") if isdbg('search');
-	
-	if ($pattern) {
-		$hint = qq{m{\Q$pattern\E}i};
-	} else {
-		$hint = q{!m{\^(?:ann|rcmd|talk|chat)\^}};
-	}
-	if ($who) {
-		$hint .= ' && ' if $hint;
-		$hint .= q{m{\Q$who\E}i};
-	} 
-	$hint = "next unless $hint" if $hint;
-	$hint .= "; next unless m{^\\d+\\^$pattern\\^}i" if $pattern;
-	$hint ||= "";
-	
-	$eval = qq(while (<\$fh>) {
-				   $hint;
-				   chomp;
-                   # say "line: \$_";
-				   push \@in, \$_;
-                   last L1 if \@in >= $tot;
-			   } );
-	
-	if (isdbg('search')) {
-		dbg("sh/log hint: $hint");
-		dbg("sh/log eval: $eval");
-	}
-	
-	$fcb->close;                                      # close any open files
+	# The log tags and optional text filter retain their historical matching.
+	my $matches = sub {
+		return 0 if $pattern ? !m{^\d+\^\Q$pattern\E\^}i : m{\^(?:ann|rcmd|talk|chat)\^};
+		return 0 if $who && !m{\Q$who\E}i;
+		return 1;
+	};
 
-	my $months;
-	my $fh;
-	if ($readback) {
+	$fcb->close;
+	for (my $months = 0; $months < $maxmonths && @in < $to; $months++, $jdate = $jdate->sub(1)) {
 		my $fn = $fcb->fn($jdate);
-		$fh = IO::File->new("$readback $fn |");
-	} else {
-		$fh = $fcb->open($jdate); 	
-	}
- L1: for ($months = 0; $fh && $months < $maxmonths && @in < $tot; $months++) {
-		my $ref;
-
-		if ($fh) {
-			my @tmp;
-			eval $eval;               # do the search on this file
-			return ("Log search error", $@) if $@;
-		}
-
-		if ($readback) {
-			my $fn = $fcb->fn($jdate->sub(1));
-###Kin			$fh = IO::File->new("$readback $fn |");
-                     $fh = -f $fn ? IO::File->new("$readback $fn |") : undef;
+		# An absent month does not consume any result positions.
+		next unless -f $fn;
+		my $remaining = $to - @in;
+		my $fh;
+		if ($readback && open($fh, '-|', $readback, $fn)) {
+			while (<$fh>) {
+				next unless $matches->();
+				chomp;
+				push @in, $_;
+				last if @in >= $to;
+			}
+			my $complete = @in >= $to;
+			my $closed = close $fh;
+			return ('Log search error', "Cannot read $fn") unless $closed || $complete;
 		} else {
-			$fh = $fcb->openprev();      # get the next file
+			$fh = IO::File->new($fn, 'r');
+			return ('Log search error', "Cannot read $fn: $!") unless $fh;
+			my @last;
+			while (<$fh>) {
+				next unless $matches->();
+				chomp;
+				push @last, $_;
+				shift @last if @last > $remaining;
+			}
+			close $fh;
+			push @in, reverse @last;
 		}
 	}
 
+	splice @in, 0, $from - 1 if $from > 1;
 	unless (@in) {
-		my $name = $pattern ? $pattern : "log";
-		my $s = "$who "|| '';
+		my $name = $pattern ? $pattern : 'log';
+		my $s = $who ? "$who " : '';
 		return "show/$name: ${s}not found";
-	} 
-
-	for (sort {$a cmp $b } @in) {
-		push @out, [ split /\^/ ]
 	}
 
-	return @out;
+	return map { [ split /\^/ ] } sort { $a cmp $b } @in;
 }
 
 sub print
@@ -128,7 +105,7 @@ sub print
 
 	my @in = search(@_);
 	for (@in) {
-		push @out, print_item($_);
+		push @out, ref $_ eq 'ARRAY' ? print_item($_) : $_;
 	}
 	return @out;
 }

@@ -41,8 +41,8 @@ sub handle
 		if ($f =~ /^\d+$/ && $f < 366) { # no of days
 			$days = $f;
 			next;
-		} elsif (my $ut = Date::Parse::str2time($f)) { # is it a parseable date?
-			$utime = $ut+3600;
+		} elsif (defined(my $ut = Date::Parse::str2time($f, 'UTC'))) { # is it a parseable date?
+			$utime = $ut;
 			next;
 		}
 		push @out, $self->msg('e33', $f);
@@ -76,12 +76,8 @@ sub generate
 	my $i;
 	# generate the spot list
 	for ($i = 0; $i < $days; $i++) {
-		my $fh = $Spot::statp->open($now); # get the next file
-		unless ($fh) {
-			Spot::genstats($now);
-			$fh = $Spot::statp->open($now);
-		}
-		while (<$fh>) {
+		my $fh = Spot::openstats($now);
+		while ($fh && defined($_ = <$fh>)) {
 			chomp;
 			my @l = split /\^/;
 			next unless $l[0] eq 'TOTALS';

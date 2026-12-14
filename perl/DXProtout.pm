@@ -480,7 +480,9 @@ sub pc92k
 	$s .= "^" . _encode_pc92_call($nref, 1) . ":$main::me->{build}";
 	$s .= "^" . scalar $nref->nodes;
 	$s .= "^" . scalar $nref->users;
-	$s .= "^" .  _encode_maybe_rfc1918_ip($ipaddr);
+	# Field 7 is the public IP of the originating node, not its listener.
+	require DXPublicIP;
+	$s .= "^" . DXPublicIP::public_address();
 	$s .= "^$main::gitbranch/$main::gitversion";
 	my $l = $s . '^H99^';
 	DXHealth::pc92_generated_line($l);
@@ -518,10 +520,20 @@ sub pc93
 	$line =~ s/\^/~/g;		# remove any ^ characters
 	my $s = "PC93^$main::mycall^" . gen_pc9x_t() . "^$to^$from^$via^$line";
 	$s .= "^$origin" if $origin;
+	# Our own node's optional address is not a client transport address.
+	# This field is caret-delimited; the receiver validates literal IPs.
+	my $own = !$origin && $from eq $main::mycall;
+	if ($own) {
+		require DXPublicIP;
+		$ipaddr = DXPublicIP::public_address();
+	}
 	if ($ipaddr) {
 		$s .= '^' unless $origin;
-		$ipaddr =~ s/:/,/;
-		$s .= "^" . _encode_maybe_rfc1918_ip($ipaddr);
+		if ($own) { $s .= "^$ipaddr" }
+		else {
+			$ipaddr =~ s/:/,/;
+			$s .= "^" . _encode_maybe_rfc1918_ip($ipaddr);
+		}
 	}
 	$s .= "^H99^";
 	return $s;

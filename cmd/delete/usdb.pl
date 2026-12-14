@@ -17,8 +17,13 @@ my $user;
 
 return (1, $self->msg('e5')) if $self->priv < 9;
 
+return (1, $self->msg('db3', 'FCC USDB')) unless $USDB::present;
+
 foreach $call (@args) {
-	USDB::del($call);
+	unless (defined USDB::del($call)) {
+		push @out, $self->msg('db2', uc $call, 'FCC USDB');
+		next;
+	}
 	push @out, $self->msg('susdb4', $call);
 	Log('DXCommand', $self->msg('susdb4', $call));
 }

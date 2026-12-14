@@ -27,7 +27,8 @@ $ref = Filter->new($sort, $call, 0) if !$ref || $ref->isa('Filter::Old');
 return (0, $self->msg('filter5', '', $sort, $call)) unless $ref;
 
 delete $ref->{hops};
-$ref->write;
+my $err = $ref->write;
+return (1, $err) if $err;
 $ref->install;
 
 return (0, $self->msg('unsethop2', $sort, $call));

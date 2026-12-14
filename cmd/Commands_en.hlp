@@ -1021,7 +1021,7 @@ You can credit someone else by saying:-
 The <freq> is compared against the available bands set up in the 
 cluster.  See SHOW/BANDS for more information.
 
-=== 9^DXQSL_EXPORT <filename>^Export SH/DXSQL information to a file
+=== 9^DXQSL_EXPORT <filename>^Export SH/DXQSL information to a file
 The SHOW/DXQSL command shows any QSL managers that have been extracted
 from comments on a DX spot.
 
@@ -1035,26 +1035,32 @@ permission for.
 
 See also DXQSL_IMPORT to import one of these files.
 
-=== 9^DXQSL_IMPORT <filename>^Import SH/DXSQL information from a file
+=== 9^DXQSL_IMPORT <filename>^Import SH/DXQSL information from a file
 The SHOW/DXQSL command shows any QSL managers that have been extracted
 from comments on a DX spot.
 
-Use this command to restore a file created by the DXSQL_EXPORT command.
-For example:
+Use this command to merge a file created by DXQSL_EXPORT into the current
+QSL database. For example:
 
-   DXQSL_IMPORT /tmp/qsl.csv
+   DXQSL_IMPORT /path/to/qsl.csv
 
-The data in this file will UPDATE any information that may already be
-present. This may not be what you want. To make the data the same as
-the import file then you must:
+Existing manager counts are added to, not replaced. Importing the same
+file twice can therefore increase counts again. For an existing manager,
+the timestamp and reporting station are updated only if the imported
+timestamp is newer.
 
-* stop the node
-* remove /spider/data/qsl.v1
-* restart the node
-* login as sysop
-* do the import
-
-Preferably before too many DX spots with qsl manager info come in.
+This command is not an exact database restore. The current backend is
+SQLite, and its location depends on the effective QSL DSN. Back up the
+actual database using a consistent SQLite backup before importing.
+The default database is dxqsl.db in the configured local_data directory;
+a configured qsldsn overrides that path. Identify the effective database
+before making a backup. A complete SQLite backup includes the migration
+metadata, if present, as well as the QSL records.
+For an exact restore, use a verified database backup and a validated
+maintenance procedure for the installation, with all database writers
+stopped. Validate the recovery on a separate copy before using it. Do not
+remove legacy files in an attempt to clear the active SQLite database.
+Do not use a CSV import as a substitute for a complete database backup.
 
 === 0^ECHO <line>^Echo the line to the output
 This command is useful in scripts and so forth for printing the
@@ -1094,6 +1100,9 @@ Export a message to a file. This command can only be executed on a local
 console with a fully privileged user. The file produced will be in a form
 ready to be imported back into the cluster by placing it in the import 
 directory (/spider/msg/import).
+Files retained in hidden .import-* directories after an incomplete import
+require review before retrying: some recipients may already have received
+a message. The log identifies the retained file.
 
 This command cannot overwrite an existing file. This is to provide some 
 measure of security. Any files written will owned by the same user as the 
@@ -2521,8 +2530,10 @@ and these can overlap with other nodes' views.
 === 0^SET/LOCATION <lat & long>^Set your latitude and longitude
 === 9^SET/SYS_LOCATION <lat & long>^Set your cluster latitude and longitude
 In order to get accurate headings and such like you must tell the system
-what your latitude and longitude is. If you have not yet done a SET/QRA
-then this command will set your QRA locator for you. For example:-
+what your latitude and longitude is. SET/LOCATION also recalculates your
+QRA locator and replaces a different existing value. SET/SYS_LOCATION
+sets the node coordinates and derives a locator only if none is set.
+For example:-
   SET/LOCATION 52 22 N 0 57 E
 
 === 0^SET/LOGININFO^Inform when a station logs in/out locally
@@ -2538,19 +2549,13 @@ will (un)locked.
 
 If you only want to (un)lock a bare callsign then add '-0' e.g G1TLH-0.
 
-=== 8^SET/MAXCONNECT <value> [<call> ..]^Set max incoming connections for user/node
-Set the maximum no of connections (parents) an incoming user or node is
-allowed to have. If this incoming connection takes it over the separate
-limits for users and nodes (defaults: 3 and 8 respectively), then the
-connection is refused (with a polite message).
-
-The idea behind this to limit the number of copies of messages that
-are sent to users (and nodes). Nodes really don't need to have more than
-5 or 6 partners and users don't need more than two connections into the
-cluster cloud.
-
-This check is only for INCOMING connections, no check is performed for
-outgoing connections.
+=== 8^SET/MAXCONNECT <value> <call> [<call> ..]^Set max incoming connections for user/node
+Store an individual connection limit for each specified user or node.
+The core configuration defaults are 12 for users and 0 for nodes;
+local configuration may override them. This is not a guarantee of
+admission: other connection, routing and reconnection policies remain
+applicable. Native and web enforcement are not yet verified equivalent.
+The configured limit and connection frequency are different settings.
 
 === 0^SET/NAME <your name>^Set your name
 Tell the system what your name is eg:-
@@ -2693,9 +2698,9 @@ normal.
 
 === 9^SET/SYS_QRA <locator>^Set your cluster QRA Grid locator
 === 0^SET/QRA <locator>^Set your QRA Grid locator
-Tell the system what your QRA (or Maidenhead) locator is. If you have not
-done a SET/LOCATION then your latitude and longitude will be set roughly
-correctly (assuming your locator is correct ;-). For example:-
+Tell the system what your QRA (or Maidenhead) locator is. This also
+recalculates your approximate latitude and longitude from the locator,
+replacing existing coordinates if they differ. For example:-
   SET/QRA JO02LQ
 
 === 0^SET/QTH <your qth>^Set your QTH
@@ -2776,8 +2781,9 @@ end of a DX announcement (there is just enough room).
 
 A spotter's state will appear on the RHS of the time (like 
 SET/DXGRID) and the spotted's State will appear on the LHS of the
-time field. Any information found will override any locator 
-information from SET/DXGRID.
+time field. If SET/DXGRID is also enabled and a locator is available,
+the locator takes precedence. The choice is made separately for each
+station; the US State can be shown if no locator is selected.
 
 Some user programs cannot cope with this. You can use this command 
 to reset (or set) this feature.
@@ -3335,7 +3341,7 @@ may have thrown in.
 === 0^SHOW/MUF <prefix> [<hours>][long]^Show the likely propagation to a prefix
 This command allow you to estimate the likelihood of you contacting
 a station with the prefix you have specified. The output assumes a modest
-power of 20dBW and receiver sensitivity of -123dBm (about 0.15muV/10dB SINAD)
+power of 20dBW and receiver sensitivity of -128dBm.
 
 The result predicts the most likely operating frequencies and signal
 levels for high frequency (shortwave) radio propagation paths on
@@ -3370,7 +3376,7 @@ hours required after the prefix. For example:-
 
   SH/MUF W
 
-produces:
+produced this historical example (with a different receiver sensitivity):
 
   RxSens: -123 dBM SFI: 159   R: 193   Month: 10   Day: 21
   Power :   20 dBW    Distance:  6283 km    Delay: 22.4 ms
@@ -3491,7 +3497,7 @@ You can check the raw input spots yourself with:-
 
 This gives you more background information.
 
-=== 9^SHOW/REGISTERED [<prefix>]^Show the registered users
+=== 9^SHOW/REGISTERED [ALL|<call>]^Show the registered users
 
 === 0^SHOW/ROUTE <callsign> ...^Show the route to the callsign
 This command allows you to see to which node the callsigns specified are

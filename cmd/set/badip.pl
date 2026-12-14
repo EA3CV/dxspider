@@ -36,7 +36,10 @@ for my $ip (@in) {
     }
     push @added, $ip;
     # Rebuild from durable sources: the selected file and all other suffixes.
-    DXCIDR::reload();
+    unless (defined DXCIDR::reload()) {
+        push @out, "set/badip: $ip written but reload failed; previous index retained";
+        return (1, @out);
+    }
 }
 my $count = @added;
 my $list = join ' ', @in;

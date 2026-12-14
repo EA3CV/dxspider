@@ -11,7 +11,7 @@ package DXHealth;
 
 use strict;
 
-our $VERSION = '0.9';
+our $VERSION = '1.0';
 # DXWeb Admin opt-in: no DXHealth telemetry work when collection is OFF.
 # Policy is shared by both native processes. No timer, subprocess or DB I/O.
 # At most one policy-file read per five seconds, even on busy protocol paths.
@@ -447,7 +447,15 @@ sub protocol_physical_in_line {
     my ($peer, $line) = @_;
     my $pc = _pc_from_line($line);
     return 0 unless defined $pc;
-    return _protocol_inc('in', $peer, $pc, length($line));
+    my $bytes = length($line);
+    my $counted = _protocol_inc('in', $peer, $pc, $bytes);
+    # Account PC92 at the same validated input boundary, before hop changes
+    # or admission checks. Only A/C/D/K have dedicated counters.
+    if ($counted && $pc == 92 && defined $peer && length $peer
+        && $line =~ /^PC92\^[^^]*\^[^^]*\^([ADCK])(?:\^|\z)/) {
+        _inc(\$physical{in}{$peer}, $1, $bytes);
+    }
+    return $counted;
 }
 
 sub protocol_physical_out_line {

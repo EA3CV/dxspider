@@ -32,31 +32,40 @@ use vars qw(%alias %newalias $fn $localfn);
 $fn = "$main::cmd/Aliases";
 $localfn = "$main::localcmd/Aliases";
 
+# Read each source into a fresh table. Leave the live aliases untouched
+# until both sources have been evaluated successfully.
+sub _load_alias_file
+{
+	my $file = shift;
+	local %alias;
+	local ($@, $!);
+	my $loaded = do $file;
+	return (undef, "Cannot load $file: $@") if $@;
+	return (undef, "Cannot load $file: $!") if !defined $loaded && $!;
+	return ({%alias}, undef);
+}
+
 sub load
 {
 	my $ref = shift;
-	
-	do $fn;
-	return ($@) if $@ && ref $ref;
-	confess $@ if $@;
-	if (-e $localfn) {
-		my %oldalias = %alias;
-		local %alias;    # define a local one
-		
-		do $localfn;
-		return ($@) if $@ && ref $ref;
-		confess $@ if $@;
-		my $let;
-		foreach $let (keys %alias) {
-			# stick any local definitions at the front
-			my @a;
-			push @a, (@{$alias{$let}});
-			push @a, (@{$oldalias{$let}}) if exists $oldalias{$let};
-			$oldalias{$let} = \@a; 
-		}
-		%newalias = %oldalias;
+	my ($standard, $err) = _load_alias_file($fn);
+	my $local;
+	if (!$err && (-e $localfn || -l $localfn)) {
+		($local, $err) = _load_alias_file($localfn);
 	}
-	%alias = %newalias if -e $localfn;
+	if ($err) {
+		return ($err) if ref $ref;
+		die "$err\n";
+	}
+
+	if ($local) {
+		foreach my $let (keys %$local) {
+			$standard->{$let} = [@{$local->{$let}},
+				@{$standard->{$let} || []}];
+		}
+	}
+	%alias = %$standard;
+	%newalias = ();
 	return ();
 }
 

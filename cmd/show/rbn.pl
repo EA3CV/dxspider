@@ -22,11 +22,22 @@ if (@call == 0) {
 } elsif ($call[0] eq 'ALL') {
 	shift @call;
 	my ($action, $key, $data) = (0,0,0);
-	for ($action = DXUser::R_FIRST, $count = 0; !$DXUser::dbm->seq($key, $data, $action); $action = DXUser::R_NEXT) {
-		if (is_callsign($key)) {
-			if ($data =~ /"sort":"[UW]"/  && $data =~ /"wantrbn":1/) {
-				push @call, $key;
-			}
+	$count = 0;
+	my $include = sub {
+		my ($key, $data) = @_;
+		return is_callsign($key) && defined($data)
+			&& $data =~ /"sort":"[UW]"/ && $data =~ /"wantrbn":1/;
+	};
+	if (DXUser::using_database()) {
+		my $sth = $DXUser::dbh->prepare('SELECT call, data FROM users ORDER BY call');
+		$sth->execute;
+		while (my ($key, $data) = $sth->fetchrow_array) {
+			push @call, $key if $include->($key, $data);
+		}
+		$sth->finish;
+	} else {
+		for ($action = DXUser::R_FIRST; !$DXUser::dbm->seq($key, $data, $action); $action = DXUser::R_NEXT) {
+			push @call, $key if $include->($key, $data);
 		}
 	}
 }

@@ -65,11 +65,11 @@ sub on_disc
 					$n =~ s/\s/-/g;
 					$name = $lookup{$n};
 					$name ||= $n;
-					$ref = $keps{$name} = {}; 
+					$ref = {}; 
 					$state = 2;
 				}
 			} elsif ($state == 2) {
-				if (/^1 /) {
+				if (/^1 / && length($_) >= 69 && substr($_, 2, 5) =~ /\A *[0-9]+\z/) {
 					my ($id, $number, $epoch, $decay, $mm2, $bstar, $elset) = unpack "xxa5xxa5xxxa15xa10xa8xa8xxxa4x", $_;
 					dbg("keps: $state processing line 1 for $name") if isdbg('keps');
 					$ref->{id} = $id - 0;
@@ -87,11 +87,11 @@ sub on_disc
 					#print "out of order on line $line\n";
 					dbg("keps: $state invalid or out of order line 1 for $name") if isdbg('keps');
 					undef $ref;
-					delete $keps{$name} if defined $name;
 					$state = 1;
 				}
 			} elsif ($state == 3) {
-				if (/^2 /) {
+				if (/^2 / && length($_) >= 69 && substr($_, 2, 5) =~ /\A *[0-9]+\z/
+					&& 0 + substr($_, 2, 5) == $ref->{id}) {
 					my ($id, $incl, $raan, $ecc, $peri, $man, $mmo, $orbit) = unpack "xxa5xa8xa8xa7xa8xa8xa11a5x", $_;
 					dbg("keps: $state processing line 2 for $name") if isdbg('keps');
 					$ref->{meananomaly} = $man - 0;
@@ -101,11 +101,11 @@ sub on_disc
 					$ref->{argperigee} = $peri - 0;
 					$ref->{raan} = $raan - 0;
 					$ref->{orbit} = $orbit - 0;
+					$keps{$name} = $ref;
 					$count++;
 				} else {
 					#print "out of order on line $line\n";
 					dbg("keps: $state invalid or out of order line 2 for $name") if isdbg('keps');
-					delete $keps{$name};
 				}
 				undef $ref;
 				$state = 1;
@@ -116,16 +116,14 @@ sub on_disc
 			my $dd = new Data::Dumper([\%keps], [qw(*keps)]);
 			$dd->Indent(1);
 			$dd->Quotekeys(0);
-			open(OUT, ">$fn") or die "$fn $!";
-			print OUT "#\n# this file is automatically produced by the get/keps command\n#\n";
-			print OUT "# Last update: ", scalar gmtime, "\n#\n";
-			print OUT "\npackage Sun;\n\n";
-			print OUT $dd->Dumpxs;
-			print OUT "1;\n";
-			close(OUT);
+			my $contents = "#\n# this file is automatically produced by the get/keps command\n#\n"
+				. "# Last update: " . scalar(gmtime) . "\n#\n"
+				. "\npackage Sun;\n\n" . $dd->Dumpxs . "1;\n";
+			if (my $err = DXUtil::write_file_atomic($fn, $contents)) {
+				$dxchan->send($err);
+				return;
+			}
 			dbg("keps: running load/keps") if isdbg('keps');
-			dbg("keps: clearing out old keps") if isdbg('keps');
-			%Sun::keps = ();
 			$dxchan->send($dxchan->run_cmd("load/keps"));
 		}
 	}

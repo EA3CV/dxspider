@@ -32,19 +32,20 @@ sub encode
 	my $s;
 	
 	eval {$s = $json->SUPER::encode($ref) };
-	if ($s && !$@) {
-		bless $ref, $name if $name;
+	my $error = $@;
+	# Restore the root class before returning or reporting an encoding error.
+	bless $ref, $name if $name;
+	if ($s && !$error) {
 		return $s;
 	}
 	elsif ($private) {
-		bless $ref, $name if $name;
 		dbg "DXJSON::encode failed (private data omitted)";
-		return undef;
 	}
 	else {
 		$s = dd($ref);
-		dbg "DXJSON::encode '$s' - $@";
+		dbg "DXJSON::encode '$s' - $error";
 	}
+	return undef;
 }
 
 sub decode

@@ -1968,20 +1968,25 @@ sub _encode_pc92_call
 			$extra .= ":" . $version;
 		}
 	}
-	if (($ext & 2) && $ref->ip) {
+	if ($ext & 2) {
 		my $ip = $ref->ip;
-		# Normalize only locally owned objects; preserve remote routing data.
-		my $local = $call eq $main::mycall;
-		unless ($local) {
-			my $chan = DXChannel::get($call);
-			$local = $chan && $chan->is_user && $chan->hostname;
-		}
-		if ($local) {
+		if ($call eq $main::mycall) {
+			# The origin has one authoritative public identity, even if a
+			# route cache or the channel is temporarily inconsistent.
 			require DXPublicIP;
-			$ip = DXPublicIP::normalize_owned($ip);
+			$ip = DXPublicIP::public_address();
+		} elsif ($ip) {
+			my $chan = DXChannel::get($call);
+			if ($chan && $chan->is_user && $chan->hostname) {
+				require DXPublicIP;
+				# Only the actual local transport can justify replacing a
+				# previous public alias. A real public client is not an alias.
+				my $real = $chan->hostname;
+				my $normalized = DXPublicIP::normalize($real);
+				$ip = $normalized if $normalized ne $real;
+			}
 		}
-		# Do not publish private/loopback addresses for our own origin.
-		if ($call ne $main::mycall || is_public_ip($ip)) {
+		if ($ip && ($call ne $main::mycall || is_public_ip($ip))) {
 			$ip =~ s/:/,/g;
 			$extra .= ':' . $ip;
 		}
@@ -2778,7 +2783,10 @@ sub _pc92_acd_user_checkpoint
     my %saved;
     for my $call (keys %calls) {
         my $user = DXUser::get_current($call);
-        $saved{$call} = [$user, $user ? _pc92_route_object_snapshot($user) : undef];
+        # DXChannel::alloc shares the user's group array. Keep that identity
+        # separately from the value snapshot, even if the field is replaced.
+        my $group = $user && ref($user->{group}) eq 'ARRAY' ? $user->{group} : undef;
+        $saved{$call} = [$user, $user ? _pc92_route_object_snapshot($user) : undef, $group];
     }
     return \%saved;
 }
@@ -2787,9 +2795,15 @@ sub _pc92_acd_user_restore
 {
     my ($saved) = @_;
     for my $call (keys %$saved) {
-        my ($original, $fields) = @{$saved->{$call}};
+        my ($original, $fields, $group) = @{$saved->{$call}};
         if ($original) {
-            %$original = %{_pc92_route_object_snapshot($fields)};
+            my $restored = _pc92_route_object_snapshot($fields);
+            if (defined $group) {
+                # Restore values without detaching the live channel's alias.
+                @$group = @{$restored->{group}};
+                $restored->{group} = $group;
+            }
+            %$original = %$restored;
             $DXUser::lru->put($call, $original) if $DXUser::lru;
         } else {
             $DXUser::lru->remove($call) if $DXUser::lru;
@@ -3274,9 +3288,7 @@ sub _pc92_handle_92_original
 	my $sort = $pc->[3];
 	my $hops = $pc->[-1];
 
-	# Physical transport accounting precedes duplicate rejection; it does not
-	# inspect RELAY or OBJECTs.
-	DXHealth::pc92_physical_in($self->{call}, $sort, length($line));
+	# Physical IN is recorded at the validated DXProt::normal boundary.
 
 	# Cheap read-only duplicate/old-ID rejection before RELAY or OBJECT work.
 	# check_pc9x_t remains the authoritative admission/update after validation.
@@ -3524,6 +3536,10 @@ sub _pc92_handle_92_original
 
 				unless ($user->is_spider || $user->is_ccluster) {
 					$user->sort('S');
+					# Discovering a node does not authorise a link.  A user
+					# record has no explicit node authorisation; require it
+					# even when an ordinary user session is currently present.
+					$user->lockout(1) if $oldsort =~ /\A[UW]\z/;
 					dbg(sprintf "PCPROT: PC92 K rec, node $call updated sort: $oldsort->S");
 					++$changed;
 				}

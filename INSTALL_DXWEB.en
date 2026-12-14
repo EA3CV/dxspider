@@ -498,7 +498,9 @@ Access to the corresponding Cloudflare account is required.
      configuration when permitted.
   5. For tests with an SSH tunnel and http://localhost:17380 and :17381,
      check that localhost is authorized in the Turnstile configuration.
-     127.0.0.1 is not equivalent to the hostname localhost.
+     127.0.0.1 is not equivalent to the hostname localhost. Authorizing
+     one does not authorize the other. Cloudflare recommends excluding
+     local domains from production sitekeys; use a separate lab setup.
   6. Copy the Site Key (public, used by the browser) and the Secret Key
      (private, used by the server for verification).
   7. Keep the Secret Key out of screenshots, tickets, repositories,
@@ -572,6 +574,13 @@ script loading, the authorized hostname and initialization errors.
 If the key is incorrect, do not bypass the control: review the
 configuration and logs.
 HTTP 200 or WS 101 alone does not prove that authentication works.
+
+Error 110200 (Domain not authorized): first check the EXACT hostname in
+both browser address bars. In lab testing, localhost worked while
+127.0.0.1 failed using the same key. Use the authorized hostname; do not
+turn off Turnstile or change keys, proxies or code to fix an incorrect URL.
+The Ray ID does not replace checking the hostname. Official reference:
+  https://developers.cloudflare.com/turnstile/troubleshooting/client-side-errors/error-codes/
 
 6. VERIFICATION AND SECURITY TESTS
 ----------------------------------
@@ -647,12 +656,23 @@ no need to start it again.
 ------------------
 Direct HTTP mode, browser running on the server itself:
 
-  DXWeb:       http://127.0.0.1:7380/
-  DXWeb Admin: http://127.0.0.1:7381/
+  DXWeb:       http://localhost:7380/
+  DXWeb Admin: http://localhost:7381/
 
-localhost can also be used instead of 127.0.0.1.
-From another computer on the LAN, replace 127.0.0.1 with the actual IP
-OF THE DXSpider SERVER, not the IP of the user's computer.
+With Turnstile enabled, use localhost only if authorized in the lab
+widget. 127.0.0.1 is not an equivalent substitute for Turnstile.
+From another computer on the LAN, use the authorized hostname resolving
+to the actual IP OF THE DXSpider SERVER, not the user's computer.
+
+SSH tunnel access (example, from the computer running the browser):
+  ssh -N -o ExitOnForwardFailure=yes -L 17380:127.0.0.1:7380 -L 17381:127.0.0.1:7381 user@server
+  DXWeb:       http://localhost:17380/
+  DXWeb Admin: http://localhost:17381/
+The 127.0.0.1 in -L is the TCP destination as seen by the SSH server;
+it does not determine the browser hostname presented to Turnstile.
+Local ports are illustrative. Do not change the TCP destination to fix
+110200. If localhost is not authorized, use an appropriate authorized
+hostname for that environment; do not weaken production protections.
 
 Example with an illustrative IP address (replace it with the real one):
 
@@ -681,7 +701,9 @@ Do not use the internal ports 7480/7481 from the Internet.
 
 6.3. TESTS WITH CURL
 --------------------
-Run these first on the server (direct HTTP, usual ports):
+Run these first on the server (direct HTTP, usual ports).
+127.0.0.1 is valid for these HTTP transport checks; curl does not run
+the JavaScript widget or verify CAPTCHA in the browser:
 
   curl --max-time 10 -sS -o /dev/null -w 'DXWeb: %{http_code}\n' http://127.0.0.1:7380/
   curl --max-time 10 -sS -o /dev/null -w 'Admin: %{http_code}\n' http://127.0.0.1:7381/

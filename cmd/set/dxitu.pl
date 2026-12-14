@@ -17,16 +17,23 @@ foreach $call (@args) {
 	$call = uc $call;
 	my $user = DXUser::get_current($call);
 	if ($user) {
+		my %previous = %$user;
+		my @saved_messages;
 		$user->wantdxitu(1);
 #		if ($user->wantdxcq) {
 #			push @out, $self->msg('dxcqu', $call);
 #			$user->wantdxcq(0);
 #		}
 		if ($user->wantusstate) {
-			push @out, $self->msg('usstateu', $call);
+			push @saved_messages, $self->msg('usstateu', $call);
 			$user->wantusstate(0);
 		}
-		$user->put;
+		unless (eval { $user->put() }) {
+			%$user = %previous;
+			push @out, $self->msg('e2', "Unable to save user preference for $call");
+			next;
+		}
+		push @out, @saved_messages;
 		push @out, $self->msg('dxitus', $call);
 	} else {
 		push @out, $self->msg('e3', "Set DX ITU", $call);

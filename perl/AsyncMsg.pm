@@ -114,12 +114,13 @@ sub handle_getpost
 #
 # expects to be called something like from a cmd.pl file:
 #
-# AsyncMsg->get($self, <host>, <port>, <path>, [<key=>value>...]
+# AsyncMsg->get($self, <host>, <path>, [<key=>value>...]
 # 
 # Standard key => value pairs are:
 #
 # filter => CODE ref (e.g. sub { ... })
 # prefix => <string>                 prefix output with this string
+# port => <number>                   HTTP port (default 80)
 #
 # Anything else is taken and sent as (extra) http header stuff e.g:
 #
@@ -170,7 +171,7 @@ sub _getpost
 	my $ua =  Mojo::UserAgent->new;
 	my $s;
 	$s .= $host;
-	$s .= ":$port" unless $conn->{port} == 80;
+	$s .= ":$conn->{port}" unless $conn->{port} == 80;
 	$s .= $path;
 	dbg("AsyncMsg: $sort $s") if isdbg('async');
 	

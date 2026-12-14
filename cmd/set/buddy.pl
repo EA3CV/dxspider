@@ -20,6 +20,7 @@ foreach my $call (@args) {
 	push @out, $self->msg('buddya', $call);
 }
 
+$self->user->buddies($buddies) if @$buddies;
 $self->user->put;
 
 return (1, @out);

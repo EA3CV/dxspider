@@ -19,9 +19,9 @@ use DXSubprocess;
 
 use strict;
 
-use vars qw{@crontab @lcrontab @scrontab $mtime $lasttime $lastmin $use_localtime};
+use vars qw{@crontab @lcrontab @scrontab $lasttime $lastmin $use_localtime};
 
-$mtime = 0;
+my @loaded_sources;
 $lasttime = 0;
 $lastmin = 0;
 $use_localtime = 0;
@@ -32,26 +32,43 @@ my $localfn = "$main::localcmd/crontab";
 # cron initialisation / reading in cronjobs
 sub init
 {
-	if ((-e $localfn && -M $localfn < $mtime) || (-e $fn && -M $fn < $mtime) || $mtime == 0) {
-		my $t;
-		
-		# first read in the standard one
-		if (-e $fn) {
-			$t = -M $fn;
-			
-			@scrontab = cread($fn);
-			$mtime = $t if  !$mtime || $t <= $mtime;
+	# Track each source independently, including disappearance and re-creation.
+	my @sources;
+	for my $path ($fn, $localfn) {
+		my @st = stat($path);
+		if (@st) {
+			push @sources, join(':', @st[0,1,7,9,10]);
+		} elsif ($!{ENOENT}) {
+			push @sources, '';
+		} else {
+			LogDbg('cron', "DXCron::init cannot stat $path: $!");
+			return;
 		}
-
-		# then read in any local ones
-		if (-e $localfn) {
-			$t = -M $localfn;
-			
-			@lcrontab = cread($localfn);
-			$mtime = $t if $t <= $mtime;
-		}
-		@crontab = (@scrontab, @lcrontab);
 	}
+	return if @loaded_sources && $sources[0] eq $loaded_sources[0] && $sources[1] eq $loaded_sources[1];
+
+	# Rebuild both lists in the original order, with absent sources empty.
+	# Recompute the global LOCALE from the remaining files.
+	my $locale;
+	my (@standard, @local);
+	{
+		local $use_localtime = 0;
+		my $ok = eval {
+			@standard = cread($fn) if length $sources[0];
+			@local = cread($localfn) if length $sources[1];
+			1;
+		};
+		unless ($ok) {
+			LogDbg('cron', "DXCron::init reload failed: $@");
+			return;
+		}
+		$locale = $use_localtime;
+	}
+	@scrontab = @standard;
+	@lcrontab = @local;
+	@crontab = (@scrontab, @lcrontab);
+	$use_localtime = $locale;
+	@loaded_sources = @sources;
 }
 
 # read in a cron file
@@ -163,8 +180,10 @@ sub process
 	# are we at a minute boundary?
 	if ($min != $lastmin) {
 		
-		# read in any changes if the modification time has changed
+		# Read changes before evaluating jobs, including a changed LOCALE.
 		init();
+		($sec, $min, $hour, $mday, $mon, $wday) =
+			($use_localtime ? localtime($now) : gmtime($now))[0,1,2,3,4,6];
 
 		$mon += 1;       # months otherwise go 0-11
 		my $cron;
@@ -314,8 +333,7 @@ sub spawn_cmd
 			 },
 			 sub {
 				 my ($fc, $err, @res) = @_; 
-				 --$main::me->{_nospawn};
-				 $main::me->{_nospawn} = 0 if exists $main::me->{_nospawn} && $main::me->{_nospawn} <= 0;
+
 				 if ($err) {
 					 my $s = "DXCron::spawn_cmd: error $err";
 					 dbg($s);

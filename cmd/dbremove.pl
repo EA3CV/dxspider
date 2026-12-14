@@ -13,7 +13,8 @@ return(1, "usage: dbremove <database name>" ) unless $name;
 
 my $db = DXDb::getdesc($name);
 if ($db) {
-	$db->delete;
+	my $ok = eval { $db->delete; 1 };
+	return (1, $@ || "Cannot remove database $name") unless $ok;
 	push @out, $self->msg('db9', $name);
 } else {
 	return (1, $self->msg('db3', $name)) unless $db;

@@ -48,12 +48,20 @@ sub handler
 
 	return unless $now != $lasttime;
 
-	# handle things on the timer chain
-	my $t;
-	foreach $t (@timerchain) {
-		if ($now >= $t->{t}) {
-			&{$t->{proc}}() if $t->{proc};
-			$t->{t} = $now + $t->{interval} if exists $t->{interval};
+	# Callbacks may delete timers or add new ones. Walk a snapshot so that
+	# deleting an entry cannot skip the next timer in the chain.
+	my @pending = @timerchain;
+	foreach my $t (@pending) {
+		next unless $t->{proc} && $now >= $t->{t};
+		my $proc = $t->{proc};
+		if (exists $t->{interval}) {
+			&$proc();
+			$t->{t} = $now + $t->{interval} if $t->{proc};
+		} else {
+			# Retire one-shot timers before invoking their callback, even
+			# if it disconnects a connection or throws an exception.
+			$t->del;
+			&$proc();
 		}
 	}
 

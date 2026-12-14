@@ -51,16 +51,18 @@ push @f, $self->call unless @f;
 			my $node = $ref->node;
 			my $homenode = $ref->homenode;
 			my $lastin = $ref->lastin;
-			my $latlong = DXBearing::lltos($lat, $long) if $lat || $long;
+			my $latlong = "";
+			my $has_location = defined($lat) && length($lat) && defined($long) && length($long);
+			$latlong = DXBearing::lltos($lat, $long) if $has_location;
 			my $last = DXUtil::cldatetime($lastin) if $ref->lastin;
 			my $qra = $ref->qra;
-			$qra = DXBearing::lltoqra($lat, $long) if !$qra && ($lat || $long);
+			$qra = DXBearing::lltoqra($lat, $long) if !$qra && $has_location;
 			my $from;
 			my ($dx, $bearing, $miles);
 			if ($latlong) {
 				my ($hlat, $hlong) = ($self->user->lat, $self->user->long);
-				($hlat, $hlong) = DXBearing::qratoll($self->user->qra) if $self->user->qra && !$hlat && !$hlong;
-				if (!$hlat && !$hlong) {
+				($hlat, $hlong) = DXBearing::qratoll($self->user->qra) if $self->user->qra && !(defined($hlat) && length($hlat) && defined($hlong) && length($hlong));
+				if (!(defined($hlat) && length($hlat) && defined($hlong) && length($hlong))) {
 					$from = "From $main::mycall";
 					$hlat = $main::mylatitude;
 					$hlong = $main::mylongitude;

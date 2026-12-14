@@ -20,6 +20,7 @@ use strict;
  
 use DXVars;
 use DXDebug;
+use Storable ();
 
 my $localfn = "$main::root/local/Messages";
 my $fn = "$main::root/perl/Messages";
@@ -45,15 +46,25 @@ sub msg
 sub load
 {
 	my $ref = shift;
-	if (-e $localfn) {
-		do $localfn;
-		return ($@) if $@ && ref $ref;
-		confess $@ if $@;
-		return ();
+	my $path = -e $localfn ? $localfn : $fn;
+	my $candidate;
+	my $ok = eval {
+		local %msgs = %{Storable::dclone(\%msgs)};
+		die "Cannot read $path: not a regular file\n" unless -f $path;
+		local $! = 0;
+		my $r = do $path;
+		die $@ if $@;
+		die "Cannot read $path: $!\n" if !defined $r && $!;
+		$candidate = {%msgs};
+		1;
+	};
+	unless ($ok) {
+		my $err = $@;
+		return ($err) if ref $ref;
+		confess $err;
+		return ($err);
 	}
-	do $fn;
-	return ($@) if $@ && ref $ref;
-	confess $@ if $@;
+	%msgs = %$candidate;
 	return ();
 }
 

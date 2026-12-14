@@ -52,6 +52,7 @@ use strict;
 use vars qw($root %keps);
 
 use Data::Dumper;
+use DXUtil ();
 require Keps;
 
 my $fn = "$root/local/Keps.pm";
@@ -109,7 +110,7 @@ while (<$f>) {
 			$n =~ s/\s/-/g;
 			$name = $lookup{$n};
 			$name ||= $n;
-			$ref = $keps{$name} = {}; 
+			$ref = {}; 
 			$state = 2;
 		}
 	} elsif ($state == 2) {
@@ -129,7 +130,6 @@ while (<$f>) {
 		} else {
 			#print "out of order on line $line\n";
 			undef $ref;
-			delete $keps{$name};
 			$state = 1;
 		}
 	} elsif ($state == 3) {
@@ -142,10 +142,10 @@ while (<$f>) {
 			$ref->{argperigee} = $peri - 0;
 			$ref->{raan} = $raan - 0;
 			$ref->{orbit} = $orbit - 0;
+			$keps{$name} = $ref;
 			$count++;
 		} else {
 			#print "out of order on line $line\n";
-			delete $keps{$name};
 		}
 		undef $ref;
 		$state = 1;
@@ -156,13 +156,13 @@ if ($count) {
 	my $dd = new Data::Dumper([\%keps], [qw(*keps)]);
 	$dd->Indent(1);
 	$dd->Quotekeys(0);
-	open(OUT, ">$fn") or die "$fn $!";
-	print OUT "#\n# this file is automatically produced by convkeps.pl\n#\n";
-	print OUT "# Last update: ", scalar gmtime, "\n#\n";
-	print OUT "\npackage Sun;\n\n";
-	print OUT $dd->Dumpxs;
-	print OUT "1;\n";
-	close(OUT);
+	my $contents = "#\n# this file is automatically produced by convkeps.pl\n#\n"
+		. "# Last update: " . scalar(gmtime) . "\n#\n"
+		. "\npackage Sun;\n\n" . $dd->Dumpxs . "1;\n";
+	if (my $err = DXUtil::write_file_atomic($fn, $contents)) {
+		warn "$err\n";
+		exit 1;
+	}
 }
 
 print "$count keps converted\n";

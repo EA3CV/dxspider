@@ -39,9 +39,32 @@ $bandsfn = localdata("bands.pl");
 # load the band data
 sub load
 {
-	%bands = ();
-	do $bandsfn;
-	confess $@ if $@;
+	my $self = shift;
+	my (%newbands, %newregions, %newaliases);
+	my $err;
+	{
+		# Load into fresh tables, without exposing incomplete data on failure.
+		local (%bands, %regions, %aliases);
+		local ($@, $!);
+		my $loaded = do $bandsfn;
+		if ($@) {
+			$err = "Cannot load $bandsfn: $@";
+		} elsif (!defined $loaded && $!) {
+			$err = "Cannot load $bandsfn: $!";
+		} else {
+			%newbands = %bands;
+			%newregions = %regions;
+			%newaliases = %aliases;
+		}
+	}
+	if (defined $err) {
+		return $err if $self;
+		die "$err\n";
+	}
+	%bands = %newbands;
+	%regions = %newregions;
+	%aliases = %newaliases;
+	return ();
 }
 
 # obtain a band object by callsign [$obj = Band::get($call)]
@@ -104,7 +127,7 @@ sub get_freq
   
 	# we now have a list of bands to scan for sub bands
 	foreach $b (@band) {
-		my $wb = $bands{$b};
+		my $wb = get($b);
 		if ($wb) {
 			my $sb = $wb->{$subband};
 			push @out, @$sb if $sb;

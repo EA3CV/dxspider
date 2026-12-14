@@ -29,7 +29,8 @@ return (0, $self->msg('filter5', '', $sort, $call)) unless $ref;
 
 delete $ref->{hops};
 $ref->{hops} = $hops if $hops;
-$ref->write;
+my $err = $ref->write;
+return (1, $err) if $err;
 $ref->install;
 
 return (0, $self->msg('sethop2', $hops, '', $sort, $call));

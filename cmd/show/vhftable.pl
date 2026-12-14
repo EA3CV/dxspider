@@ -6,19 +6,14 @@
 #
 #
 
-my @calls;
-my $days = 31;
-my @dxcc;
-my $limit = 100;
-my $now;
-my @pref;
-my @out;
-my $date;
-my $all;
-
 sub handle
 {
 	my ($self, $line) = @_;
+
+	my $days = 31;
+	my (@dxcc, @pref);
+	my ($now, $date, $all);
+	my @out;
 	my @f = split /\s+/, $line;
 
 	#$DB::single = 1;
@@ -30,8 +25,7 @@ sub handle
 			$days = $f;
 			next;
 		}
-		if (my $utime = Date::Parse::str2time($f)) { # is it a parseable date?
-			$utime += 3600;
+		if (defined(my $utime = Date::Parse::str2time($f, 'UTC'))) { # is it a parseable date?
 			$now = Julian::Day->new($utime);
 			$date = cldate($utime);
 			next;
@@ -72,10 +66,10 @@ sub handle
 		$date = cldate(time);
 	}
 	if ($self->{_nospawn} || $main::is_win == 1) {
-		@out = generate($self);
+		@out = generate($self, $days, $now, $date, $all, \@dxcc, \@pref);
 	}
 	else {
-		@out = $self->spawn_cmd("show/vhftable $line", sub {return (generate($self))});
+		@out = $self->spawn_cmd("show/vhftable $line", sub {return (generate($self, $days, $now, $date, $all, \@dxcc, \@pref))});
 	}
 
 	return (1, @out);
@@ -83,23 +77,20 @@ sub handle
 
 sub generate
 {
-	my $self = shift;
+	my ($self, $days, $now, $date, $all, $dxcc, $pref) = @_;
+	my $limit = 100;
 	my %list;
 	my @out;
 	my $i;
 							
 	# generate the spot list
 	for ($i = 0; $i < $days; $i++) {
-		my $fh = $Spot::statp->open($now); # get the next file
-		unless ($fh) {
-			Spot::genstats($now);
-			$fh = $Spot::statp->open($now);
-		}
-		while (<$fh>) {
+		my $fh = Spot::openstats($now);
+		while ($fh && defined($_ = <$fh>)) {
 			chomp;
 			my @l = split /\^/;
 			next if $l[0] eq 'TOTALS';
-			next unless $all || grep $l[$_->[1]] eq $_->[0], @dxcc;
+			next unless $all || grep $l[$_->[1]] eq $_->[0], @$dxcc;
 			my $ref = $list{$l[0]} || [0,0,0,0,0,0,0,0,0,0];
 			my $j = 1;
 			foreach my $item (@l[14..16, 18..23]) {
@@ -115,7 +106,7 @@ sub generate
 	my @tot;
 	my $nocalls;
 
-	my $l = join ',', @pref;
+	my $l = join ',', @$pref;
 	push @out, $self->msg('statvhft', $l, $date, $days);
 	#push @out, $self->msg('statvhft', join(',', @dxcc), cldate(time));
 	push @out, sprintf "%10s|%4s|%4s|%4s|%4s|%4s|%4s|%4s|%4s|%4s|%4s|", qw(Callsign Tot 6m 4m 2m 70cm 23cm 13cm 9cm 6cm 3cm);

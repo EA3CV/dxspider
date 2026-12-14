@@ -4,14 +4,15 @@
 #
 
 use strict;
-my $debug = shift if $ARGV[0] eq '-x';
+my $debug = shift if @ARGV && $ARGV[0] eq '-x';
 my $dir = shift or die "yesterday: [-x] <directory> [<days>]";
-my $days = shift or 1;
+my $days = shift;
+$days = 1 unless defined $days;
 opendir D, $dir or die "cannot open directory '$dir' $!";
 my @fn = map {[(stat("$dir/$_"))[9], "$dir/$_"]} readdir D;
 closedir D;
 
-++$days;
+# Days is a UTC day offset: 1 = yesterday, 0 = today.
 my $t = time;
 my $low = (int($t / 86400) - $days) * 86400;
 my $high = (int($t / 86400) - ($days - 1)) * 86400;

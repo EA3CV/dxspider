@@ -19,8 +19,12 @@ return (1, $self->msg('qthe1')) if !$line;
 
 $user = DXUser::get_current($call);
 if ($user) {
+	my %previous = %$user;
 	$user->qth($line);
-	$user->put();
+	unless (eval { $user->put() }) {
+		%$user = %previous;
+		return (1, $self->msg('e2', 'Unable to save user preference'));
+	}
 	my $s = DXProt::pc41($call, 2, $line);
 	DXProt::eph_dup($s);
 	DXChannel::broadcast_all_nodes($s, $main::me) ;

@@ -341,12 +341,12 @@ $bands{'76g'} = $bands{'4mm'};
                         shf => [qw( 9cm 6cm 3cm 24g )],
 
 # Add EHF
-                        ehf => [qw( 47g 76g 121g 134g 241g )],
+                        ehf => [qw( 47g 76g 122g 134g 241g )],
                         pmr => [qw( pmrlow pmrmid pmrhigh pmruhf )],
                         spe => [qw( 10m 8m 6m 5m 4m 2m )],
                         warc => [qw( 60m 30m 17m 12m )],
 
 # DSN
-						dsn => [qw( 23cm 9cm 6cm 3cm 24g 47g 76g 121g 134g 241g )],
-                        all => [qw( 73khz 136khz 630m 160m 80m 60m 40m 30m 20m 17m 15m 12m 10m 8m 6m 5m 4m 2m 220 70cm 902 23cm 9cm 6cm 3cm 24g 47g 76g 121g 134g 241g )],
+						dsn => [qw( 23cm 9cm 6cm 3cm 24g 47g 76g 122g 134g 241g )],
+                        all => [qw( 73khz 136khz 630m 160m 80m 60m 40m 30m 20m 17m 15m 12m 10m 8m 6m 5m 4m 2m 220 70cm 902 23cm 9cm 6cm 3cm 24g 47g 76g 122g 134g 241g )],
                    );

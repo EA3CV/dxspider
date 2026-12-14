@@ -51,7 +51,8 @@ sub hourminsec
 
 sub update
 {
-	my $t = shift || time;
+	my $t = shift;
+	$t = time unless defined $t;
 	($sec,$min,$hour,$day,$month,$year) = gmtime($t);
 	$month++;
 	$year += 1900;
@@ -84,20 +85,20 @@ sub unixtime
 			my ($y, $m) = ($year, $month);
 			if ($d < $day) {
 				if ($day - $d > $days / 2) {
-					if ($month == 1) {
-						$y = $year - 1;
-						$m = 12;
-					} else {
-						$m = $month - 1;
-					}
-				} 
-			} else {
-				if ($d - $day > $days / 2) {
 					if ($month == 12) {
 						$y = $year + 1;
 						$m = 1;
 					} else {
 						$m = $month + 1;
+					}
+				} 
+			} else {
+				if ($d - $day > $days / 2) {
+					if ($month == 1) {
+						$y = $year - 1;
+						$m = 12;
+					} else {
+						$m = $month - 1;
 					}
 				}
 			}
@@ -105,7 +106,8 @@ sub unixtime
 		}
 	} 
 		
-	return str2time($iso);
+	# Formats produced by update() are UTC; retain explicit offsets.
+	return str2time($iso, 'UTC');
 }
 
 sub _tomorrow
@@ -113,15 +115,13 @@ sub _tomorrow
 	my ($d, $m, $y) = @_;
 
 	$d++;
-	my $days = _isleap($y) ? $ldays[$month-1] : $days[$month-1];
+	my $days = _isleap($y) ? $ldays[$m-1] : $days[$m-1];
 	if ($d > $days) {
 		$d = 1;
 		$m++;
 		if ($m > 12) {
 			$m = 1;
 			$y++;
-		} else {
-			$y = $year;
 		}
 	}
 
@@ -135,7 +135,6 @@ sub _yesterday
 	$d--;
 	if ($d <= 0) {
 		$m--;
-		$y = $year;
 		if ($m <= 0) {
 			$m = 12;
 			$y--;

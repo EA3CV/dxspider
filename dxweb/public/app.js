@@ -5,13 +5,14 @@
  *
  * Copyright (c) 2026 Dirk Koopman G1TLH
  */
-// DXSpider Web 2.8.34
-// Date: 2026-09-16
+// DXSpider Web 4.0.16
+// Date: 2026-12-13
 'use strict';
 const $=id=>document.getElementById(id);
 let sysopDisconnected=false;
 let takeoverLogin=null;
 let ws=null, authenticated=false, logoutPending=false, authUser=null, authRegistered=false, passwordUsed=false, activeTab='spots';
+let spotFreshTimer=null;
 let spotItems=[], spotCounts={human:0,rbn:0}, spotPaused=false, logs={ann:[],wwv:[],wcy:[],wx:[]};
 let cmdHistory=[], historyPos=0, pendingCommandTargets=[], pendingCommandNames=[], queuedPanelCommands=[];
 
@@ -36,7 +37,7 @@ themeToggle.addEventListener('click',()=>themeApply(themeChoice==='auto'?'dark':
 if(window.matchMedia){const media=window.matchMedia('(prefers-color-scheme: dark)');
  if(media.addEventListener)media.addEventListener('change',()=>{if(themeChoice==='auto')themeApply('auto')});}
 
-function send(o){if(!(ws&&ws.readyState===WebSocket.OPEN))return false;ws.send(JSON.stringify(o));return true}
+function send(o){if(!(ws&&ws.readyState===WebSocket.OPEN))return false;try{ws.send(JSON.stringify(o));return true}catch(_){return false}}
 function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function setCount(k,n){const e=document.querySelector(`[data-count="${k}"]`);if(e)e.textContent=String(n)}
 // Spot font preference is per authenticated callsign and per web application.
@@ -208,7 +209,7 @@ function parseSsidSpec(spec){
  for(const part of String(spec||'').split(',').map(x=>x.trim()).filter(Boolean)){
   let m;
   if(/^\d+$/.test(part)){out.push(Number(part));continue}
-  if((m=part.match(/^(\d+)\s*-\s*(\d+)$/))){const a=Number(m[1]),b=Number(m[2]);if(a>b)throw new Error(`Invalid SSID range ${part}.`);for(let n=a;n<=b;n++)out.push(n);continue}
+  if((m=part.match(/^(\d+)\s*-\s*(\d+)$/))){const a=Number(m[1]),b=Number(m[2]);if(!Number.isInteger(a)||!Number.isInteger(b)||a<1||b>99||a>b)throw new Error(`Invalid SSID range ${part}. SSID must be between 1 and 99.`);for(let n=a;n<=b;n++)out.push(n);continue}
   throw new Error('Use SSIDs such as 1,2,3,4,5 or 1-5.');
  }
  const a=[...new Set(out)].sort((x,y)=>x-y);
@@ -238,6 +239,7 @@ $('registerForm').addEventListener('submit',e=>{
 
 function clearSessionData(){
  spotItems=[];spotCounts={human:0,rbn:0};logs={ann:[],wwv:[],wcy:[],wx:[]};cmdHistory=[];historyPos=0;pendingCommandTargets=[];pendingCommandNames=[];queuedPanelCommands=[];
+ vfRules=[];vfCurrent=null;vfHistory=[];vfReadLines=[];vfReadActive=false;$('vfUndo').disabled=true;vfRender();
  const set=(id,v='')=>{const e=$(id);if(e)e.value!==undefined?e.value=v:e.textContent=v};
  set('consoleOutput');set('consoleCommand');set('filterCommand');set('annText');set('annResult');set('spotResult');
  set('spotFreq');set('spotDx');set('spotComment');
@@ -245,9 +247,9 @@ function clearSessionData(){
  renderSpots();for(const k of Object.keys(logs))renderLog(k);
 }
 function connect(){
- const proto=location.protocol==='https:'?'wss':'ws'; ws=new WebSocket(`${proto}://${location.host}${new URL("./ws",location.href).pathname}`);
- ws.onmessage=e=>{try{handle(JSON.parse(e.data))}catch(err){console.error('dxweb message handler failed');$('status').textContent='ui-error'}};
- ws.onclose=()=>{takeoverLogin=null;turnstilePassed=false;if(turnstileReady)window.turnstile.reset(turnstileWidget);logoutPending=false;$('loginSubmit').disabled=false;$('status').textContent='disconnected';clearSessionData();loginState(false);setTimeout(connect,2000)};
+ const proto=location.protocol==='https:'?'wss':'ws'; const stream=new WebSocket(`${proto}://${location.host}${new URL("./ws",location.href).pathname}`);ws=stream;
+ stream.onmessage=e=>{if(ws!==stream)return;try{handle(JSON.parse(e.data))}catch(err){console.error('dxweb message handler failed');$('status').textContent='ui-error'}};
+ stream.onclose=()=>{if(ws!==stream)return;ws=null;takeoverLogin=null;turnstilePassed=false;if(turnstileReady)window.turnstile.reset(turnstileWidget);logoutPending=false;$('loginSubmit').disabled=false;$('registerSubmit').disabled=false;$('status').textContent='disconnected';clearSessionData();loginState(false);setTimeout(connect,2000)};
 }
 function selectTab(id){
  activeTab=id; document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('active',b.dataset.tab===id));
@@ -257,7 +259,7 @@ function selectTab(id){
 document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{if(!authenticated&&(b.dataset.tab==='filters'||b.dataset.tab==='console'||b.dataset.tab==='contest')){notice('Only users who have logged in can access this function.');return}selectTab(b.dataset.tab)});
 
 $('loginButton').onclick=()=>{
- if(authenticated){if(logoutPending)return;logoutPending=true;clearSessionData();send({type:'logout'});$('loginButton').textContent='Logging out…';return}
+ if(authenticated){if(logoutPending)return;if(!send({type:'logout'})){notice('WebSocket connection is not ready');return}logoutPending=true;clearSessionData();$('loginButton').textContent='Logging out…';return}
  $('loginError').textContent='';$('loginDialog').showModal();$('loginCall').focus();
 };
 $('loginCancel').hidden=true;
@@ -549,8 +551,9 @@ function geoCalculate(item){
  const cosine=Math.min(1,Math.max(-1,Math.sin(p1)*Math.sin(p2)+Math.cos(p1)*Math.cos(p2)*Math.cos(dl)));
  const km=Math.round(6371.0088*Math.acos(cosine));
  const y=Math.sin(dl)*Math.cos(p2),x=Math.cos(p1)*Math.sin(p2)-Math.sin(p1)*Math.cos(p2)*Math.cos(dl);
+ const coincident=origin.lat===dest.lat&&origin.lon===dest.lon;
  const bearing=((Math.round(Math.atan2(y,x)/rad)%360)+360)%360;
- return {distance:String(km)+' km',bearing:String(bearing).padStart(3,'0')+'°',source:approx?'Approximate DXCC/prefix position':'DX locator'};
+ return {distance:String(km)+' km',bearing:coincident?'—':String(bearing).padStart(3,'0')+'°',source:approx?'Approximate DXCC/prefix position':'DX locator'};
 }
 function geoRenderValue(item,key){const g=geoCalculate(item);return key==='distance'?g.distance:g.bearing}
 function geoLoadPrefix(){
@@ -620,10 +623,24 @@ $('spotHeaders').addEventListener('pointerdown',e=>{
 });
 window.addEventListener('load',updateSpotLayout);
 updateSpotLayout();
+// Only expire presentation on rows already displayed; never redraw the table here.
+function expireSpotHighlights(){
+ if(spotFreshTimer!==null){clearTimeout(spotFreshTimer);spotFreshTimer=null;}
+ const now=Date.now();let next=Infinity;
+ for(const row of $('spotRows').querySelectorAll('tr.spotFresh')){
+  const until=Number(row.dataset.freshUntil);
+  if(!Number.isFinite(until)||until<=now){
+   row.classList.remove('spotFresh');delete row.dataset.freshUntil;row.style.removeProperty('animation-delay');
+  }else next=Math.min(next,until);
+ }
+ if(Number.isFinite(next))spotFreshTimer=setTimeout(expireSpotHighlights,Math.max(1,next-now));
+}
 function renderSpots(){
  const human=$('showHuman').checked,rbn=$('showRbn').checked;
  const a=spotItems.filter(x=>x.type==='notice'||(x.type==='human'&&human)||(x.type==='rbn'&&rbn));
- $('spotRows').innerHTML=(spotNewestFirst?a.slice(-250).reverse():a.slice(-250)).map(x=>`<tr class="${x._newUntil>Date.now()?'spotFresh':''}" style="${x._newUntil>Date.now()?'animation-delay:-'+((3000-(x._newUntil-Date.now()))/1000).toFixed(2)+'s':''}">${x.type==='notice'?`<td colspan="${spotVisibleColumns.length}" class="spotUserNotice spotNotice-${['buddy','user','node'].includes(x.category)?x.category:'system'}">${esc(x.text)}</td>`:spotVisibleColumns.map(col=>`<td class="spotField-${col.key} ${col.key==='distance'||col.key==='bearing'?'spotGeoNumeric':''}" title="${col.key==='distance'||col.key==='bearing'?esc(geoCalculate(x).source):esc(x[col.key]??'')}">${col.key==='type'?(x.type==='human'?'C':'R'):col.key==='distance'||col.key==='bearing'?esc(geoRenderValue(x,col.key)):esc(x[col.key]??'')}</td>`).join('')}</tr>`).join('');
+ const now=Date.now();
+ $('spotRows').innerHTML=(spotNewestFirst?a.slice(-250).reverse():a.slice(-250)).map(x=>`<tr class="${x._newUntil>now?'spotFresh':''}" data-fresh-until="${x._newUntil>now?x._newUntil:''}" style="${x._newUntil>now?'animation-delay:-'+((3000-(x._newUntil-now))/1000).toFixed(2)+'s':''}">${x.type==='notice'?`<td colspan="${spotVisibleColumns.length}" class="spotUserNotice spotNotice-${['buddy','user','node'].includes(x.category)?x.category:'system'}">${esc(x.text)}</td>`:spotVisibleColumns.map(col=>`<td class="spotField-${col.key} ${col.key==='distance'||col.key==='bearing'?'spotGeoNumeric':''}" title="${col.key==='distance'||col.key==='bearing'?esc(geoCalculate(x).source):esc(x[col.key]??'')}">${col.key==='type'?(x.type==='human'?'C':'R'):col.key==='distance'||col.key==='bearing'?esc(geoRenderValue(x,col.key)):esc(x[col.key]??'')}</td>`).join('')}</tr>`).join('');
+ expireSpotHighlights();
  const visibleCount=(human?spotCounts.human:0)+(rbn?spotCounts.rbn:0);
  const spotViewport=$('spotRows').closest('.spotResultArea');
  if(spotViewport)spotViewport.scrollTop=spotNewestFirst?0:spotViewport.scrollHeight;
@@ -680,7 +697,6 @@ function acceptFeed(m){
    const enabled=k==='human'?$('showHuman').checked:$('showRbn').checked;
    if(!enabled)return;
    spotItems.push({...p,type:k,_newUntil:Date.now()+3000});
-   setTimeout(()=>{if(!spotPaused&&spotItems.some(x=>x._newUntil&&x._newUntil<=Date.now()))renderSpots()},3100);
    spotCounts[k]=(spotCounts[k]||0)+1;
    if(spotItems.length>1000)spotItems.shift();
    if(!spotPaused)renderSpots();
@@ -714,7 +730,7 @@ function finishCommandTarget(target){
 function handle(m){
  if(m.type==='reg_request_result'){$('registerSubmit').disabled=false;if(turnstileReady && !turnstilePassed)window.turnstile.reset(registerWidget);if(m.status==='ok'){const r=m.result||{};$('registerResult').textContent=`Request #${r.id||'?'} sent successfully.`;setTimeout(()=>{$('registerDialog').close()},900)}else{$('registerResult').textContent=(Array.isArray(m.messages)&&m.messages.length?m.messages.join('\n'):(m.error||'Registration request failed'))}return}
  if(sysopDisconnected && m.type!=='status')return;
- if(m.type==='status'){if(sysopDisconnected){$('status').textContent='disconnected by SYSOP';return} $('status').textContent=m.state||'';if(m.node_call)$('nodeCall').textContent=m.node_call;if(m.authenticated===true)loginState(true,m);else if(m.authenticated===false&&!logoutPending)loginState(false);return}
+ if(m.type==='status'){if(sysopDisconnected){$('status').textContent='disconnected by SYSOP';return} $('status').textContent=m.state||'';if(m.node_call)$('nodeCall').textContent=m.node_call;if(m.authenticated===true)loginState(true,m);else if(m.authenticated===false&&!logoutPending){if(authenticated)clearSessionData();loginState(false)}return}
  if(m.type==='logout_result'){logoutPending=false;if(m.status==='ok'){loginState(false);clearSessionData()}else notice(`Logout failed: ${m.error||'unknown error'}`);return}
  if(m.type==='session_evicted'){
    sysopDisconnect(m.reason==='replaced'?'replaced':m.reason==='credential_changed'?'credential_changed':'authorization_revoked');
@@ -749,12 +765,12 @@ function handle(m){
    const isFilterRead=target==='filters'&&/^show\/filter(?:\s|$)/i.test(issued);
    if(isFilterRead){if(!vfReadActive){vfReadActive=true;vfReadLines=[]}if(t)vfReadLines.push(...t.split('\n'))}
    if(m.final!==false){
-     if(isFilterRead){vfPopulateExisting(vfReadLines);vfReadActive=false;vfReadLines=[]}
+     if(isFilterRead){const family=issued.match(/^show\/filter\s+(spots|rbn)\s*$/i)?.[1];if(!family||family.toLowerCase()===$('filterFamily').value)vfPopulateExisting(vfReadLines);vfReadActive=false;vfReadLines=[]}
      finishCommandTarget(target);pendingCommandTargets.shift();pendingCommandNames.shift();dispatchNextPanelCommand();
      // Re-read the authoritative filter after editing. Never infer success from status=ok.
      if(target==='filters'&&/^(?:(?:accept|reject)\/(?:spots|rbn)\s|clear\/(?:spots|rbn)\s)/i.test(issued)){
-       const family=issued.match(/^(?:accept|reject)\/(spots|rbn)\s/i)[1];
-       command(`show/filter ${family}`,'filters');
+       const family=issued.match(/^(?:accept|reject|clear)\/(spots|rbn)\s/i)?.[1];
+       if(family)command(`show/filter ${family}`,'filters');
      }
    }return;
  }

@@ -12,9 +12,13 @@ my $user;
 
 $user = DXUser::get_current($call);
 if ($user) {
+	my %previous = %$user;
 	delete $user->{prompt};
+	unless (eval { $user->put() }) {
+		%$user = %previous;
+		return (1, $self->msg('e2', 'Unable to save user preference'));
+	}
 	delete $self->{prompt};
-	$user->put();
 	return (1, $self->msg('pru', $line));
 } else {
 	return (1, $self->msg('namee2', $call));

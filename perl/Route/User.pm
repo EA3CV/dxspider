@@ -50,7 +50,7 @@ sub new
 	
 	my $self = $pkg->SUPER::new($call);
 	$self->{parent} = [ $ncall ];
-	$self->{flags} = $flags || Route::here(1);
+	$self->{flags} = $flags // Route::here(1);
 	$self->{ip} = $ip if defined $ip;
 	Route::_pc92_registry('user', $call);
 	$list{$call} = $self;
@@ -119,7 +119,7 @@ sub write_cache
 		    push @s, "$k:" . $json->encode($v) . "\n";
 	    }
 	};
-	if (!$@ && @s) {
+	if (!$@) {
 		my $fh = IO::File->new(">$cachefn") or dbg("Route::User: ERROR writing $cachefn $!"), return;
 		print $fh $_ for (sort @s);
 		$fh->close;

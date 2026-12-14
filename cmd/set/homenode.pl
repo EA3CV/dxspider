@@ -20,7 +20,8 @@ return (1, $self->msg('hnodee1')) if !$line;
 $user = DXUser::get_current($call);
 if ($user) {
 	$line = uc unpad($line);
-	if ($user->homenode && $line ne $user->homenode) {
+	my $old = $user->homenode;
+	if (!defined($old) || $old ne $line) {
 		$user->homenode($line);
 		$user->put();
 		my $s = DXProt::pc41($call, 4, $line);

@@ -24,8 +24,12 @@ return (1, $self->msg('lange1', join(',', @lang))) unless grep $_ eq $line, @lan
 
 $user = DXUser::get_current($call);
 if ($user) {
+	my %previous = %$user;
 	$user->lang($line);
-	$user->put();
+	unless (eval { $user->put() }) {
+		%$user = %previous;
+		return (1, $self->msg('e2', 'Unable to save user preference'));
+	}
 	$self->lang($line);
 	return (1, $self->msg('lang', $line));
 } else {

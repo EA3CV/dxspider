@@ -39,7 +39,7 @@ sub handle
 		@regs =  Bands::get_region_keys();
 	}
 	if (@bands) {
-		@bands = sort { Bands::get($a)->band->[0] <=> Bands::get($b)->band->[0] } @bands;
+		@bands = sort { Bands::get($a)->band->[0] <=> Bands::get($b)->band->[0] || $a cmp $b } @bands;
 		push @out, @f ? "Band:-" : "Bands Available:-";
 		foreach my $name (@bands) {
 			my $band = Bands::get($name);
@@ -50,7 +50,7 @@ sub handle
 			# has it been specifically asked for on the command line
 			# then show its subbands
 			if (grep {$name eq $_} @f ) {
-				my @subband = sort {$band->{$a}->[0] <=> $band->{$b}->[0]} keys %$band;
+				my @subband = sort {$band->{$a}->[0] <=> $band->{$b}->[0] || $a cmp $b} keys %$band;
 				foreach my $subband (@subband) {
 					next if $subband eq 'band';
 					$s = print_entries($subband, $band->{$subband}, ' ' x 8);

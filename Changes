@@ -1,15 +1,133 @@
+14Dec26======================================================================
+1. Fixed live traffic counter updates when historical metrics collection
+   is disabled. dxweb-admin/admin.pl, admin.js
+2. Improved node lockout handling when user records are automatically
+   reclassified as nodes.DXProtHandle.pm. Thanks, Tony K1AX.
+3. Display unknown command names in DXWeb and DXWeb Admin without
+   exposing sensitive command arguments. DXCommandmode.pm
+4. Improved WebSocket disconnection diagnostics, including close codes,
+   connection duration and authentication state.
+5. Corrected SET/MAXCONNECT documentation and default values in all
+   four supported languages.
+6. Updated DXWeb to 4.0.16 and DXWeb Admin to 2.0.33.
+7. Improved SQLite user database migration, export consistency, transaction
+   recovery and synchronisation with the legacy user cache. DXUser.pm
+8. Improved user preference persistence and session consistency when
+   database writes fail.
+   set/name, set/qth, set/language, set/address, set/width, set/unset prompt,
+   email, dxgrid, dxcq, dxitu and usstate
+9. Improved USDB import validation, atomic database replacement, recovery
+   and geographical cache consistency. USDB.pm, Prefix.pm
+10.Improved QSL and auxiliary database import/export error handling
+   and recovery documentation.
+   dxqsl_import.pl, dxqsl_export.pl, dbimport.pl, dbexport.pl, dbshow.pl
+11.Improved RBN quality calculation, cache persistence and SQL
+   compatibility of SHOW/RBN. RBN.pm
+12.Improved routing flag preservation and empty user cache handling.
+   Route/Node.pm, Route/User.pm
+13.Improved chronological spot selection, cache ordering and handling
+   of spots received out of chronological order. Spot.pm
+13Dec26======================================================================
+1. Fixed exact callsign and SSID selection, group counting and default filter
+   reporting.
+2. Improved geographical coordinate validation, Maidenhead locator conversion,
+   distance calculation and handling of zero coordinates. Also calendar 
+   arithmetic, Julian date conversions, UTC date display and midnight rounding.
+   Julian.pm, IsoTime.pm, Sun.pm, yesterday, show/date
+3. Fixed Bands.pm aliases, region definitions and deterministic band ordering.
+4. Improved astronomical queries, satellite tracking limits, MUF calculations
+   and propagation documentation.
+5. Improved HTTP port handling and orbital data import validation and 
+   publication. AsyncMsg.pm, get/keps, importkeps.pl
+6. Improved message import recovery and preservation of source files when 
+   processing fails. DXMsg.pm
+7. Fixed internal buffer handling, empty list counting, JSON error recovery
+   and installation root handling.
+   RingBuf.pm, Chain.pm, DXJSON.pm, DXSPIDER_ROOT handling
+8. Improved topology node selection, prioritising the local node and its direct
+   neighbours. DXSupervisor.pm
+9. Improved DXWeb and DXWeb Admin spot highlighting, geographical presentation
+   and topology refresh.
+10.Improved historical Metrics queries, background preloading, snapshot 
+   publication, maintenance cache consistency and recovery from Metrics 
+   activation failures. DXWebHistory.pm, DXWebBurstSnapshot.pm
+11.Updated multilingual command help and repaired incomplete historical
+   documentation pages. Commands_*.hlp
+12.Updated DXWeb to 4.0.13, DXWeb Admin to 2.0.31,
+12Dec26======================================================================
+1. Fixed the DXWeb filter editor state and Web session handling.
+2. Improvements to dxweb-manager.pl.
+3. Improved JSON error serialisation in DXSubprocess.pm.
+4. Improved asynchronous command reply handling in DXCommandmode.pm and
+   DXProt.pm to prevent delivery to a replacement session.
+5. Corrected parent process state handling in DXCron.pm.
+6. Improved failed badip reload handling in DXCIDR.pm and the load/badip,
+   set/badip and unset/badip commands.
+7. Improved public IP discovery resource handling and recovery of blocked
+   asynchronous requests.
+8. Improved detection, synchronisation and publication of the node public IP
+   in DXPublicIP.pm and the external_ip commands.
+9. Improvements to SSID validation, Metrics, Timeline and topology map
+   refresh.
+10.Improved VERSION validation and temporary file cleanup in
+   dxweb/install.pl.
+11.Updated DXWeb to 4.0.9 and DXWeb Admin to 2.0.25.
+11Dec26======================================================================
+1. Improved USDB.pm rebuilds to reject corrupt or incomplete gzip files and
+   preserve the previous database on replacement failure.
+2. Improved QSL.pm connection recovery and SQLite schema validation.
+3. Fixed destructive QSL database rebuilds in create_dxqsl.pl and QSL.pm.
+4. Fixed obsolete Metrics snapshots and blocked refreshes in
+   DXWebBurstSnapshot.pm.
+5. Improvements to DXWebHistory.pm: asynchronous writer, queries, shared
+   cache handling, history limits and SQLite initialisation.
+6. Fixed DXWeb logout stalls and improved TCP framing, replay, connection
+   negotiation, write exceptions and obsolete connection handling.
+7. Improvements to admin.pl to prevent overlapping history sampling cycles
+   and blocked asynchronous maintenance operations.
+8. Fixed inconsistent shared session policies between DXWeb and DXWeb Admin
+   in DXWeb/Admission.pm.
+9. Improvements to compressed history validation, rankings, Live Debug, log
+   searches and the Git update status indicator.
+10Dec26======================================================================
+1. Improvements to DXLog.pm log writing, Spot.pm statistics generation,
+   Bands.pm and CmdAlias.pm.
+2. Improved startup script removal and storage in Script.pm and
+   unset/startup.
+3. Fixed partial updates to Kepler data and message tables during reloads in
+   Sun.pm and DXMsg.pm.
+4. Revised convkeps.pl for satellite data conversion and publication.
+5. Improvements to DXM.pm, dbimport, dbexport and Prefix.pm.
+6. Improved DXDb.pm to prevent data removal before database descriptors are
+   saved successfully.
+7. Improved Filter.pm to prevent corruption or loss of persistent filters on
+   write failures.
+8. Improved Filter.pm reloads for connected SSIDs inheriting base-call
+   filters.
+9. Improved duplicate handling in Spot.pm and DXXml.pm.
 09Dec26======================================================================
-1. Restored the global option in set/baddx, set/badspotter, set/badnode and 
+1. Restored the global option in set/baddx, set/badspotter, set/badnode and
    set/badword.
-   The corresponding .global files are automatically created if necessary.
-2. Added support for cron step expressions (*/5, 10-30/5, etc.) in all five 
-   DXCron scheduling fields.
-3. Fixed month filtering and invalid minute range validation in DXCron.
-4. Updated html/cron.html and added comprehensive DXCron help (HELP CRON).
-5. DXWeb Admin: Fixed incorrect offline node entries in Connections
-   and Neighbours by validating connect script filenames using the native 
-   DXSpider callsign validator.
-6. Updated DXWeb Admin to 2.0.24.
+2. Added support for cron step expressions and updated cron documentation.
+3. Fixed month filtering, minute range validation and crontab reloads in
+   DXCron.pm.
+4. DXWeb Admin: Fixed incorrect offline node entries in Connections and
+   Neighbours.
+5. Improved DXUser.pm synchronisation between persistent records and active
+   sessions, safe record replacement and verification of persistent user
+   deletion.
+6. Improved multi-source bad-list updates and rollback in DXHash.pm.
+7. Improved DXTimer.pm to prevent repeated one-shot execution and skipped
+   timers.
+8. Improved SQL synchronisation in DXUser.pm.
+9. Improved Spot.pm and DXSql.pm to prevent SQL mirror failures from
+   interrupting native spot processing.
+10.Improved PC92 A/C/D rollback to restore shared user state in
+   DXProtHandle.pm.
+11.Updated create_sysop.pl and update_sysop.pl.
+12.Improvements to bad lists, spot searches, user group management and PC92
+   telemetry.
+13.Removed the obsolete SQLHash.pm prototype.
 08Dec26======================================================================
 1. Fix console page length overriding user startup settings.
 2. Fix DXWeb and DXWeb Admin Turnstile configuration permissions based on the

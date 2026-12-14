@@ -390,9 +390,9 @@ sub generate_status
 			display_text($r->{node})
 		);
 
-	push @out, "Git:";
+	push @out, "       Git:";
 
-	push @out, sprintf "  %-19s %s",
+	push @out, sprintf "%18s     %s",
 		"Branch:",
 		display_text(
 			exists $update->{local_branch}
@@ -400,7 +400,7 @@ sub generate_status
 				: $r->{git_branch}
 		);
 
-	push @out, sprintf "  %-19s %s",
+	push @out, sprintf "%18s     %s",
 		"Version:",
 		display_text(
 			exists $update->{local_version}
@@ -412,7 +412,7 @@ sub generate_status
 				)
 		);
 
-	push @out, sprintf "  %-19s %s",
+	push @out, sprintf "%18s     %s",
 		"Build:",
 		display_text(
 			exists $update->{local_build}
@@ -425,23 +425,25 @@ sub generate_status
 			? substr($update->{local_commit}, 0, 8)
 			: $r->{git_version};
 
-	push @out, sprintf "  %-19s %s",
+	push @out, sprintf "%18s     %s",
 		"Commit:",
 		display_text($commit);
 
-	push @out, sprintf "  %-19s %s",
+	push @out, sprintf "%18s     %s",
 		"State:",
 		display_text($update->{status});
 
-	push @out, sprintf "%-22s %s",
+	push @out, " ";
+
+	push @out, sprintf "%18s     %s",
 		"Uptime:",
 		format_age($r->{uptime_seconds});
 
-	push @out, sprintf "%-22s %s",
+	push @out, sprintf "%18s     %s",
 		"Channels:",
 		comma($r->{channels});
 
-	push @out, sprintf "%-22s %s",
+	push @out, sprintf "%18s     %s",
 		"Direct users:",
 		comma(
 			exists $r->{direct_users}
@@ -449,12 +451,12 @@ sub generate_status
 				: $r->{users}
 		);
 
-	push @out, sprintf "%-22s %s",
+	push @out, sprintf "%18s     %s",
 		"Network users:",
 		comma($r->{network_users})
 		if exists $r->{network_users};
 
-	push @out, sprintf "%-22s %s",
+	push @out, sprintf "%18s     %s",
 		"Direct nodes:",
 		comma(
 			exists $r->{direct_nodes}
@@ -462,32 +464,32 @@ sub generate_status
 				: $r->{nodes}
 		);
 
-	push @out, sprintf "%-22s %s",
+	push @out, sprintf "%18s     %s",
 		"Network nodes:",
 		comma($r->{network_nodes})
 		if exists $r->{network_nodes};
 
-	push @out, sprintf "%-22s %s",
+	push @out, sprintf "%18s     %s",
 		"RBN:",
 		comma($r->{rbn});
 
-	push @out, sprintf "%-22s %s",
+	push @out, sprintf "%18s     %s",
 		"Web:",
 		comma($r->{web});
 
-	push @out, sprintf "%-22s %s",
+	push @out, sprintf "%18s     %s",
 		"Pending connects:",
 		comma($r->{pending_connects});
 
-	push @out, sprintf "%-22s %s",
+	push @out, sprintf "%18s     %s",
 		"Input queue total:",
 		comma($r->{input_queue_total});
 
-	push @out, sprintf "%-22s %s",
+	push @out, sprintf "%18s     %s",
 		"Input queue max:",
 		comma($r->{input_queue_max});
 
-	push @out, sprintf "%-22s %s",
+	push @out, sprintf "%18s     %s",
 		"Queues non-empty:",
 		comma($r->{input_queue_nonempty});
 

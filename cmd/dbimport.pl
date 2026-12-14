@@ -18,10 +18,17 @@ return (1, $self->msg('e3', 'dbimport', $fn)) unless -e $fn;
 my $state = 0;
 my $key;
 my $value;
-my $count;
+my $count = 0;
+my $error;
 
-open(IMP, $fn) or return (1, "Cannot open $fn $!");
-while (<IMP>) {
+open my $imp, '<', $fn or return (1, "Cannot open $fn: $!");
+while (1) {
+	local $! = 0;
+	local $_ = <$imp>;
+	unless (defined $_) {
+		$error = "Cannot read $fn: $!" if $!;
+		last;
+	}
 	s/[\r\n]+$//g;
 	if ($state == 0) {
 		if (/^\&\&/) {
@@ -35,7 +42,11 @@ while (<IMP>) {
 		if (/^\&\&/) {
 			if ($key =~ /^#/) {
 			} elsif ($key && $value) {
-				$db->putkey($key, $value);
+				my $ok = eval { $db->putkey($key, $value) };
+				unless ($ok) {
+					$error = "Cannot store record $key";
+					last;
+				}
 				$count++;
 			}
 			$state = 0;
@@ -47,7 +58,11 @@ while (<IMP>) {
 		$value .= $_ . "\n";
 	}
 }
-close (IMP);
+$error ||= "Incomplete final record $key" if $state == 1;
+unless (close $imp) {
+	$error ||= "Cannot close $fn: $!";
+}
+return (1, "$error; $count records imported before failure.") if $error;
 
 push @out, $self->msg('db10', $count, $fn, $db->name);
 return (1, @out);

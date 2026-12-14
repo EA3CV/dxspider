@@ -239,7 +239,7 @@ sub start
 	$self->send($self->msg('namee1')) if !$user->name;
 	$self->send($self->msg('qthe1')) if !$user->qth;
 	$self->send($self->msg('qll')) if !$user->qra || (!$user->lat && !$user->long);
-	$self->send($self->msg('hnodee1')) if !$user->qth;
+	$self->send($self->msg('hnodee1')) if !$user->homenode;
 	$self->send($self->msg('m9')) if DXMsg::for_me($call);
 
 	# send out any buddy messages for other people that are online
@@ -524,6 +524,18 @@ sub send_ans
 # benefit of remote command execution
 #
 
+# Display only an unambiguous command-shaped token in an existing namespace.
+# Unknown free-form text may be a misplaced credential; never echo arguments
+# or enable recall for an unresolved command.
+sub _web_unknown_command_display
+{
+    my ($line) = @_;
+    my ($name) = split /\s+/, ($line // ''), 2;
+    return '[REDACTED]' unless defined $name &&
+        $name =~ m{\A(?:accept|clear|create|crontab|delete|disable|enable|forward|get|load|reject|remove|request|set|show|stat|unset)/[a-z][a-z0-9_]{0,47}\z}i;
+    return $name;
+}
+
 sub run_cmd
 {
 	my $self = shift;
@@ -574,7 +586,7 @@ sub run_cmd
 		my $sensitive_cmd = defined($fcmd) && $fcmd =~ m{\A(?:set|unset)/(?:password|passphrase)\z}i;
         if ($self->{_web_command_capture} && !$self->{_web_command_display_set}++) {
             $self->{_web_command_display} = $path && defined($fcmd)
-                ? ($sensitive_cmd ? "$fcmd [REDACTED]" : $cmdline) : '[REDACTED]';
+                ? ($sensitive_cmd ? "$fcmd [REDACTED]" : $cmdline) : _web_unknown_command_display($cmdline);
             $self->{_web_command_recall} = $path && defined($fcmd) && !$sensitive_cmd ? 1 : 0;
         }
         my $log_args = !defined($fcmd) || !$path || $sensitive_cmd ? '[REDACTED]' : $args;
@@ -1528,7 +1540,7 @@ sub spawn_cmd
 			 sub {
 				 my ($fc, $err, @res) = @_; 
 				 my $dxchan = DXChannel::get($call);
-				 return unless $dxchan;
+				 return unless $dxchan && $dxchan == $self;
 
 				 if ($err) {
 					 my $s = "DXProt::spawn_cmd: call $self->{dcall} error $err";

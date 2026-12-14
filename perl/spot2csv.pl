@@ -29,9 +29,12 @@ die "usage: spot2csv.pl <filename> ....\n" unless @ARGV;
 
 my $crnl = $is_win ? "\015\012" : "\012";
 
+my $failed = 0;
+
 for (@ARGV) {
 	unless (open IN, $_) {
 		print STDERR "cannot open $_ $!\n";
+		$failed = 1;
 		next;
 	}
 	while (<IN>) {
@@ -47,6 +50,4 @@ for (@ARGV) {
 	close IN;
 }
 
-
-
-
+exit($failed);

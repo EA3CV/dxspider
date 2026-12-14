@@ -157,33 +157,21 @@ sub write
 	my $dir = "$filterbasefn/$sort";
 	my $fn = "$dir/$name";
 
-	mkdir $dir, 0775 unless -e $dir; 
-    rename $fn, "$fn.o" if -e $fn;
-	my $fh = new IO::File ">$fn";
-	if ($fh) {
-#		my $dd = new Data::Dumper([ $self ]);
-#		$dd->Indent(1);
-#		$dd->Terse(1);
-#		$dd->Quotekeys($] < 5.005 ? 1 : 0);
-		#		$fh->print($dd->Dumpxs);
-
-		# remove code references, do the encode, then put them back again (they can't be represented anyway)
-		my $key;
-		foreach $key ($self->getfilkeys) {
-			$self->{$key}->{reject}->{code} = undef if exists $self->{$key}->{reject};
-			$self->{$key}->{accept}->{code} = undef if exists $self->{$key}->{accept};
+	return "Cannot create $dir: $!" unless -d $dir || mkdir($dir, 0775);
+	# Serialize a separate structure. Never clear or recompile the live code
+	# references simply to write their persistent representation.
+	my %candidate = %$self;
+	foreach my $key ($self->getfilkeys) {
+		$candidate{$key} = { %{$self->{$key}} };
+		foreach my $type (qw(reject accept)) {
+			next unless exists $self->{$key}->{$type};
+			$candidate{$key}->{$type} = { %{$self->{$key}->{$type}}, code => undef };
 		}
-		$fh->print($json->encode($self));
-		foreach $key ($self->getfilkeys) {
-			$self->compile($key, 'reject');
-			$self->compile($key, 'accept');
-		}
-		$fh->close;
-	} else {
-		rename "$fn.o", $fn if -e "$fn.o";
-		return "$fn $!";
 	}
-	return undef;
+	my $encoded;
+	my $ok = eval { $encoded = $json->encode(\%candidate, 1); 1 };
+	return "Cannot encode filter $fn" unless $ok && defined $encoded && length $encoded;
+	return DXUtil::write_file_atomic($fn, $encoded, "$fn.o");
 }
 
 sub getfilters
@@ -358,6 +346,16 @@ sub install
 		$dxchan = DXChannel::get($name);
 		push @dxchan, $dxchan if $dxchan;
 	}
+	# A base-call filter also supplies the fallback for connected SSIDs.
+	# Reload only descendants without an exact filter for this direction.
+	if ($name eq $nossid && $name ne 'NODE_DEFAULT' && $name ne 'USER_DEFAULT') {
+		foreach my $channel (DXChannel::get_all_users(), DXChannel::get_all_nodes()) {
+			my $call = uc $channel->call;
+			next unless $call =~ /\A\Q$name\E-\d+\z/;
+			next if getfn($sort, $call, $in);
+			push @dxchan, $channel;
+		}
+	}
 	foreach $dxchan (@dxchan) {
 		my $n = "$in$sort" . "filter";
 		my $i = $in ? 'IN_' : '';
@@ -405,14 +403,18 @@ sub delete
 		}
 		
 		# get rid 
+		# The issuing SYSOP is not necessarily the affected channel.
+		my $target = $dxchan && uc($dxchan->call) eq uc($call) ? $dxchan : undef;
 		if ($filter->{hops} || $filter->getfilkeys) {
-			$filter->write;
-			Filter::load_dxchan($dxchan, $sort, $in);
+			my $err = $filter->write;
+			return $err if $err;
+			$filter->install(0, $target);
 		} else {
-			unlink $fn;
-			$filter->install(1, $dxchan);
+			return "Cannot remove filter $fn: $!" unless unlink $fn;
+			$filter->install(1, $target);
 		}
 	}
+	return undef;
 }
 
 
@@ -457,7 +459,7 @@ sub include_regex
 		dbg("include_regex after decode regex s: '$s'") if isdbg('filterparse'); 
 		$s =~ s/^\{(.+)\}$/$1/;
 		dbg("include_regex check regex s: '$s'") if isdbg('filterparse'); 
-		return  ('regex', $dxchan->msg('e38', $s)) unless qr{$s};
+		return  ('regex', $dxchan->msg('e38', $s)) unless eval { qr{$s}; 1 };
 		my $e = qq|\$r->[$fref->[2]]=~qr{$s}i|;
 		dbg("include_regex generated string '$s'->'$e'") if isdbg('filterparse'); 
 		push @t, $e;
@@ -692,7 +694,7 @@ sub parse
 sub cmd
 {
 	my ($self, $dxchan, $sort, $type, $line) = @_;
-	return $dxchan->msg('filter5') unless $line;
+	return (1, $dxchan->msg('filter5')) unless $line;
 
 	dbg "Filter::Cmd::cmd line: '$line'" if isdbg 'filterparse';
 	
@@ -710,7 +712,7 @@ sub cmd
 	$filter->{$fn}->{$type}->{user} = $user;
 	$filter->{$fn}->{$type}->{asc} = $s;
 	$r = $filter->compile($fn, $type);   # NOTE: returns an ERROR, therefore 0 = success
-	return (0,$r) if $r;
+	return (1,$r) if $r;
 	
 	$r = $filter->write;
 	return (1,$r) if $r;

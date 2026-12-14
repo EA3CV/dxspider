@@ -15,11 +15,13 @@ return (1, $self->msg('db3', 'QSL')) unless $QSL::dbh;
 
 my $if = IO::File->new("$fn") or return(1, $self->msg('e30', $fn));
 my $count = 0;
+my $rejected = 0;
 while (<$if>) {
-	next if /^\s+"/;
+	next if /^\s*"call","manager","spots","unix timet","last spotter"\s*$/;
 	chomp;
-	my ($call, $manager, $c, $t, $by) = split /\s*,\s*/;
-	if ($call && $manager && $by && defined($c) && $c =~ /\A[0-9]+\z/
+	my @fields = split /\s*,\s*/, $_, -1;
+	my ($call, $manager, $c, $t, $by) = @fields;
+	if (@fields == 5 && $call && $manager && $by && defined($c) && $c =~ /\A[0-9]+\z/
 			&& defined($t) && $t =~ /\A[0-9]+\z/) {
 		$call = uc $call;
 		my $q = QSL::get($call) || QSL->new($call);
@@ -34,11 +36,22 @@ while (<$if>) {
 			$r = [$manager, 0 + $c, 0 + $t, $by];
 			unshift @{$q->[1]}, $r;
 		}
-		$q->put;
+		my $saved = eval { $q->put };
+		unless ($saved) {
+			$if->close;
+			return (1, $self->msg("db10", $count, $fn, 'dxqsl'),
+				"QSL import: record write failed; rejected rows: $rejected");
+		}
 		++$count;
+	} else {
+		++$rejected;
 	}
 }
 
-$if->close;
-
-return(0, $self->msg("db10", $count, $fn, 'dxqsl'));
+my $read_error = $if->error;
+my $closed = $if->close;
+my $summary = $self->msg("db10", $count, $fn, 'dxqsl');
+return (1, $summary, "QSL import: read failed; rejected rows: $rejected") if $read_error;
+return (1, $summary, "QSL import: close failed: $!") unless $closed;
+return (1, $summary, "QSL import: rejected rows: $rejected") if $rejected;
+return (0, $summary);

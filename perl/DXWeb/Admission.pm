@@ -165,6 +165,25 @@ sub transport_can_write {
     return 0 if $n>$frame_limit || $n>$limit || !$stream->can_write;
     return $stream->bytes_waiting+$n <= $limit ? 1 : 0;
 }
+# Shared session-policy schema; both services use their JSON encoder.
+sub session_policy_valid {
+    my ($v,$encode) = @_;
+    return 0 unless ref($v) eq 'HASH' && keys(%$v) == 2;
+    for my $app (qw(dxweb dxweb_admin)) {
+        my $entry = $v->{$app};
+        return 0 unless ref($entry) eq 'HASH' && keys(%$entry) == 2;
+        return 0 unless exists($entry->{enabled});
+        # JSON decoders may use different boolean classes (including
+        # Types::Serialiser::Boolean). Validate the JSON value itself rather
+        # than requiring a particular Perl implementation class.
+        my $encoded_bool = eval { $encode->($entry->{enabled}) };
+        return 0 unless defined($encoded_bool) &&
+            ($encoded_bool eq 'true' || $encoded_bool eq 'false');
+        return 0 unless defined($entry->{minutes}) && !ref($entry->{minutes}) &&
+            "$entry->{minutes}" =~ /\A[0-9]+\z/ && $entry->{minutes} >= 1 && $entry->{minutes} <= 2147483647;
+    }
+    return 1;
+}
 # Bind async admin responses to the exact authenticated session generation.
 sub session_current {
     my ($current,$original,$generation)=@_;

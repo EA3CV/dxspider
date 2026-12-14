@@ -33,7 +33,7 @@ my $lat = $self->user->lat;
 my $lon = $self->user->long;
 my $alt = 0;
 my $call = $self->call;
-unless ($lon || $lat) {
+unless (defined($lat) && length($lat) && defined($lon) && length($lon)) {
 	$lat = $main::mylatitude;
 	$lon = $main::mylongitude;
 	$call = $main::mycall;
@@ -66,7 +66,7 @@ if ($satname && $Sun::keps{$satname}) {
 	my $numsteps=0;
 	$jtime=$jtime+$step/24/60;
 	my $disc = 0;             # discontinuity flag
-	while ( $numsteps < $numhours*60/$step ) # look $numhours  ahead for tracking table
+	while ( ($numsteps + 1) * $step <= $numhours * 60 ) # look $numhours  ahead for tracking table
 	{
 		my ($yr,$mon,$day,$hr,$min)=Sun::Calendar_date_and_time_from_JD($jtime);
 		my ($slat,$slon,$salt,$az,$el,$distance)=Sun::get_satellite_pos($jtime,$lat*$d2r,$lon*$d2r,$alt,$satname);

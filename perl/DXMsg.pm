@@ -25,6 +25,8 @@ use DXDebug;
 use DXLog;
 use IO::File;
 use Fcntl;
+use Storable ();
+use File::Temp ();
 
 eval {
 	require Net::SMTP;
@@ -561,18 +563,21 @@ sub store
 			my $del = $ref->{delete} ? '1' : '0';
 			my $delt = $ref->{deletetime} || ($ref->{t} + $maxage);
 			my $keep = $ref->{keep} || '0';
-			print $fh "=== $ref->{msgno}^$ref->{to}^$ref->{from}^$ref->{t}^$priv^$ref->{subject}^$ref->{origin}^$ref->{'read'}^$rr^$del^$delt^$keep^" . ($ref->{local_only} ? 1 : 0) . "\n";
-			print $fh "=== ", join('^', @{$ref->{gotit}}), "\n";
+			my $written = print $fh "=== $ref->{msgno}^$ref->{to}^$ref->{from}^$ref->{t}^$priv^$ref->{subject}^$ref->{origin}^$ref->{'read'}^$rr^$del^$delt^$keep^" . ($ref->{local_only} ? 1 : 0) . "\n";
+			$written &&= print $fh "=== ", join('^', @{$ref->{gotit}}), "\n";
 			my $line;
 			$ref->{size} = 0;
 			foreach $line (@{$lines}) {
 				$line =~ s/[\x00-\x08\x0a-\x1f\x80-\x9f]/./g;
 				$ref->{size} += (length $line) + 1;
-				print $fh "$line\n";
+				$written &&= print $fh "$line\n";
 			}
-			unless ($fh->close) {
+			my $err = $written ? "" : "$!";
+			my $closed = $fh->close;
+			unless ($written && $closed) {
+				$err = "$!" if $written;
 				unlink $fn if $ref->{local_only};
-				confess "cannot close message file $fn: $!";
+				confess "cannot write/close message file $fn: $err";
 			}
 			if ($ref->{local_only} && !rename($fn, $target)) {
 				my $err = $!;
@@ -1259,41 +1264,42 @@ sub dir
 				   ztime($ref->{t}), $ref->{subject});
 }
 
-# load the forward table
-sub load_forward
+# These optional files contain Perl table definitions.  Evaluate them with
+# isolated copies, including nested destinations, and publish only on success.
+sub _load_message_tables
 {
-	my @out;
-	my $s = readfilestr($forwardfn);
-	if ($s) {
+	my $fn = shift;
+	return () unless -e $fn || -l $fn;
+	open my $fh, '<', $fn or return ("Cannot read $fn: $!");
+	my $s = do { local $/; <$fh> };
+	my $read_error = $fh->error;
+	my $read_reason = "$!";
+	my $closed = close $fh;
+	return ("Cannot read $fn: $read_reason") if $read_error;
+	return ("Cannot close $fn: $!") unless $closed;
+	return () unless $s;
+
+	my $candidate;
+	my $ok = eval {
+		my $snapshot = Storable::dclone([\@forward, \@badmsg, \@swop]);
+		local @forward = @{$snapshot->[0]};
+		local @badmsg = @{$snapshot->[1]};
+		local @swop = @{$snapshot->[2]};
 		eval $s;
-		push @out, $@ if $@;
-	}
-	return @out;
+		die $@ if $@;
+		$candidate = [[@forward], [@badmsg], [@swop]];
+		1;
+	};
+	return ($@) unless $ok;
+	@forward = @{$candidate->[0]};
+	@badmsg = @{$candidate->[1]};
+	@swop = @{$candidate->[2]};
+	return ();
 }
 
-# load the bad message table
-sub load_badmsg
-{
-	my @out;
-	my $s = readfilestr($badmsgfn);
-	if ($s) {
-		eval $s;
-		push @out, $@ if $@;
-	}
-	return @out;
-}
-
-# load the swop message table
-sub load_swop
-{
-	my @out;
-	my $s = readfilestr($swopfn);
-	if ($s) {
-		eval $s;
-		push @out, $@ if $@;
-	}
-	return @out;
-}
+sub load_forward { return _load_message_tables($forwardfn); }
+sub load_badmsg  { return _load_message_tables($badmsgfn); }
+sub load_swop    { return _load_message_tables($swopfn); }
 
 #
 # forward that message or not according to the forwarding table
@@ -1450,17 +1456,41 @@ sub import_msgs
 		my $splitit = $name =~ /^split/;
 		my $fn = "$importfn/$name";
 		next unless -f $fn;
-		unless (open(MSG, $fn)) {
-	 		dbg("can\'t open import file $fn $!") if isdbg('msg');
-			Log('msg', "can\'t open import file $fn $!");
-			unlink($fn);
+		# Retain the original bytes until import has completed.  A hidden,
+		# unique directory is ignored by the normal import scan: a partial
+		# multi-recipient import cannot be blindly replayed after an error.
+		my $hold = eval { File::Temp::tempdir('.import-XXXXXX', DIR => $importfn, CLEANUP => 0) };
+		unless ($hold) {
+			Log('msg', "cannot retain import file $fn: $@");
 			next;
 		}
-		my @msg = map { chomp; $_ } <MSG>;
-		close(MSG);
-		unlink($fn);
-		my @out = import_one($main::me, \@msg, $splitit);
-		Log('msg', @out);
+		my $held = "$hold/$name";
+		unless (rename($fn, $held)) {
+			Log('msg', "cannot move import file $fn: $!");
+			rmdir $hold;
+			next;
+		}
+		my $completed = 0;
+		my $ok = eval {
+			my $fh = IO::File->new($held, 'r') or die "cannot open $held: $!";
+			my @msg = map { chomp; $_ } $fh->getlines;
+			my $read_ok = !$fh->error;
+			my $close_ok = $fh->close;
+			die "cannot read/close $held" unless $read_ok && $close_ok;
+			my @out = import_one($main::me, \@msg, $splitit, \$completed);
+			Log('msg', @out);
+			1;
+		};
+		unless ($ok && $completed) {
+			my $err = $@ || 'import not completed';
+			Log('msg', "Import retained for review: $held ($err)");
+			next;
+		}
+		unless (unlink $held) {
+			Log('msg', "Completed import retained: $held ($!)");
+			next;
+		}
+		rmdir $hold or Log('msg', "cannot remove import directory $hold: $!");
 	}
 }
 
@@ -1471,6 +1501,8 @@ sub import_one
 	my $dxchan = shift;
 	my $ref = shift;
 	my $splitit = shift;
+	my $completed = shift;    # optional result for the file importer
+	$$completed = 0 if $completed;
 	my $private = '1';
 	my $rr = '0';
 	my $notincalls = 1;
@@ -1481,6 +1513,7 @@ sub import_one
 				
 	# first line;
 	my $line = shift @$ref;
+	return (1, 'empty import') unless defined $line;
 	my @f = split /([\s\@\$])/, $line;
 	@f = map {s/\s+//g; length $_ ? $_ : ()} @f;
 
@@ -1543,12 +1576,16 @@ sub import_one
 	
 	# subject is the next line
 	my $subject = shift @$ref;
+	return (1, 'missing subject in import') unless defined $subject;
 	
 	# strip off trailing lines 
 	pop @$ref while (@$ref && $$ref[-1] =~ /^\s*$/);
 	
 	# strip off /EX or /ABORT
-	return ("aborted") if @$ref && $$ref[-1] =~ m{^/ABORT$}i; 
+	if (@$ref && $$ref[-1] =~ m{^/ABORT$}i) {
+		$$completed = 1 if $completed;   # explicit discard by the source
+		return ("aborted");
+	}
 	pop @$ref if (@$ref && $$ref[-1] =~ m{^/EX$}i);									 
 
 	# sort out any splitting that needs to be done
@@ -1582,6 +1619,7 @@ sub import_one
 	}
 
     # write all the messages away
+	my $stored = 0;
 	my $i;
 	for ( $i = 0;  $i < @chunk; $i++) {
 		my $chunk = $chunk[$i];
@@ -1608,11 +1646,13 @@ sub import_one
 			$mref->swop_it($main::mycall);
 			$mref->store($chunk);
 			$mref->add_dir();
+			++$stored;
 			push @out, $dxchan->msg('m11', $mref->{msgno}, $to);
 			#push @out, "msgno $ref->{msgno} sent to $to";
 			$mref->notify;
 		}
 	}
+	$$completed = 1 if $completed && $stored;
 	return @out;
 }
 

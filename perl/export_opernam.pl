@@ -18,15 +18,24 @@ sub export
 		$f = $a[0] if @a > 1;
 	}
 
-	print join '|', @f;
-	print "\n";
+	print join('|', @f), "\n" or die "write failed: $!\n";
 }
 
 die "Need an filename" unless @ARGV;
 open IN, $ARGV[0] or die "can't open $ARGV[0] ($!)";
 
-while (sysread(IN, $buf, 196)) {
+binmode IN or die "binmode failed: $!\n";
+while (1) {
+	$buf = '';
+	while (length($buf) < 196) {
+		my $n = sysread(IN, $buf, 196 - length($buf), length($buf));
+		die "read failed: $!\n" unless defined $n;
+		last unless $n;
+	}
+	last unless length $buf;
+	die "incomplete record: " . length($buf) . " of 196 bytes\n" unless length($buf) == 196;
 	export($buf);
 }
-close IN;
+close IN or die "close input failed: $!\n";
+close STDOUT or die "close output failed: $!\n";
 exit(0);

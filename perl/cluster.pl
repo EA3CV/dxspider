@@ -106,7 +106,23 @@ BEGIN {
 	$systime = time;
 
 	# copy across initial data files to data in "update mode" preserving mod times
-	system('cp -up /spider/initial_data/* /spider/data') unless $is_win;
+	unless ($is_win) {
+		my $initial = "$root/initial_data";
+		if (!-d $data) {
+			print STDERR "Initial data copy: destination directory $data is missing\n";
+		} elsif (opendir(my $dh, $initial)) {
+			my @source = map { "$initial/$_" } sort grep { !/^\./ } readdir $dh;
+			closedir $dh;
+			if (@source) {
+				my $status = system('cp', '-up', '--', @source, $data);
+				print STDERR "Initial data copy failed ($status): $initial -> $data\n" if $status != 0;
+			} else {
+				print STDERR "Initial data copy: no entries in $initial\n";
+			}
+		} else {
+			print STDERR "Initial data copy: cannot open $initial: $!\n";
+		}
+	}
 }
 
 
@@ -993,7 +1009,7 @@ sub setup_start
 	Route::read_cache() if $save_route_cache;
 	
 	# Resolve the public address before any listener or routing announcement.
-	# A failed HTTPS lookup retains the configured public address.
+	# A failed HTTPS lookup leaves the public address unknown.
 	require DXPublicIP;
 	DXPublicIP::init_startup() unless $DXProt::disable_set_external_ip;
 
@@ -1061,7 +1077,7 @@ sub setup_start
 	$routeroot->build($main::build);
 	$routeroot->do_pc9x(1);
 	$routeroot->via_pc92(1);
-	$routeroot->ip(DXPublicIP::normalize($clusteraddr));
+	DXPublicIP::sync_consumers();
 
 	# make sure that there is a routing OUTPUT node default file
 	#unless (Filter::read_in('route', 'node_default', 0)) {
@@ -1177,6 +1193,7 @@ sub per_sec
 	DXUser::process();
 	AGWMsg::process();
 	DXCron::process();			# do cron jobs
+	DXPublicIP::poll();			# bounded asynchronous public IP refresh/retry
 	RBN::process();
 
 	DXTimer::handler();

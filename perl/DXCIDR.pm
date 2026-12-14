@@ -545,7 +545,6 @@ sub reload
 {
 	return 0 unless $active;
 
-	new();
 
 	my $count = 0;
 	my $files = 0;
@@ -555,8 +554,9 @@ sub reload
 	my $dir;
 	unless (opendir($dir, $main::local_data)) {
 		LogDbg('err', "DXCIDR::reload cannot open $main::local_data: $!");
-		return 0;
+		return undef;
 	}
+	new();
 	while (my $fn = readdir $dir) {
 		next unless $fn eq $badipfn || $fn =~ /^\Q$badipfn\E\.(\w+)$/;
         my $suffix = $fn eq $badipfn ? undef : $1;

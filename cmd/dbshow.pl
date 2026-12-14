@@ -45,10 +45,10 @@ foreach  $n (@db) {
 #		push @out, "@f";
 		for (@f) {
 			push @out, $db->name . " $_";
-			my $value = $db->getkey($_) || "";
+			my $value = $db->getkey($_);
 #			push @out, $db->name . ": $_ :";
-			if ($value) {
-				push @out, split /\n/, $value;
+			if (defined $value) {
+				push @out, length($value) ? split(/\n/, $value) : "";
 				$count++;
 			} else {
 				push @out, $self->msg('db2', uc $_, uc $db->{name});

@@ -10,6 +10,7 @@ my $name = shift @f if @f;
 my @out;
 
 return (1, $self->msg('e5')) if $self->priv < 9;
+return (1, "usage: dbcreate <database name>") unless defined $name && length $name;
 return (1, $self->msg('db6', $name)) if DXDb::getdesc($name);
 
 my $remote;
@@ -32,6 +33,7 @@ while (@f) {
 		}
 	}
 }
-DXDb::new($name, $remote, $chain, $cmd);
+my $ok = eval { DXDb::new($name, $remote, $chain, $cmd); 1 };
+return (1, $@ || "Cannot create database $name") unless $ok;
 push @out, $self->msg($remote ? 'db7' : 'db8', $name, $remote);
 return (1, @out);

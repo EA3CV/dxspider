@@ -113,6 +113,55 @@ sub restore_service_state {
         && (service_property($svc, 'ActiveState') // '') eq 'active';
 }
 
+# A recovery checkpoint must not treat a failed query as an inactive unit.
+sub rollback_service_state {
+    my ($svc) = @_;
+    my $load = service_property($svc, 'LoadState') // die "Cannot query $svc LoadState\n";
+    my $state = service_property($svc, 'ActiveState') // die "Cannot query $svc ActiveState\n";
+    die "Pending systemd job for $svc; retry after it completes\n" unless service_has_no_jobs($svc);
+    if ($load eq 'not-found') {
+        die "Unexpected state for missing unit: $svc ($state)\n" unless $state eq 'inactive';
+        return (0, 0);
+    }
+    my $enabled = service_property($svc, 'UnitFileState') // die "Cannot query $svc UnitFileState\n";
+    die "Unsupported rollback unit state: $svc ($load/$state/$enabled)\n"
+        unless $load eq 'loaded' && $state =~ /\A(?:active|inactive|failed)\z/
+            && $enabled =~ /\A(?:enabled|disabled)\z/;
+    return ($state eq 'active' ? 1 : 0, $enabled eq 'enabled' ? 1 : 0);
+}
+
+# If a later stop fails, restore earlier active services whose stops completed.
+# Do not attempt to restart the unit whose stop state is uncertain.
+sub rollback_stop_services {
+    my ($components, $active, $enabled, $safety) = @_;
+    my @stopped;
+    for my $c (@$components) {
+        my $svc = $c eq 'dxweb' ? 'dxweb.service' : 'dxweb-admin.service';
+        my $ok = eval { stop_service_bounded($svc, 30) };
+        if ($ok) { push @stopped, $c; next; }
+        my $reason = $@ || 'stop did not complete';
+        my @errors;
+        for my $old (reverse @stopped) {
+            next unless $active->{$old};
+            my $previous = $old eq 'dxweb' ? 'dxweb.service' : 'dxweb-admin.service';
+            my $restored = eval { restore_service_state($previous, 1, $enabled->{$old}) };
+            push @errors, $previous unless $restored;
+        }
+        my $recovery = @errors ? ' Earlier service recovery FAILED: ' . join(', ', @errors) . '.'
+            : ' Earlier completed stops restored where originally active.';
+        die "ROLLBACK ABORTED: $svc ($reason); no files restored.$recovery Checkpoint: $safety\n";
+    }
+    return 1;
+}
+
+# A checkpoint name must never be reused, even if a stale directory remains.
+sub new_checkpoint_dir {
+    my ($path) = @_;
+    make_path(dirname($path), { mode => 0700 });
+    mkdir($path, 0700) or die "Cannot create new checkpoint $path: $!\n";
+    chmod 0700, $path or die "Cannot protect checkpoint directory $path: $!\n";
+}
+
 # Drop proxies only for our own listener checks, not for other applications.
 sub direct_http_get {
     my ($url) = @_;
@@ -355,7 +404,7 @@ GetOptions(
 ) or die "Invalid options\n";
 if ( $o{help} ) {
     print <<'HELP';
-DXWeb Installer v0.55
+DXWeb Installer v0.56
   --action plan|install|rollback|status|defaults    Default: plan
   --root /spider                    Installation root
   --components dxweb|admin|both     Default: both
@@ -408,6 +457,12 @@ if ( $o{action} eq 'rollback' ) {
       && $o{backup} =~ m{^/[A-Za-z0-9_./-]+$}
       && $o{backup} !~ m{(?:^|/)\.\.(?:/|$)};
     die "Root required\n" unless $> == 0;
+    my $lock;
+    if ($o{apply}) {
+        open $lock, '>>', '/run/lock/dxweb-installer.lock'
+          or die "Cannot lock: $!";
+        flock($lock, LOCK_EX | LOCK_NB) or die "Installer already running\n";
+    }
     my $manifest_path = "$o{backup}/manifest.json";
     die "Invalid backup directory\n"
       if -l $o{backup}
@@ -526,23 +581,16 @@ if ( $o{action} eq 'rollback' ) {
       . ( $m->{initial_enabled}{$_} ? 'enabled' : 'disabled' ) . "\n"
       for sort keys %affected;
     if ( !$o{apply} ) { print "DRY RUN: add --apply to restore.\n"; exit 0; }
-    open my $lock, '>>', '/run/lock/dxweb-installer.lock'
-      or die "Cannot lock: $!";
-    flock( $lock, LOCK_EX | LOCK_NB ) or die "Installer already running\n";
 
     # A durable checkpoint protects the state found NOW, not the state saved by
     # the original installation. Never overwrite the original transaction.
     my $stamp  = strftime( '%Y%m%d-%H%M%S', localtime ) . "-$$";
     my $safety = "$o{backup_dir}/rollback-safety-$stamp";
-    make_path( $safety, { mode => 0700 } );
-    chmod 0700, $safety or die "Cannot protect safety checkpoint: $!\n";
+    new_checkpoint_dir($safety);
     my ( @checkpoint, %now_active, %now_enabled );
     for my $c ( keys %affected ) {
         my $svc = $c eq 'dxweb' ? 'dxweb.service' : 'dxweb-admin.service';
-        $now_active{$c} =
-          system( 'systemctl', 'is-active', '--quiet', $svc ) == 0 ? 1 : 0;
-        $now_enabled{$c} =
-          system( 'systemctl', 'is-enabled', '--quiet', $svc ) == 0 ? 1 : 0;
+        ($now_active{$c}, $now_enabled{$c}) = rollback_service_state($svc);
     }
     for my $e ( @{ $m->{journal} } ) {
         my $d      = $e->{dest};
@@ -577,14 +625,8 @@ if ( $o{action} eq 'rollback' ) {
         0600, 0, 0
     );
 
- # Preflight: no journal mutation has happened yet. On stop timeout leave the
- # original unit and checkpoint untouched; do not enter recovery and stop again.
-    for my $c ( keys %affected ) {
-        my $svc = $c eq 'dxweb' ? 'dxweb.service' : 'dxweb-admin.service';
-        stop_service_bounded( $svc, 30 )
-          or die
-"ROLLBACK ABORTED: $svc did not stop cleanly; no files restored. Checkpoint: $safety\n";
-    }
+    # No journal mutation yet. Restore earlier active services if a later stop fails.
+    rollback_stop_services([sort keys %affected], \%now_active, \%now_enabled, $safety);
     my $ok = eval {
         for my $e (@{ $m->{journal} }) {
             next if $e->{existed};
@@ -1207,8 +1249,7 @@ for my $c (@components) {
 }
 my $stamp  = strftime( '%Y%m%d-%H%M%S', localtime ) . "-$$";
 my $backup = "$o{backup_dir}/$stamp";
-make_path( $backup, { mode => 0700 } );
-chmod 0700, $backup or die "Cannot protect backup directory: $!\n";
+new_checkpoint_dir($backup);
 my @journal;
 my $nginx_link_created = 0;
 my (%health_ok, %public_ok);
@@ -1520,9 +1561,19 @@ sub openssl_output {
 sub read_file {
     my ($p) = @_;
     open my $f, '<', $p or die "Read $p: $!";
-    binmode $f;
-    local $/;
-    return <$f>;
+    binmode $f or die "binmode $p: $!\n";
+    my $data = '';
+    while (1) {
+        my $n = sysread($f, my $chunk, 65536);
+        if (!defined $n) {
+            next if $!{EINTR};
+            die "Read $p: $!\n";
+        }
+        last unless $n;
+        $data .= $chunk;
+    }
+    close $f or die "Close $p: $!\n";
+    return $data;
 }
 
 sub write_atomic {

@@ -27,6 +27,10 @@ $dbfn = localdata("usdb.v1");
 my $dsn;
 my $dbh;
 my ($get_sth, $put_sth, $del_sth);
+my $generation = 0;
+
+# In-process revision of the active USDB contents.
+sub generation { return $generation; }
 
 sub _dsn
 {
@@ -131,34 +135,59 @@ sub _migrate_legacy
     return $count;
 }
 
+# Validate a replacement connection before publishing it. Do not silently
+# create a new empty database when recovering a failed replacement.
+sub _open_existing
+{
+    my $d = shift;
+    my $path = _sqlite_path($d);
+    die "USDB: missing database $path" unless -e $path;
+    my $h = _connect($d);
+    my $ok = eval {
+        my ($table) = $h->selectrow_array(
+            q{SELECT name FROM sqlite_master WHERE type='table' AND name='kv'}
+        );
+        die "USDB: missing kv table in $path" unless defined $table;
+        1;
+    };
+    unless ($ok) {
+        my $err = $@ || 'USDB: database validation failed';
+        eval { $h->disconnect };
+        die $err;
+    }
+    return $h;
+}
+
+sub _activate
+{
+    my ($d, $h) = @_;
+    $dsn = $d;
+    $dbh = $h;
+    $present = 1;
+    ++$generation;
+}
+
 sub init
 {
-    end();
-    $dsn = _dsn();
-    die "USDB: only SQLite is supported by usdbdsn" unless $dsn =~ /^dbi:SQLite:/i;
+    my $new_dsn = _dsn();
+    die "USDB: only SQLite is supported by usdbdsn" unless $new_dsn =~ /^dbi:SQLite:/i;
 
-    my $path = _sqlite_path($dsn);
-    my $migrated = _migrate_legacy($dbfn, $dsn) unless -e $path;
+    my $path = _sqlite_path($new_dsn);
+    my $migrated = _migrate_legacy($dbfn, $new_dsn) unless -e $path;
     dbg("USDB migrated $migrated KV records from $dbfn to $path") if $migrated && isdbg('sql');
 
     unless (-e $path) {
         # Missing legacy data is a valid fresh-install state.
-        # Create an empty SQLite KV store so callers see normal "not found"
-        # semantics instead of a missing backend.
-        my $h = _connect($dsn);
+        my $h = _connect($new_dsn);
         _create_schema($h);
         die "USDB: SQLite integrity_check failed for new database $path"
             unless _integrity_ok($h);
         $h->disconnect;
     }
 
-    $dbh = _connect($dsn);
-    my ($table) = $dbh->selectrow_array(
-        q{SELECT name FROM sqlite_master WHERE type='table' AND name='kv'}
-    );
-    die "USDB: missing kv table in $path" unless defined $table;
-
-    $present = 1;
+    my $candidate = _open_existing($new_dsn);
+    end();
+    _activate($new_dsn, $candidate);
     return "US Database loaded";
 }
 
@@ -169,6 +198,7 @@ sub end
     $del_sth = undef;
     $dbh->disconnect if $dbh;
     undef $dbh;
+    ++$generation if $present;
     undef $present;
 }
 
@@ -231,6 +261,7 @@ sub add
         eval { $dbh->rollback };
         die $err;
     }
+    ++$generation;
     return $ret;
 }
 
@@ -255,7 +286,9 @@ sub del
     my $old = _get_value($dbh, \$get_sth, $call);
     return undef unless defined $old;
     $del_sth ||= $dbh->prepare(q{DELETE FROM kv WHERE key = ?});
-    $del_sth->execute($call);
+    my $rows = $del_sth->execute($call);
+    return undef unless defined($rows) && $rows > 0;
+    ++$generation;
     return $old;
 }
 
@@ -263,11 +296,20 @@ sub _open_input
 {
     my $ofn = shift;
     return (undef, "Cannot find $ofn") unless -r $ofn;
+    return (undef, "Not a regular file: $ofn") unless -f $ofn;
 
     if ($ofn =~ /\.gz$/i) {
         my $gz;
-        eval qq{use Compress::Zlib; \$gz = gzopen(\$ofn, "rb")};
-        return (undef, "Cannot read compressed files $@ $!") if $@ || !$gz;
+        # gzread can report EOF for a truncated gzip trailer. Validate every
+        # member, including CRC and length, before allowing load() to commit.
+        my $ok = eval {
+            require IO::Uncompress::Gunzip;
+            $gz = IO::Uncompress::Gunzip->new($ofn,
+                Strict => 1, Transparent => 0, MultiStream => 1);
+            1;
+        };
+        return (undef, "Cannot read compressed file $ofn: " .
+            ($@ || $IO::Uncompress::Gunzip::GunzipError || $!)) unless $ok && $gz;
         return ({ gz => $gz, name => $ofn }, undef);
     }
 
@@ -279,24 +321,29 @@ sub _open_input
 sub _each_line
 {
     my ($input, $cb) = @_;
+    my $name = $input->{name};
     if ($input->{fh}) {
-        while (defined(my $line = $input->{fh}->getline)) {
+        my $fh = $input->{fh};
+        while (defined(my $line = $fh->getline)) {
             $cb->($line);
         }
-        $input->{fh}->close;
+        die "Cannot read $name: $!\n" if $fh->error;
+        $fh->close or die "Cannot close $name: $!\n";
         return;
     }
 
     my $gz = $input->{gz};
     my ($len, $buf, $pending) = (0, '', '');
-    while (($len = $gz->gzread($buf)) > 0) {
+    while (($len = $gz->read($buf, 4096)) > 0) {
         $pending .= $buf;
         while ($pending =~ s/^(.*?\n)//) {
             $cb->($1);
         }
     }
+    die "Cannot read compressed file $name: " . $gz->error . "\n"
+        unless defined $len && $len == 0 && !$gz->error;
+    $gz->close or die "Cannot close compressed file $name: " . $gz->error . "\n";
     $cb->($pending) if length $pending;
-    $gz->gzclose;
 }
 
 # Rebuild the complete database from standard CALL|CITY|STATE files.
@@ -304,18 +351,18 @@ sub _each_line
 sub load
 {
     return "Need a filename" unless @_;
-    $dsn = _dsn();
-    die "USDB: only SQLite is supported by usdbdsn" unless $dsn =~ /^dbi:SQLite:/i;
+    my $target_dsn = _dsn();
+    die "USDB: only SQLite is supported by usdbdsn" unless $target_dsn =~ /^dbi:SQLite:/i;
 
     my @files = @_;
     for my $f (@files) {
         return "Cannot find $f" unless -r $f;
     }
 
-    my $path = _sqlite_path($dsn);
+    my $path = _sqlite_path($target_dsn);
     my $tmp = "$path.new";
     unlink $tmp if -e $tmp;
-    my $tdsn = _dsn_for_path($dsn, $tmp);
+    my $tdsn = _dsn_for_path($target_dsn, $tmp);
     my $h;
     my $count = 0;
 
@@ -328,10 +375,15 @@ sub load
         for my $ofn (@files) {
             my ($input, $err) = _open_input($ofn);
             die "$err\n" if $err;
+            my $lineno = 0;
             _each_line($input, sub {
+                ++$lineno;
                 my $line = shift;
                 $line =~ s/[\r\n]+$//;
-                my ($call, $city, $state) = split /\|/, $line, 3;
+                my @fields = split /\|/, $line, -1;
+                die "USDB: incomplete or invalid field count in $ofn line $lineno\n"
+                    unless @fields == 3 && !grep { !/\S/ } @fields;
+                my ($call, $city, $state) = @fields;
                 _add($h, \$gst, \$pst, $call, $city, $state);
                 ++$count;
             });
@@ -352,20 +404,72 @@ sub load
         return $err;
     }
 
-    end();
+    # SQLite handles must be closed before moving the database files.
+    # Remember the active connection so any failed publication can recover it.
+    my $previous_dsn = $present ? $dsn : undef;
     my $old = "$path.old";
     my $had_old = -e $path;
-    if ($had_old) {
-        unlink $old if -e $old;
-        rename $path, $old or return "cannot rename $path -> $old $!";
-    }
-    unless (rename $tmp, $path) {
-        my $err = $!;
-        rename $old, $path if $had_old && -e $old && !-e $path;
-        return "cannot rename $tmp -> $path $err";
+    my ($backed_up, $published, $backup_linked) = (0, 0, 0);
+    my $backup_tmp = "$old.$$";
+    my $installed = eval {
+        end();
+        if ($had_old) {
+            # Keep the active pathname until the replacement is ready. Both
+            # paths are in the same directory; fail without replacing data
+            # on filesystems that cannot create a hard link.
+            link $path, $backup_tmp or die "cannot link $path -> $backup_tmp $!\n";
+            $backup_linked = 1;
+            rename $backup_tmp, $old or die "cannot rename $backup_tmp -> $old $!\n";
+            # POSIX rename may be a no-op if both names already refer to
+            # the same inode (e.g. retry after a failed publication).
+            if (-e $backup_tmp) {
+                unlink $backup_tmp or die "cannot remove backup staging file $backup_tmp: $!\n";
+            }
+            $backup_linked = 0;
+            $backed_up = 1;
+        }
+        rename $tmp, $path or die "cannot rename $tmp -> $path $!\n";
+        $published = 1;
+        my $candidate = _open_existing($target_dsn);
+        _activate($target_dsn, $candidate);
+        1;
+    };
+    unless ($installed) {
+        my $err = $@ || 'USDB: database replacement failed';
+        chomp $err;
+        my $restored = 1;
+        if ($backup_linked && !unlink $backup_tmp) {
+            $err .= "; cannot remove backup staging file $backup_tmp: $!";
+        }
+        if ($backed_up && $published) {
+            unless (rename $old, $path) {
+                $err .= "; cannot restore $old -> $path: $!";
+                $restored = 0;
+            }
+        } elsif ($published) {
+            unless (unlink $path) {
+                $err .= "; cannot remove failed replacement $path: $!";
+                $restored = 0;
+            }
+        }
+        if (-e $tmp && !unlink $tmp) {
+            $err .= "; cannot remove staging file $tmp: $!";
+        }
+        if ($restored && defined $previous_dsn && !$present) {
+            my $reopened = eval {
+                my $previous = _open_existing($previous_dsn);
+                _activate($previous_dsn, $previous);
+                1;
+            };
+            unless ($reopened) {
+                my $why = $@ || 'unknown error';
+                chomp $why;
+                $err .= "; cannot reopen previous database: $why";
+            }
+        }
+        return $err;
     }
 
-    init();
     return "$count records";
 }
 

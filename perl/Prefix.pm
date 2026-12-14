@@ -7,6 +7,7 @@
 package Prefix;
 
 use IO::File;
+use File::Copy qw(copy);
 use DXVars;
 use Data::Dumper;
 use DXDebug;
@@ -27,6 +28,7 @@ $lrusize = 5000;
 
 my @pre_keys;                   # sorted keys for get()/next() compatibility
 my $cursor_index = -1;
+my $usdb_generation;
 
 sub init
 {
@@ -56,8 +58,15 @@ sub init
 
 sub _load_candidate
 {
-    my $fn = localdata("prefix_data.pl");
-    die "Prefix.pm: cannot find $fn, have you run /spider/perl/create_prefix.pl?" unless -e $fn;
+    my $local = "$main::local_data/prefix_data.pl";
+    my $system = "$main::data/prefix_data.pl";
+    # Select the same source as localdata(), but do not replace the local
+    # recovery copy before the candidate has been validated.
+    my $fn = $local;
+    if (-e $system && (!-e $local || (stat($system))[9] > (stat($local))[9])) {
+        $fn = $system;
+    }
+    return (undef, undef, undef, "Prefix.pm: cannot find $fn, have you run /spider/perl/create_prefix.pl?") unless -e $fn;
 
     my (%raw_pre, %raw_loc);
     my $ok;
@@ -65,7 +74,8 @@ sub _load_candidate
     {
         local *pre = \%raw_pre;
         local *prefix_loc = \%raw_loc;
-        $ok = eval { do $fn };
+        local ($@, $!);
+        $ok = do $fn;
         $err = $@ if $@;
         $err ||= $! unless defined $ok;
     }
@@ -87,6 +97,12 @@ sub _load_candidate
     }
 
     my @keys = sort keys %candidate;
+    if ($fn ne $local) {
+        my $copyerr = DXUtil::write_file_atomic($local, sub {
+            copy($fn, $_[0]) or die "Cannot copy $fn: $!";
+        });
+        return (undef, undef, undef, "Prefix.pm: $copyerr") if defined $copyerr;
+    }
     return (\%raw_pre, \%raw_loc, [\%candidate, \@keys], undef);
 }
 
@@ -106,6 +122,7 @@ sub load
     @pre_keys = @$keys;
     $cursor_index = -1;
     $lru = $new_lru;
+    $usdb_generation = USDB::generation();
     $db = 1;
 
     $old_lru->close if $old_lru;
@@ -173,20 +190,19 @@ sub lru_put
     $call =~ s/^=//;
     my @s = USDB::get($call);
 
+    # Always copy the primary location before attaching per-call metadata.
+    # The static prefix objects and partial cache must remain unmodified.
+    my $h = bless { %{$ref->[1]} }, ref($ref->[1]);
     if (@s) {
-        # This is a reference to static prefix data and must be copied before
-        # adding mutable USDB city/state information.
-        my $h = { %{$ref->[1]} };
-        bless $h, ref $ref->[1];
         $h->{city} = $s[0];
         $h->{state} = $s[1];
-        $ref->[1] = $h;
     } else {
-        $ref->[1]->{city} = $ref->[1]->{state} = "" unless exists $ref->[1]->{state};
+        $h->{city} = $h->{state} = '' unless exists $h->{state};
     }
+    $ref->[1] = $h;
 
     dbg("Prefix::lru_put $call -> ($ref->[1]->{city}, $ref->[1]->{state})") if isdbg('prefix');
-    $lru->put($call, $ref);
+    $lru->put($call, [@$ref]);
 }
 
 sub matchprefix
@@ -197,14 +213,14 @@ sub matchprefix
         $matchtotal++;
         my $s = substr($pref, 0, $i);
         push @partials, $s;
-        my $p = $lru->get($s);
+        my $p = $lru->get("partial:$s");
         if ($p) {
             $hits++;
             if (isdbg('prefix')) {
                 my $percent = sprintf "%.1f", $hits * 100 / $misses;
                 dbg("Partial Prefix Cache Hit: $s Hits: $hits/$misses of $matchtotal = $percent\%");
             }
-            lru_put($_, $p) for @partials;
+            $lru->put("partial:$_", $p) for @partials;
             return @$p;
         } else {
             $misses++;
@@ -215,6 +231,8 @@ sub matchprefix
                 dbg("Partial prefix: $pref $s $part" );
             }
             if (@out) {
+                my $static = [@out];
+                $lru->put("partial:$_", $static) for @partials;
                 return @out;
             }
         }
@@ -225,6 +243,15 @@ sub matchprefix
 sub extract
 {
     my $calls = uc shift;
+    # Writes and reloads are rare; invalidate only when the active USDB
+    # revision changes, not on every lookup. No SQL on exact cache hits.
+    my $generation = USDB::generation();
+    if (!defined($usdb_generation) || $usdb_generation != $generation) {
+        my $old = $lru;
+        $lru = LRU->newbase('Prefix', $lrusize);
+        $usdb_generation = $generation;
+        $old->close if $old;
+    }
     my @out;
     my $p;
     my @parts;

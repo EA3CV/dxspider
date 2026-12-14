@@ -9,6 +9,8 @@
 package Spot;
 
 use IO::File;
+use File::Temp qw(tempfile);
+use File::Basename qw(dirname);
 use DXVars;
 use DXDebug;
 use DXUtil;
@@ -72,6 +74,10 @@ $filterdef = bless ([
 
 $totalspots = $hfspots = $vhfspots = 0;
 $use_db_for_search = 0;
+
+# A failed mirror write leaves a gap; prefer the native history until restart.
+our $sql_spot_incomplete = 0;
+our $sql_spot_write_disabled = 0;
 
 our %spotcache;					# the cache of data within the last $spotcachedays 0 or 2+ days
 our $spotcachedays = 2;			# default 2 days worth
@@ -235,6 +241,8 @@ sub init
 				}
 				$fh->close;
 				dbg("Spot::init read $rec spots from " . _cachek($now));
+				# Newest arrival wins timestamp ties (stable sort).
+				@in = sort { $b->[2] <=> $a->[2] } @in;
 				$spotcache{_cachek($now)} = \@in;
 			}
 			$now->add(1);
@@ -296,13 +304,9 @@ sub add_local
 		my $now = Julian::Day->new($_[2]);
 		my $day = _cachek($now);
 		my $r = (exists $spotcache{$day}) ? $spotcache{$day} : ($spotcache{$day} = []);
-		unshift @$r, \@_;
+		_insert_recent($r, \@_);
 	}
-	if ($main::dbh) {
-		$main::dbh->begin_work;
-		$main::dbh->spot_insert(\@_);
-		$main::dbh->commit;
-	}
+	_mirror_spot(\@_) if $main::dbh && !$sql_spot_write_disabled;
 	$totalspots++;
 	if ($_[0] <= 30000) {
 		$hfspots++;
@@ -313,6 +317,56 @@ sub add_local
 		my $q = QSL::get($_[1]) || new QSL $_[1];
 		$q->update($_[3], $_[2], $_[4]);
 	}
+}
+
+# Keep a newest-first array sorted by timestamp, newest arrival first on ties.
+# The ordinary in-order arrival keeps the original unshift fast path.
+sub _insert_recent
+{
+	my ($rows, $row) = @_;
+	if (!@$rows || $row->[2] >= $rows->[0][2]) {
+		unshift @$rows, $row;
+		return;
+	}
+	my ($lo, $hi) = (1, scalar @$rows);
+	while ($lo < $hi) {
+		my $mid = int(($lo + $hi) / 2);
+		if ($rows->[$mid][2] > $row->[2]) {
+			$lo = $mid + 1;
+		} else {
+			$hi = $mid;
+		}
+	}
+	splice @$rows, $lo, 0, $row;
+}
+
+# Native history is written before the optional SQL mirror. A mirror failure
+# must not prevent the counters, QSL processing or the caller's distribution.
+sub _mirror_spot
+{
+	my ($spot) = @_;
+	my $db = $main::dbh;
+	my @copy = @$spot; # some SQL drivers resize the supplied array
+	my $begun = 0;
+	my $ok = eval {
+		$db->begin_work or die 'begin_work failed';
+		$begun = 1;
+		$db->spot_insert(\@copy) or die 'spot_insert failed';
+		$db->commit or die 'commit failed';
+		1;
+	};
+	return 1 if $ok;
+	my $error = $@ || 'unknown error';
+	$sql_spot_incomplete = 1;
+	# Never roll back a transaction which we did not successfully begin.
+	my $rolled_back = $begun && eval { $db->rollback };
+	my $rollback_error = $@;
+	$sql_spot_write_disabled = 1 unless $rolled_back;
+	dbg("Spot SQL mirror failed: $error; native history used for searches; reconcile SQL history before restarting with SQL search enabled");
+	if ($sql_spot_write_disabled) {
+		dbg("Spot SQL mirror writes disabled: " . ($rollback_error || ($begun ? 'rollback failed' : 'begin failed')));
+	}
+	return undef;
 }
 
 # search the spot database for records based on the field no and an expression
@@ -360,10 +414,6 @@ sub search
 	my $todate;
 
 	$dayfrom = 0 if !$dayfrom;
-	$dayto = $maxdays unless $dayto;
-	$dayto = $dayfrom + $maxdays if $dayto < $dayfrom;
-	$fromdate = $today->sub($dayfrom);
-	$todate = $fromdate->sub($dayto);
 	$from = 0 unless $from;
 	$to = $defaultspots unless $to;
 	$hint = $hint ? "next unless $hint" : "";
@@ -371,8 +421,21 @@ sub search
 	
 	$to = $from + $maxspots if $to - $from > $maxspots || $to - $from <= 0;
 
-	if ($main::dbh && $use_db_for_search) {
-		return $main::dbh->spot_search($expr, $dayfrom, $dayto, $from, $to, $hint, $dofilter, $dxchan);
+	# A single starting day searches up to maxdays files. Explicit ranges
+	# use absolute day offsets, including both endpoints. Preserve the
+	# historical fallback for an inverted range.
+	$dayto = $dayfrom + $maxdays - 1 if !defined($dayto) || $dayto eq '' || $dayto < $dayfrom;
+	$fromdate = $today->sub($dayfrom);
+	$todate = $today->sub($dayto);
+
+	if ($main::dbh && $use_db_for_search && !$sql_spot_incomplete) {
+		my $ok = eval {
+			@out = $main::dbh->spot_search($expr, $dayfrom, $dayto, $from, $to, $hint, $dofilter, $dxchan);
+			1;
+		};
+		return _search_output($dxchan, @out) if $ok;
+		dbg("Spot SQL search failed: $@; falling back to native history");
+		@out = ();
 	}
 
 	#	$expr =~ s/\$f(\d\d?)/\$ref->[$1]/g; # swap the letter n for the correct field name
@@ -392,13 +455,10 @@ sub search
 	
 	my $fh;
 	my $now = $fromdate;
-	my $today = Julian::Day->new($main::systime);
 	
 	for ($i = $count = 0; $count < $to && $i < $maxdays; ++$i) { # look thru $maxdays worth of files only
-		last if $now->cmp($todate) <= 0;
-
-
 		my $this = $now->sub($i);
+		last if $this->cmp($todate) < 0;
 		my $fn = $fp->fn($this);
 		my $cachekey = _cachek($this); 
 		my $rec = 0;
@@ -425,10 +485,13 @@ sub search
 			}
 			else {
 				dbg("Spot::search search fn: $fp->{fn} $i") if isdbg('search');
-				$fh = $fp->open($now->sub($i));	# get the next file
+				$fh = $fp->open($this);	# get the next file
 			}
 			if ($fh) {
-				my $in;
+				# Forward files are oldest first. Retain only the newest
+				# matches needed for the remaining global result positions.
+				my @recent;
+				my $remaining = $to - $count;
 				while (<$fh>) {
 					chomp;
 					my @r = split /\^/;
@@ -442,15 +505,26 @@ sub search
 						next unless $gotone;
 					}
 					if (&$ecode(\@r)) {
-						++$count;
-						next if $count < $from;
 						if ($readback) {
+							++$count;
+							next if $count < $from;
 							push @out, \@r;
 							last if $count >= $to;
 						} else {
-							push @out, \@r;
-							shift @out if $count >= $to;
+							# The forward reader already scans this whole day.
+							# Retain a bounded set by timestamp rather than arrival.
+							if (@recent < $remaining || $r[2] >= $recent[-1][2]) {
+								_insert_recent(\@recent, \@r);
+								pop @recent if @recent > $remaining;
+							}
 						}
+					}
+				}
+				unless ($readback) {
+					foreach my $r (@recent) {
+						++$count;
+						next if $count < $from;
+						push @out, $r;
 					}
 				}
 				dbg("Spot::search file recs read: $rec") if isdbg('search');
@@ -460,6 +534,12 @@ sub search
 	}
 	return ("Spot search error", $@) if $@;
 
+	return _search_output($dxchan, @out);
+}
+
+sub _search_output
+{
+	my ($dxchan, @out) = @_;
 	@out = sort {$b->[2] <=> $a->[2]} @out if @out;
 
 	# Web actors need Unicode before either direct formatting or DXSubprocess
@@ -633,7 +713,7 @@ sub dup_add
 		
 		return $t if $t;	
 
-		DXDupe::add($ldupkey, $main::systime+$dupage) unless $just_find;
+		DXDupe::add($ldupkey, $main::systime+$store_nocomment) unless $just_find;
 	}
 
 	if ($dupeqrgcall) {
@@ -754,18 +834,29 @@ sub listdups
 sub genstats
 {
 	my $date = shift;
-	my $in = $fp->open($date) or dbg("Spot::genstats: Cannot open " . $fp->fn($date) . " $!");
-	my $out = $statp->open($date, 'w') or dbg("Spot::genstats: Cannot open " . $statp->fn($date) . " $!");
-	my @freq;
-	my %list;
-	my @tot;
-	
-	if ($in && $out) {
+	my $in = $fp->open($date);
+	unless ($in) {
+		dbg("Spot::genstats: Cannot open " . $fp->fn($date) . " $!");
+		return;
+	}
+
+	my $target = $statp->fn($date);
+	my ($out, $stage);
+	my $ok = eval {
+		my @freq;
+		my %list;
+		my @tot;
 		my $i = 0;
 		@freq = map {[$i++, Bands::get_freq($_)]} qw(136khz 160m 80m 60m 40m 30m 20m 17m 15m 12m 10m 6m 4m 2m 220 70cm 23cm 13cm 9cm 6cm 3cm 12mm 6mm);
-		while (<$in>) {
-			chomp;
-			my ($freq, $by, $dxcc) = (split /\^/)[0,4,6];
+		while (1) {
+			$! = 0;
+			my $line = <$in>;
+			unless (defined $line) {
+				die "Cannot read " . $fp->fn($date) . ": $!" if $!;
+				last;
+			}
+			chomp $line;
+			my ($freq, $by, $dxcc) = (split /\^/, $line)[0,4,6];
 			my $ref = $list{$by} || [0, $dxcc];
 			for (@freq) {
 				next unless defined $_;
@@ -779,22 +870,53 @@ sub genstats
 				}
 			}
 		}
+		close $in or die "Cannot close input: $!";
+		$fp->close;
 
+		# Publish only a complete summary. A failed generation must leave the
+		# previous summary intact, including when a buffered close fails.
+		my $dir = dirname($target);
+		mkdir($dir, 0777) or die "Cannot create $dir: $!" unless -d $dir;
+		$statp->close;
+		die "Not a regular statistics file: $target" if -l $target || (-e $target && !-f $target);
+		my @old = stat $target;
+		($out, $stage) = tempfile('.stats-XXXXXXXX', DIR => $dir, UNLINK => 0);
 		for ($i = 0; $i < @freq+2; $i++) {
 			$tot[$i] ||= 0;
 		}
-		$statp->write($date, join('^', 'TOTALS', @tot));
-
+		$out->print(join('^', 'TOTALS', @tot), "\n") or die "Cannot write $stage: $!";
 		for (sort {$list{$b}->[0] <=> $list{$a}->[0]} keys %list) {
 			my $ref = $list{$_};
-			my $call = $_;
 			for ($i = 0; $i < @freq+2; ++$i) {
 				$ref->[$i] ||= 0;
 			}
-			$statp->write($date, join('^', $call, @$ref));
+			$out->print(join('^', $_, @$ref), "\n") or die "Cannot write $stage: $!";
 		}
-		$statp->close;
+		close $out or die "Cannot close $stage: $!";
+		undef $out;
+		if (@old) {
+			my @new = stat $stage;
+			if ($old[4] != $new[4] || $old[5] != $new[5]) {
+				chown($old[4], $old[5], $stage) or die "Cannot preserve ownership of $stage: $!";
+			}
+		}
+		my $mode = @old ? $old[2] & 07777 : 0666 & ~umask();
+		chmod($mode, $stage) or die "Cannot set mode on $stage: $!";
+		rename($stage, $target) or die "Cannot replace $target: $!";
+		undef $stage;
+		1;
+	};
+	my $error = $@;
+	$fp->close;
+	close $out if defined $out && defined fileno($out);
+	if (defined $stage) {
+		unlink($stage) or dbg("Spot::genstats: Cannot remove $stage: $!");
 	}
+	unless ($ok) {
+		dbg("Spot::genstats: $error");
+		return;
+	}
+	return 1;
 }
 
 # return true if the stat file is newer than than the spot file
@@ -803,7 +925,18 @@ sub checkstats
 	my $date = shift;
 	my $in = $fp->mtime($date);
 	my $out = $statp->mtime($date);
-	return defined $out && defined $in && $out >= $in;
+	return defined $out && defined $in && $out > $in;
+}
+
+# Open statistics, regenerating when the available spot history is newer.
+# Retain historical statistics if the underlying spot file has aged out.
+sub openstats
+{
+	my $date = shift;
+	if (defined $fp->mtime($date) && (!-s $statp->fn($date) || !checkstats($date))) {
+		return unless genstats($date);
+	}
+	return $statp->open($date);
 }
 
 # daily processing

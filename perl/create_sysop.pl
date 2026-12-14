@@ -31,10 +31,8 @@ sub delete_it
 
 sub create_it
 {
-	my $ref = DXUser::get(uc $mycall);
-	$ref->del() if $ref;
-	
-	my $self = DXUser->new(uc $mycall);
+	# Write the completed replacement directly; do not delete the old row first.
+	my $self = DXUser->alloc(uc $mycall);
 	$self->{alias} = uc $myalias;
 	$self->{name} = $myname;
 	$self->{qth} = $myqth;
@@ -51,13 +49,10 @@ sub create_it
 	$self->{annok} = 1;
 
 	# write it away
-	$self->close();
+	$self->close() or die "Cannot write DXUser $self->{call}\n";
 
 	# now do one for the alias
-	$ref = DXUser::get(uc $myalias);
-	$ref->del() if $ref;
-
-	$self = DXUser->new(uc $myalias);
+	$self = DXUser->alloc(uc $myalias);
 	$self->{name} = $myname;
 	$self->{qth} = $myqth;
 	$self->{qra} = uc $mylocator;
@@ -75,7 +70,7 @@ sub create_it
 	$self->{group} = [qw(local #9000)];
   
 	# write it away
-	$self->close();
+	$self->close() or die "Cannot write DXUser $self->{call}\n";
 
 }
 

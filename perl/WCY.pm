@@ -178,6 +178,7 @@ sub search
 		dbg("using wcy cache") if isdbg('wcy');
 		@out = reverse @cache;
 		pop @out while @out > $to;
+		splice @out, 0, $from - 1 if $from > 1;
 	} else {
 		dbg("using wwv file(s))") if isdbg('wwv');
 		$search = 1;

@@ -38,7 +38,7 @@ foreach $call (@args) {
 			$user->sort('B');
 			$user->homenode($call);
 			$user->put();
-			push @out, $self->msg($create ? 'nodecc' : 'nodec', $call);
+			push @out, $self->msg($create ? 'nodebc' : 'nodeb', $call);
 		} else {
 			push @out, $self->msg('e3', "Set BBS", $call);
 		}

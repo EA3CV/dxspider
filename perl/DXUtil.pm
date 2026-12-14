@@ -12,6 +12,8 @@ package DXUtil;
 use Date::Parse;
 use IO::File;
 use File::Copy;
+use File::Temp ();
+use File::Basename ();
 use Data::Dumper;
 use Time::HiRes qw(gettimeofday tv_interval);
 use Text::Wrap;
@@ -150,6 +152,10 @@ sub slat
 	$n = abs $n;
 	$deg = int $n;
 	$min = int ((($n - $deg) * 60) + 0.5);
+	if ($min == 60) {
+		$deg++;
+		$min = 0;
+	}
 	return "$deg $min $let";
 }
 
@@ -162,6 +168,10 @@ sub slong
 	$n = abs $n;
 	$deg = int $n;
 	$min = int ((($n - $deg) * 60) + 0.5);
+	if ($min == 60) {
+		$deg++;
+		$min = 0;
+	}
 	return "$deg $min $let";
 }
 
@@ -414,6 +424,68 @@ sub writefilestr
 		$fh->print($dd->Dumpxs);
 		$fh->close;
 	}
+}
+
+# Replace a complete regular file only after all bytes have been written.
+# Return an error string on failure, undef on success.  Accept bytes or
+# a writer callback which must die on failure.  The historical
+# writefilestr() API remains unchanged.
+sub write_file_atomic
+{
+	my ($fn, $contents, $backup) = @_;
+	return "Cannot replace non-regular file $fn" if -l $fn || (-e $fn && !-f $fn);
+	my @old = stat $fn;
+	return "Cannot stat $fn: $!" if !@old && -e $fn;
+	my ($fh, $tmp, $bh, $btmp);
+	my $ok = eval {
+		($fh, $tmp) = File::Temp::tempfile('.keps-XXXXXX',
+			DIR => File::Basename::dirname($fn), UNLINK => 0);
+		binmode $fh or die "Cannot set binary mode for $tmp: $!";
+		if (ref($contents) eq 'CODE') {
+			$contents->($fh);
+		} else {
+			$fh->print($contents) or die "Cannot write $tmp: $!";
+		}
+		$fh->close or die "Cannot close $tmp: $!";
+		if (@old) {
+			my @new = stat $tmp;
+			die "Cannot stat $tmp: $!" unless @new;
+			if ($old[4] != $new[4] || $old[5] != $new[5]) {
+				chown($old[4], $old[5], $tmp) == 1 or die "Cannot chown $tmp: $!";
+			}
+		}
+		my $mode = @old ? $old[2] & 07777 : 0666 & ~umask();
+		chmod($mode, $tmp) == 1 or die "Cannot chmod $tmp: $!";
+		# Keep the optional historical backup without moving the active file.
+		if (defined $backup && @old) {
+			die "Cannot replace non-regular backup $backup" if -l $backup || (-e $backup && !-f $backup);
+			($bh, $btmp) = File::Temp::tempfile('.keps-XXXXXX',
+				DIR => File::Basename::dirname($backup), UNLINK => 0);
+			binmode $bh or die "Cannot set binary mode for $btmp: $!";
+			copy($fn, $bh) or die "Cannot copy $fn: $!";
+			$bh->close or die "Cannot close $btmp: $!";
+			my @bst = stat $btmp;
+			die "Cannot stat $btmp: $!" unless @bst;
+			if ($bst[4] != $old[4] || $bst[5] != $old[5]) {
+				chown($old[4], $old[5], $btmp) == 1 or die "Cannot chown $btmp: $!";
+			}
+			chmod($old[2] & 07777, $btmp) == 1 or die "Cannot chmod $btmp: $!";
+			utime($old[8], $old[9], $btmp) == 1 or die "Cannot set times for $btmp: $!";
+			rename($btmp, $backup) or die "Cannot replace $backup: $!";
+			undef $btmp;
+		}
+		rename($tmp, $fn) or die "Cannot replace $fn: $!";
+		1;
+	};
+	unless ($ok) {
+		my $err = $@ || "Cannot replace $fn";
+		eval { $fh->close if $fh && defined fileno($fh) };
+		eval { $bh->close if $bh && defined fileno($bh) };
+		unlink $btmp if defined $btmp;
+		unlink $tmp if defined $tmp;
+		return $err;
+	}
+	return undef;
 }
 
 sub filecopy
@@ -832,8 +904,9 @@ sub find_local_ipaddr
 	my $sock = IO::Socket::IP->new(
                        PeerAddr=> "example.com",
                        PeerPort=> 80,
-                       Proto   => "tcp");
-	return $sock->sockhost;
+                       Proto   => "tcp",
+                       Timeout => 2);
+	return $sock ? $sock->sockhost : undef;
 }
 
 1;

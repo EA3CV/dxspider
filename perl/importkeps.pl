@@ -49,11 +49,12 @@ sub process
 	
 	# open the output file in the data area
 	my $fn = "$root/tmp/keps.txt.$$";
-	open OUT, ">$fn" or die "$fn $!";
-	chmod 0666, $fn;
-	print OUT $inp;
-	close OUT;
+	open my $out, '>', $fn or die "$fn: $!\n";
+	chmod 0666, $fn or die "chmod $fn: $!\n";
+	print {$out} $inp or die "write $fn: $! (incomplete candidate)\n";
+	close $out or die "close $fn: $! (candidate not published)\n";
 
-	link $fn, "$root/msg/import/keps.txt.$$";
-	unlink $fn;
+	my $dest = "$root/msg/import/keps.txt.$$";
+	link $fn, $dest or die "publish $dest: $! (candidate retained at $fn)\n";
+	unlink $fn or die "published $dest but could not remove $fn: $!\n";
 }

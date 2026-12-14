@@ -700,65 +700,23 @@ sub process
 					next;
 				}
 				dbg "RBN: QUEUE PROCESSING key: '$sp' $now >= $cand->[CTime]" if isdbg 'rbnqueue'; 
+				# A report is not necessarily a distinct skimmer.  Count the same
+				# records that will participate in consensus, before any threshold.
+				my %origins;
+				my @unique = grep { ref($_) && !$origins{$_->[ROrigin]}++ }
+					@$cand[CData .. $#$cand];
+				$quality = scalar @unique;
+				@$cand = (@$cand[CTime, CQual], @unique) if $quality != @$cand - CData;
 				my $spotters = $quality;
-
-				# dump it and remove it from the queue if it is of unadequate quality, but only if it is no longer in Limbo and can be reasonably passed on to its demise
 				my $r = $cand->[CData];
-				if ($dwellsecs > $limbotime && $quality < $minqual) {
-					if ( $rbnskim && isdbg('rbnskim')) {
-						$r = $cand->[CData];
-						if ($r) {
-							my $lastin = difft($ctime, $now, 2);
-							my $s = "RBN:SKIM time in Limbo exceeded DUMPED (lastin: $lastin Q:$quality < Q:$minqual) key: '$sp' = $r->[RCall] on $r->[RQrg] by $r->[ROrigin] \@ $r->[RTime] route: $dxchan->{call}";
-							dbg($s);
-						}
-					}
-					delete $spots->{$sp}; # don't remember it either - this means that a spot HAS to come in with sufficient spotters to be processed.
+				if (!$r || ($dwellsecs > $limbotime && $quality < $minqual)) {
+					dbg("RBN:SKIM insufficient distinct skimmers for $sp (Q:$quality)") if $rbnskim;
+					delete $spots->{$sp};
 					delete $dxchan->{queue}->{$sp};
 					next;
 				}
-
-				# we have a possible removal from Limbo, check for more than one skimmer and reset the quality if required
-				# DOES THIS TEST CAUSE RACES?
-				if (!$r->[Respot] && $quality >= $minqual && $dwellsecs > $dwelltime+1) {
-
-					# because we don't need to check for repeats by the same skimmer in the normal case, we do here
-					my %seen;
-					my @origin;
-					foreach my $wr (@$cand) {
-						next unless ref $wr;
-						push @origin, $wr->[ROrigin];
-						if (exists $seen{$wr->[ROrigin]}) {
-							next;
-						}
-						$seen{$wr->[ROrigin]} = $wr;
-					}
-					# reset the quality to ignore dupes
-					my $oq = $quality;
-					$quality = keys %seen;
-					if ($quality >= $minqual) {
-						if ( $rbnskim && isdbg('rbnskim')) {
-							my $lastin = difft($ctime, $now, 2);
-							my $sk = join ' ', keys %seen;
-							my $or = join ' ', @origin;
-							my $s = "RBN:SKIM promoted from Limbo - key: '$sp' (lastin: $lastin Q now: $quality was $oq skimmers now: $sk";
-							$s .= " was $or" if $or ne $sk;
-							$s .= ')';
-							dbg($s);
-						} 
-					} elsif ($oq != $quality) {
-						if ( $rbnskim && isdbg('rbnskim')) {
-							my $lastin = difft($ctime, $now, 2);
-							my $sk = join ' ', keys %seen;
-							my $or = join ' ', @origin;
-							my $s = "RBN:SKIM quality reset key: '$sp' (lastin: $lastin Q now: $quality was $oq skimmers now: $sk was: $or)";
-							dbg($s);
-						}
-						# remove the excess
-						my @ncand = (@$cand[CTime, CQual], values %seen);
-						$spots->{$sp} = \@ncand;
-					}
-				}
+				# Repeated reports must not short-circuit the normal dwell time.
+				next if $quality < $maxqual && $dwellsecs < $dwelltime && $dwellsecs < $limbotime;
 
 				# we now kick this spot into Limbo 
 				if ($quality < $minqual) {
@@ -775,14 +733,7 @@ sub process
 				my $skimmer;
 				my $sk;
 				my $band;
-				my %seen = ();
-				foreach $r (@$cand) {
-					next unless ref $r;
-					if (exists $seen{$r->[ROrigin]}) {
-						$r = 0;
-						next;
-					}
-					$seen{$r->[ROrigin]} = 1;
+				foreach $r (@unique) {
 					$band ||= int $r->[RQrg] / 1000;
 					$sk = "SKIM|$r->[ROrigin]|$band"; # thus only once per set of candidates
 					$skimmer = $spots->{$sk};
@@ -974,15 +925,16 @@ sub write_cache
 	
 	$json->indent(1)->canonical(1) if isdbg 'rbncache';
 	my $s = eval {$json->encode($spots)};
-	if ($s) {
-		my $fh = IO::File->new(">$cachefn") or confess("writing $cachefn $!");
-		$fh->print($s);
-		$fh->close;
-	} else {
-		dbg("RBN:Write_cache error '$@'");
+	my $encode_error = $@;
+	$json->indent(0)->canonical(0);
+	unless (defined($s) && length($s)) {
+		dbg("RBN:Write_cache error '$encode_error'");
 		return;
 	}
-	$json->indent(0)->canonical(0);
+	if (my $err = DXUtil::write_file_atomic($cachefn, $s)) {
+		dbg("RBN:Write_cache error '$err'");
+		return;
+	}
 	my $diff = _diffms($ta);
 	my $size = sprintf('%.3fKB', (length($s) / 1000));
 	dbg("RBN:WRITE_CACHE size: $size time to write: $diff mS");

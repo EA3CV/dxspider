@@ -62,8 +62,8 @@ sub _dsn
             my $ok = eval {
                 copy($old, $tmp) or die "QSL: cannot copy $old: $!";
                 my $check = _connect("dbi:SQLite:dbname=$tmp", 1);
-                my ($table) = $check->selectrow_array(q{SELECT name FROM sqlite_master WHERE type='table' AND name='kv'});
-                my $valid = defined($table) && _integrity_ok($check);
+                _check_schema($check, $old);
+                my $valid = _integrity_ok($check);
                 $check->disconnect;
                 die "QSL: invalid SQLite source $old" unless $valid;
                 die "QSL: destination appeared during copy: $path" if -e $path || -l $path;
@@ -118,6 +118,19 @@ sub _create_schema
 {
     my $dbh = shift;
     $dbh->do(q{CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value BLOB NOT NULL)});
+}
+
+# Check the actual read statement as well as the table name before
+# publishing a candidate. SQLite resolves the column names at prepare time.
+sub _check_schema
+{
+    my ($h, $path) = @_;
+    my ($table) = $h->selectrow_array(
+        q{SELECT name FROM sqlite_master WHERE type='table' AND name='kv'});
+    die "QSL: missing kv table in $path" unless defined $table;
+    my $probe = $h->prepare(q{SELECT value FROM kv WHERE key = ?})
+        or die "QSL: invalid kv schema in $path";
+    return 1;
 }
 
 sub _integrity_ok
@@ -273,50 +286,54 @@ sub _migrate_legacy
 
 sub init
 {
-    my $mode = shift;
-    $json = DXJSON->new;
+    my ($mode, $rebuild) = @_;
+    $json ||= DXJSON->new;
 
     Prefix::load() unless Prefix::loaded();
-    finish() if $dbh;
 
-    $readonly = !$mode;
-    $dsn = _dsn();
-    die "QSL: only SQLite is supported by qsldsn" unless $dsn =~ /^dbi:SQLite:/i;
-
-    my $path = _sqlite_path($dsn);
-    my $legacy = _legacy_path();
-    my $fresh = !-e $path || (-f $path && !-s $path);
-
-    if ($fresh) {
-        # A fresh installation is valid even when QSL is opened read-only.
-        # Create the empty schema once, then reopen it with the requested mode.
-        my $dbh = _connect($dsn, 0);
-        _create_schema($dbh);
-        die "QSL: SQLite integrity_check failed for new database $path"
-            unless _integrity_ok($dbh);
-        $dbh->disconnect;
-    }
-
-    # A writable init (normal node startup/reload) imports even when SQLite
-    # already contains new observations.  Preserve read-only semantics for an
-    # existing DB; a fresh read-only init may initialise it once as before.
-    my $h = _connect($dsn, $readonly && !$fresh);
+    # Keep the active connection and its cached statements until the
+    # candidate has been opened, checked and (if needed) migrated.
+    my $new_readonly = !$mode;
+    my ($new_dsn, $h);
     my $ok = eval {
-        my ($table) = $h->selectrow_array(
-            q{SELECT name FROM sqlite_master WHERE type='table' AND name='kv'});
-        die "QSL: missing kv table in $path" unless defined $table;
-        _migrate_legacy($legacy, $h) unless $readonly && !$fresh;
+        $new_dsn = _dsn();
+        die "QSL: only SQLite is supported by qsldsn" unless $new_dsn =~ /^dbi:SQLite:/i;
+
+        my $path = _sqlite_path($new_dsn);
+        my $legacy = _legacy_path();
+        my $fresh = !-e $path || (-f $path && !-s $path);
+
+        if ($fresh) {
+            # Initialise a fresh installation before opening in the requested mode.
+            $h = _connect($new_dsn, 0);
+            _create_schema($h);
+            die "QSL: SQLite integrity_check failed for new database $path"
+                unless _integrity_ok($h);
+            $h->disconnect;
+            undef $h;
+        }
+
+        $h = _connect($new_dsn, $new_readonly && !$fresh);
+        _check_schema($h, $path);
+        # An explicit offline rebuild starts exclusively from spot history.
+        _migrate_legacy($legacy, $h) unless $rebuild || ($new_readonly && !$fresh);
+        if ($new_readonly && $fresh) {
+            $h->disconnect;
+            undef $h;
+            $h = _connect($new_dsn, 1);
+            _check_schema($h, $path);
+        }
         1;
     };
     unless ($ok) {
-        my $err = $@;
-        eval { $h->disconnect };
+        my $err = $@ || 'QSL: candidate initialisation failed';
+        eval { $h->disconnect if $h };
         die $err;
     }
-    if ($readonly && $fresh) {
-        $h->disconnect;
-        $h = _connect($dsn, 1);
-    }
+
+    finish() if $dbh;
+    $readonly = $new_readonly;
+    $dsn = $new_dsn;
     return $dbh = $h;
 }
 

@@ -82,21 +82,7 @@ sub session_policy_default {
     return { map { $_ => { enabled => JSON::PP::false, minutes => 15 } } qw(dxweb dxweb_admin) };
 }
 sub session_policy_valid($v) {
-    return 0 unless ref($v) eq 'HASH' && keys(%$v) == 2;
-    for my $app (qw(dxweb dxweb_admin)) {
-        my $entry = $v->{$app};
-        return 0 unless ref($entry) eq 'HASH' && keys(%$entry) == 2;
-        return 0 unless exists($entry->{enabled});
-        # JSON decoders may use different boolean classes (including
-        # Types::Serialiser::Boolean). Validate the JSON value itself rather
-        # than requiring a particular Perl implementation class.
-        my $encoded_bool = eval { encode_json($entry->{enabled}) };
-        return 0 unless defined($encoded_bool) &&
-            ($encoded_bool eq 'true' || $encoded_bool eq 'false');
-        return 0 unless defined($entry->{minutes}) && !ref($entry->{minutes}) &&
-            "$entry->{minutes}" =~ /\A[0-9]+\z/ && $entry->{minutes} >= 1 && $entry->{minutes} <= 2147483647;
-    }
-    return 1;
+    return DXWeb::Admission::session_policy_valid($v, \&encode_json);
 }
 sub session_policy_read {
     return session_policy_default() unless -e $SESSION_POLICY_PATH;
@@ -199,7 +185,7 @@ die 'DXWEB_TRUST_LOOPBACK_PROXY must be 0 or 1' unless $TRUST_LOCAL_PROXY =~ /\A
 my $TRUSTED_PROXIES = DXWeb::Admission::parse_trusted_proxies($ENV{DXWEB_TRUSTED_PROXIES});
 my $CSP_ENFORCE = $ENV{DXWEB_CSP_ENFORCE} // 0;
 die 'DXWEB_CSP_ENFORCE must be 0 or 1' unless $CSP_ENFORCE =~ /\A[01]\z/;
-my $MAX_INPUT_BYTES           = $ENV{MAX_INPUT_BYTES}           // 262144;
+my $MAX_INPUT_BYTES           = $ENV{MAX_INPUT_BYTES}           // (512 * 1024);
 my $MAX_HISTORY               = $ENV{MAX_HISTORY}               // 250;
 my $MAX_HISTORY_BYTES         = $ENV{MAX_HISTORY_BYTES}         // 524288;
 my $MAX_FANOUT_ITEMS          = $ENV{MAX_FANOUT_ITEMS}          // 256;
@@ -207,6 +193,7 @@ my $MAX_FANOUT_BYTES          = $ENV{MAX_FANOUT_BYTES}          // 524288;
 my $WS_HIGH_WATER             = $ENV{WS_HIGH_WATER}             // 65536;
 my $MAX_WS_MESSAGE_BYTES      = $ENV{MAX_WS_MESSAGE_BYTES}      // 524288;
 my $REPLAY_BATCH              = $ENV{REPLAY_BATCH}              // 8;
+my $REPLAY_STALL_SEC          = 10;
 my $FANOUT_BATCH              = $ENV{FANOUT_BATCH}              // 32;
 my $REQUEST_TIMEOUT           = $ENV{REQUEST_TIMEOUT_SEC}       // 10;
 my $ORPHAN_AUTH_TIMEOUT       = $ENV{ORPHAN_AUTH_TIMEOUT_SEC}   // 120;
@@ -371,16 +358,20 @@ sub maintenance_update_action( $cid, $action ) {
     my $generation=$owner->{generation};
     $maintenance_update_inflight = 1;
     my @cmd = @$cmd;
-    my $sp  = Mojo::IOLoop::Subprocess->new;
-    my $started=eval { $sp->run(
+    my $completed = 0;
+    my $started=eval {
+        my $sp = Mojo::IOLoop::Subprocess->new;
+        $sp->run(
         sub {
             my $sub = shift;
             return maintenance_capture(300,@cmd);
         },
         sub {
             my ( $sub, $err, $res ) = @_;
+            return if $completed++;
 
             $maintenance_update_inflight = 0;
+            v040_invalidate_maintenance();
 
             # Maintenance is a privileged operation: recheck privileges
             # before returning asynchronous results to the browser.
@@ -404,7 +395,7 @@ sub maintenance_update_action( $cid, $action ) {
             );
         }
     ); 1; };
-    unless ($started) {
+    unless ($started || $completed++) {
         $maintenance_update_inflight=0;
         ws_send_guarded($cid,encode_json({type=>'maintenance_update_action_result',status=>'error',action=>$action,error=>'maintenance_start_failed'}))
             if DXWeb::Admission::session_current($clients{$cid},$owner,$generation);
@@ -436,7 +427,7 @@ my $next_client_id = 1;
 my ( @history, @fanout );
 my ( $history_bytes, $fanout_bytes, $fanout_scheduled ) = ( 0, 0, 0 );
 my %counters = map { $_ => 0 }
-  qw(human rbn ann wwv wcy wx total reconnects input_overflow transport_output_overflow fanout_dropped ws_sent ws_dropped ws_slow_disconnects auth_ok auth_failed commands);
+  qw(human rbn ann wwv wcy wx total reconnects input_overflow transport_output_overflow transport_write_errors fanout_dropped ws_sent ws_dropped ws_slow_disconnects auth_ok auth_failed commands);
 my $last_feed_at;
 my $persistence_logger = sub {
     my ( $level, $message ) = @_;
@@ -548,8 +539,34 @@ sub history_preview_take {
     return 1;
 }
 
-sub release_client( $id, $reason = 'browser_disconnect' ) {
+# Log only server-defined categories and numeric metadata. Never log the
+# peer-supplied close text, credentials, callsign, IP or command arguments.
+sub ws_close_summary($id, $cl, $reason, $code, $now) {
+    my %known = map { $_ => 1 } qw(browser_finish browser_disconnect
+        slow_consumer send_failure send_failed auth_timeout logout_timeout
+        logout_failed logout_unavailable authority_lost server_shutdown
+        replaced credential_changed authorization_revoked operator_idle_timeout
+        authentication_deadline heartbeat_timeout ping_failure
+        invalid_message_encoding message_too_large invalid_json_message
+        invalid_message_type too_many_pending_requests authentication_rate_limit);
+    $reason = $cl->{close_reason} // $reason;
+    $reason = 'other' unless defined($reason) && $known{$reason};
+    $code = 'unknown' unless defined($code) && !ref($code)
+        && $code =~ /\A[0-9]{4}\z/ && $code >= 1000 && $code <= 4999;
+    my $age = defined($cl->{opened_at}) ? int($now - $cl->{opened_at}) : 0;
+    $age = 0 if $age < 0;
+    my $auth = $cl->{authenticated} ? 1 : 0;
+    my $session_age = $auth && defined($cl->{authenticated_at})
+        ? int($now - $cl->{authenticated_at}) : 'unknown';
+    $session_age = 0 if $session_age ne 'unknown' && $session_age < 0;
+    return "DXWEB_SESSION_CLOSE app=dxweb_admin client=$id reason=$reason "
+        . "observed_code=$code transport_age_s=$age authenticated=$auth "
+        . "session_age_s=$session_age\n";
+}
+
+sub release_client( $id, $reason = 'browser_disconnect', $code = undef ) {
     my $cl = delete $clients{$id} or return;
+    warn ws_close_summary($id, $cl, $reason, $code, time);
     cancel_history_job($cl);
     if ( $cl->{authenticated} && $cl->{call} && $state{state} eq 'ready' ) {
         send_dxs(
@@ -814,7 +831,11 @@ sub send_line($l) {
         $s->close; # fail closed: existing close handler reconciles all requests
         return 0;
     }
-    $s->write($l."\n");
+    unless (eval { $s->write($l."\n"); 1 }) {
+        ++$counters{transport_write_errors};
+        $s->close; # use the same reconciliation path as output overflow
+        return 0;
+    }
     return 1;
 }
 
@@ -839,6 +860,14 @@ sub send_dxs($o) {
 
 sub pending_timeout($id) {
     my $p = $pending{$id} or return;
+    if (($p->{action} // '') eq 'feed') {
+        delete $pending{$id};
+        if ($state{state} eq 'configuring_feeds') {
+            set_state('feed_error', 'request_timeout');
+            $stream->close if $stream;
+        }
+        return;
+    }
     if ( ( $p->{action} // '' ) eq 'auth' ) {
         my $cid  = $p->{client};
         my $cl   = $clients{$cid};
@@ -898,7 +927,11 @@ sub dxs_request( $cid, $action, $o, $callback = undef ) {
         call   => ( $action eq 'auth' ? $o->{call} : undef ),
         generation => ($cid && $clients{$cid} ? $clients{$cid}{generation} : undef)
     };
-    send_dxs($o);
+    unless (send_dxs($o)) {
+        my $p = delete $pending{$id};
+        Mojo::IOLoop->remove($p->{timer}) if $p && $p->{timer};
+        return;
+    }
     return $id;
 }
 
@@ -940,59 +973,57 @@ sub history_schedule( $delay = $HISTORY_INTERVAL ) {
 }
 
 sub replay_history( $id, $pos = 0 ) {
-    return unless $clients{$id} && $clients{$id}{authenticated};
+    my $cl = $clients{$id} or return;
+    my $session_generation = $cl->{generation};
+    return unless DXWeb::Admission::session_current($cl,$cl,$session_generation);
     return if $pos > $#history;
 
-    my $cl = $clients{$id}          or return;
-    my $s  = ws_stream( $cl->{tx} ) or return;
-
-    # History replay is optional/catch-up traffic.  Never let it trip the
-    # slow-consumer disconnect used for live WebSocket traffic.  Only queue
-    # another replay batch while there is enough room in the socket buffer.
-    # If the socket is still busy, yield to the event loop and retry the same
-    # position later; DXSpider input/feed processing remains fully asynchronous.
-    if ( !$s->can_write || $s->bytes_waiting >= int( $WS_HIGH_WATER / 2 ) ) {
-        Mojo::IOLoop->timer( 0.05, sub { replay_history( $id, $pos ) } )
-          if $clients{$id} && $clients{$id}{authenticated};
-        return;
-    }
-
-    my $end = $pos + $REPLAY_BATCH - 1;
-    $end = $#history if $end > $#history;
-
-    for my $i ( $pos .. $end ) {
-        return unless $clients{$id} && $clients{$id}{authenticated};
-        next   unless client_can_receive_feed( $id, $history[$i][0]{_targets} );
-        my $json = $history[$i][1];
-        my $n    = length $json;
-
-        # Do not call ws_send_guarded() when this optional replay item would
-        # cross the high-water mark: yield and retry this item later instead.
-        my $cur = $s->bytes_waiting;
-
-        # Message size and queue occupancy are separate limits.  A valid message
-        # larger than the normal queue HWM may be sent when the queue is empty;
-        # otherwise yield until it drains.  Permanently oversized replay items
-        # are skipped instead of creating an endless retry timer.
-        if ( $n > $MAX_WS_MESSAGE_BYTES ) {
-            $counters{ws_dropped}++;
-            next;
+    # Replay is optional catch-up traffic. Freeze the bounded history ring
+    # so live arrivals cannot shift the positions of a replay in progress.
+    my @snapshot = @history;
+    my $generation = ++$cl->{replay_generation};
+    my $last_progress = time;
+    my $pump;
+    $pump = sub {
+        my $current = $clients{$id} or return;
+        return unless DXWeb::Admission::session_current($current,$cl,$session_generation);
+        return unless ($current->{replay_generation} // 0) == $generation;
+        my $tx = $current->{tx};
+        my $s = ws_stream($tx);
+        return unless $tx && $tx->is_websocket && $s;
+        my $scanned = 0;
+        while ($pos < @snapshot && $scanned++ < $REPLAY_BATCH) {
+            my $entry = $snapshot[$pos];
+            unless (client_can_receive_feed($id,$entry->[0]{_targets})) {
+                ++$pos;
+                next;
+            }
+            my $json = $entry->[1];
+            my $n = length $json;
+            if ($n > $MAX_WS_MESSAGE_BYTES) {
+                ++$counters{ws_dropped};
+                ++$pos;
+                next;
+            }
+            my $cur = $s->bytes_waiting;
+            # Preserve the live guard's message-size policy: a larger valid
+            # message is allowed on an empty buffer. Never queue into a full one.
+            if (!$s->can_write || $cur >= int($WS_HIGH_WATER / 2)
+                || ($cur > 0 && $cur + $n > $WS_HIGH_WATER)) {
+                # A stalled optional replay must not retain its snapshot and
+                # retry forever, or disconnect an otherwise live SYSOP session.
+                return if time - $last_progress >= $REPLAY_STALL_SEC;
+                Mojo::IOLoop->timer(0.05,$pump);
+                return;
+            }
+            return unless ws_send_guarded($id,$json);
+            ++$pos;
+            $last_progress = time;
         }
-        if (  !$s->can_write
-            || $cur >= $WS_HIGH_WATER
-            || ( $cur > 0 && $cur + $n > $WS_HIGH_WATER ) )
-        {
-            Mojo::IOLoop->timer( 0.05, sub { replay_history( $id, $i ) } )
-              if $clients{$id} && $clients{$id}{authenticated};
-            return;
-        }
-
-        return unless ws_send_guarded( $id, $json );
-    }
-
-    my $next = $end + 1;
-    Mojo::IOLoop->next_tick( sub { replay_history( $id, $next ) } )
-      if $next <= $#history && $clients{$id} && $clients{$id}{authenticated};
+        Mojo::IOLoop->next_tick($pump) if $pos < @snapshot;
+    };
+    $pump->();
+    weaken($pump); # queued callbacks own the pump; no self-reference leak
 }
 
 sub handle_response($msg) {
@@ -1318,6 +1349,7 @@ sub handle_line($line) {
         eval { $m = decode_json $body };
         return if $@ || ref($m) ne 'HASH';
         if ( ( $m->{type} // '' ) eq 'hello' ) {
+            return unless $state{state} eq 'wait_hello';
             if (   ( $m->{status} // '' ) eq 'ok'
                 && ( $m->{role} // '' ) eq 'dxweb-admin'
                 && ( $m->{auth} // '' ) eq 'dxspider' )
@@ -1336,7 +1368,10 @@ sub handle_line($line) {
                     }
                 );
             }
-            else { set_state( 'hello_error', $m->{error} // 'hello failed' ); }
+            else {
+                set_state( 'hello_error', $m->{error} // 'hello failed' );
+                $stream->close if $stream;
+            }
             return;
         }
         if ( ( $m->{type} // '' ) eq 'session_evicted' ) {
@@ -1359,16 +1394,26 @@ sub handle_line($line) {
             return;
         }
         if ( ( $m->{type} // '' ) eq 'response' ) {
-            if ( ( $m->{action} // '' ) eq 'feed'
-                && $state{state} eq 'configuring_feeds' )
-            {
-                my $p = delete $pending{ $m->{id} };
-                Mojo::IOLoop->remove( $p->{timer} ) if $p && $p->{timer};
-                my $ok = ( ( $m->{status} // '' ) eq 'ok' );
-                set_state( $ok ? 'ready' : 'feed_error', $m->{error} );
-                history_schedule(2) if $ok;
+            if ( $state{state} eq 'configuring_feeds' ) {
+                # Only the current internal feed request can complete setup.
+                return unless ($m->{action} // '') eq 'feed'
+                    && defined($m->{id}) && !ref($m->{id});
+                my $p = $pending{$m->{id}} or return;
+                return unless ($p->{action} // '') eq 'feed'
+                    && defined($p->{client}) && $p->{client} == 0;
+                delete $pending{$m->{id}};
+                Mojo::IOLoop->remove($p->{timer}) if $p->{timer};
+                if (($m->{status} // '') eq 'ok') {
+                    $stream->timeout(0) if $stream;
+                    set_state('ready');
+                    history_schedule(2) if $state{state} eq 'ready';
+                } else {
+                    set_state('feed_error', $m->{error});
+                    $stream->close if $stream;
+                }
                 return;
             }
+            return if ($m->{action} // '') eq 'feed';
             handle_response($m);
             return;
         }
@@ -1405,7 +1450,8 @@ sub connect_dxs() {
                 return;
             }
             $stream = $s;
-            $s->timeout(0);
+            # A silent peer must not strand the technical handshake.
+            $s->timeout(30);
             $s->high_water_mark($DXS_OUTBOUND_MAX);
             $buffer = '';
             set_state('tcp_connected');
@@ -1413,14 +1459,16 @@ sub connect_dxs() {
                 read => sub( $this, $bytes ) {
                     return unless $stream && $this == $stream;
                     $buffer .= $bytes;
-                    if ( length $buffer > $MAX_INPUT_BYTES ) {
-                        $counters{input_overflow}++;
-                        $buffer = '';
-                        $this->close;
-                        return;
-                    }
                     while (1) {
                         my $n = index( $buffer, "\n" );
+                        # TCP reads can contain several frames. Bound each
+                        # wire frame (including LF), not the combined read.
+                        if ( ($n < 0 ? length($buffer) : $n + 1) > $MAX_INPUT_BYTES ) {
+                            $counters{input_overflow}++;
+                            $buffer = '';
+                            $this->close;
+                            return;
+                        }
                         last if $n < 0;
                         my $l = substr( $buffer, 0, $n, '' );
                         substr( $buffer, 0, 1, '' );
@@ -1453,6 +1501,7 @@ sub connect_dxs() {
             );
             $s->on(
                 error => sub( $this, $err ) {
+                    return unless $stream && $this == $stream;
                     set_state( 'transport_error', $err );
                     $this->close;
                 }
@@ -1768,18 +1817,42 @@ sub _update_cmp( $local, $remote ) {
     };
 }
 
+# Decode a wait status without treating signal termination as exit(0).
+sub _update_exit_code($status) {
+    return 255 if $status < 0;
+    return 128 + ($status & 127) if $status & 127;
+    return $status >> 8;
+}
+
 sub _system_timeout( $seconds, @cmd ) {
     my $pid = fork();
     return 255 unless defined $pid;
     if ( !$pid ) { exec @cmd or POSIX::_exit(127) }
+    my $now = sub { Time::HiRes::clock_gettime(Time::HiRes::CLOCK_MONOTONIC()) };
+    my $deadline = $seconds > 0 ? $now->() + $seconds : undef;
     my $timed_out = 0;
-    local $SIG{ALRM} = sub { $timed_out = 1; kill 'TERM', $pid };
-    alarm($seconds);
-    waitpid( $pid, 0 );
-    my $status = $?;
-    alarm(0);
-    if ($timed_out) { kill 'KILL', $pid; waitpid( $pid, 0 ); return 124 }
-    return $status >> 8;
+    while (1) {
+        my $waited = waitpid($pid, defined($deadline) ? POSIX::WNOHANG() : 0);
+        my $status = $?;
+        if ($waited == $pid) {
+            return $timed_out ? 124 : _update_exit_code($status);
+        }
+        if ($waited < 0) {
+            next if $!{EINTR};
+            return $timed_out ? 124 : 255;
+        }
+        if (defined($deadline) && $now->() >= $deadline) {
+            if (!$timed_out) {
+                $timed_out = 1;
+                kill 'TERM', $pid;
+                $deadline = $now->() + 0.25;
+            } else {
+                kill 'KILL', $pid;
+                $deadline = undef;
+            }
+        }
+        Time::HiRes::sleep(0.05) if defined $deadline;
+    }
 }
 
 sub _run_update_check($done) {
@@ -1792,7 +1865,7 @@ sub _run_update_check($done) {
                 local $/;
                 my $out = <$fh> // '';
                 close $fh;
-                my $rc = $? >> 8;
+                my $rc = _update_exit_code($?);
                 $out =~ s/\s+\z//;
                 return ( $out, $rc );
             };
@@ -1814,7 +1887,7 @@ sub _run_update_check($done) {
                   == 0
                   or die "cache_init_failed\n";
             }
-            my ( $source, $remote_commit, $remote_desc, $last_error );
+            my ( $source, $remote_commit, $remote_desc, $last_error, $rd );
             for my $url ( $UPDATE_PRIMARY, $UPDATE_FALLBACK ) {
                 my $rc = _system_timeout(
                     $UPDATE_FETCH_TIMEOUT,
@@ -1842,25 +1915,28 @@ sub _run_update_check($done) {
                 );
                 if ( !$rrc && !$rdrc && $remote_commit =~ /^[0-9a-f]{40,64}$/ )
                 {
-                    $source = $url;
-                    last;
+                    $rd = _update_parse_desc($remote_desc);
+                    if ($rd) {
+                        $source = $url;
+                        last;
+                    }
+                    $last_error = "remote_git_describe_invalid:$url";
+                    next;
                 }
                 $last_error = "remote_git_state_failed:$url";
             }
             die( ( $last_error || 'both_repositories_failed' ) . "\n" )
               unless $source;
-            my $rd = _update_parse_desc($remote_desc)
-              or die "remote_git_describe_invalid\n";
             my $branch_cmp  = _update_cmp( $local_branch,    $UPDATE_BRANCH );
             my $version_cmp = _update_cmp( $ld->{version},   $rd->{version} );
             my $build_cmp   = _update_cmp( 0 + $ld->{build}, 0 + $rd->{build} );
             my $commit_cmp =
               _update_cmp( lc($local_commit), lc($remote_commit) );
             my $updated =
-              (      $branch_cmp->{match}
-                  && $version_cmp->{match}
-                  && $build_cmp->{match}
-                  && $commit_cmp->{match} ) ? 1 : 0;
+              (      ${ $branch_cmp->{match} }
+                  && ${ $version_cmp->{match} }
+                  && ${ $build_cmp->{match} }
+                  && ${ $commit_cmp->{match} } ) ? 1 : 0;
             return {
                 status         => $updated ? 'UPDATED' : 'NOT_UPDATED',
                 source         => $source,
@@ -1896,25 +1972,41 @@ sub _run_update_check($done) {
     );
 }
 
+sub _update_deliver($cb,$result) {
+    my $ok = eval { $cb->($result); 1 };
+    unless ($ok) {
+        my $failure = $@;
+        eval { app->log->error('update status callback failed: ' . $failure) };
+    }
+}
+
 sub update_status_async($cb) {
     if ( $update_check_cache
         && time - ( $update_check_at || 0 ) < $UPDATE_CACHE_TTL )
     {
-        $cb->($update_check_cache);
+        _update_deliver($cb,$update_check_cache);
         return;
     }
     push @update_check_waiters, $cb;
     return if $update_check_running;
     $update_check_running = 1;
-    _run_update_check(
-        sub($r) {
-            $update_check_cache   = $r;
-            $update_check_at      = time;
-            $update_check_running = 0;
-            my @w = splice @update_check_waiters;
-            $_->($r) for @w;
+    my $completed = 0;
+    my $done = sub($r, $cache = 1) {
+        return if $completed++;
+        if ($cache) {
+            $update_check_cache = $r;
+            $update_check_at = time;
         }
-    );
+        $update_check_running = 0;
+        my @w = splice @update_check_waiters;
+        _update_deliver($_,$r) for @w;
+    };
+    my $ok = eval { _run_update_check($done); 1 };
+    unless ($ok) {
+        my $failure = $@;
+        $done->({status => 'CHECK_FAILED', error => "update_launch_failed: $failure",
+            branch => $UPDATE_BRANCH, checked_at => scalar(gmtime()) . 'Z'}, 0);
+    }
 }
 
 # A graceful IOLoop stop alone can wait indefinitely for persistent WebSockets.
@@ -2025,6 +2117,19 @@ my %v040_cache_at;
 my %v040_running;
 my %v040_waiters;
 
+# Keep old workers counted against the concurrency limit, but never publish
+# a maintenance snapshot started before an administrative change completed.
+sub v040_invalidate_maintenance() {
+    for my $key (keys %v040_cache) {
+        next unless $key =~ /\Amaintenance:/;
+        delete $v040_cache{$key};
+        delete $v040_cache_at{$key};
+    }
+    for my $key (keys %v040_running) {
+        $v040_running{$key}=2 if $key =~ /\Amaintenance:/;
+    }
+}
+
 sub v040_cached_async( $key, $ttl, $producer, $cb ) {
     return $cb->('history_key_invalid',undef) if length($key)>512;
     my $now=time;
@@ -2047,8 +2152,15 @@ sub v040_cached_async( $key, $ttl, $producer, $cb ) {
     }
     push @{$v040_waiters{$key}},$cb unless $stale;
     $v040_running{$key}=1;
+    my $completed=0;
     my $done=sub($err,$result) {
-        return unless delete $v040_running{$key};
+        return if $completed++;
+        my $running=delete $v040_running{$key};
+        return unless $running;
+        if ($running == 2) {
+            $err='history_refresh_required';
+            $result=undef;
+        }
         if (!$err && defined $result) {
             if (!exists $v040_cache{$key} && keys(%v040_cache)>=32) {
                 my ($oldest)=sort { ($v040_cache_at{$a}||0)<=>($v040_cache_at{$b}||0) } keys %v040_cache;
@@ -2057,7 +2169,13 @@ sub v040_cached_async( $key, $ttl, $producer, $cb ) {
             $v040_cache{$key}=$result; $v040_cache_at{$key}=time;
         }
         my @w=@{delete($v040_waiters{$key})||[]};
-        $_->($err,$result) for @w;
+        for my $waiter (@w) {
+            my $ok=eval { $waiter->($err,$result); 1 };
+            unless ($ok) {
+                my $failure=$@;
+                eval { app->log->error('history response callback failed: ' . $failure) };
+            }
+        }
     };
     my $ok=eval { $producer->($done); 1 };
     $done->('history_launch_failed',undef) unless $ok;
@@ -2122,9 +2240,11 @@ sub v040_warm_caches() {
     my @windows = qw(1h 6h 24h 7d 30d 1y);
     my $next;
     $next = sub {
-        return unless $metrics_enabled;
-        my $window = shift @windows;
-        return unless defined $window;
+        my $window = $metrics_enabled ? shift @windows : undef;
+        unless (defined $window) {
+            undef $next; # release the self-reference at the end of warmup
+            return;
+        }
         v040_metrics_async( $window, '', sub {
             # Yield to the event loop between successive warmups, including
             # when an individual window fails.
@@ -2185,7 +2305,7 @@ sub live_debug_path( $source, $date ) {
       ( $source eq 'debug' || $source eq 'spots' )
       ? sprintf( '%03d.dat', $t[7] + 1 )
       : "$m.dat";
-    return "$FindBin::Bin/../local_data/$source/$y/$file";
+    return "$DXSPIDER_ROOT/local_data/$source/$y/$file";
 }
 
 sub live_debug_tick($id) {
@@ -2199,16 +2319,22 @@ sub live_debug_tick($id) {
     my $path = $w->{path};
     my @st   = lstat($path);
     if (!@st || !-f _ || -l _ || $st[3]!=1) { return }
-    if ( !$w->{fh} || $w->{inode} != $st[1] || $st[7] < $w->{offset} ) {
+    if ( !$w->{fh} || $w->{device} != $st[0]
+        || $w->{inode} != $st[1] || $st[7] < $w->{offset} ) {
         my $first = !$w->{fh};
-        close delete $w->{fh} if $w->{fh};
         sysopen(my $fh,$path,Fcntl::O_RDONLY()|Fcntl::O_NONBLOCK()|Fcntl::O_NOFOLLOW()) or return;
         my @opened=stat($fh);
         unless (@opened && -f $fh && $opened[3]==1 && $opened[0]==$st[0] && $opened[1]==$st[1]) { close $fh; return; }
         binmode($fh,':raw');
+        # The initial tail offset belongs only to the file observed at start.
+        # A replacement or truncation before open must not inherit it.
+        $w->{offset} = 0 unless $first
+            && defined($w->{initial_device}) && $w->{initial_device} == $opened[0]
+            && $w->{initial_inode} == $opened[1] && $opened[7] >= $w->{initial_size};
+        close $w->{fh} if $w->{fh};
         $w->{fh}     = $fh;
-        $w->{inode}  = $st[1];
-        $w->{offset} = 0 unless $first;
+        $w->{device} = $opened[0];
+        $w->{inode}  = $opened[1];
         ws_send_guarded(
             $id,
             encode_json(
@@ -2220,6 +2346,8 @@ sub live_debug_tick($id) {
             )
         );
     }
+    # Sending the open notice may synchronously release the client/watch.
+    return unless $live_debug{$id} && $live_debug{$id} == $w && $w->{fh};
     my $fh = $w->{fh};
     seek( $fh, $w->{offset}, 0 ) or return;
     my $buf = '';
@@ -2250,15 +2378,20 @@ sub live_debug_start( $id, $m ) {
         );
         return;
     }
-    $live_debug{$id} = { path => $path, offset => 0, inode => -1, paused => 0 };
+    my $w = $live_debug{$id} = { path => $path, offset => 0, inode => -1, paused => 0 };
 
    # Historical files start near the end, not at the beginning of multi-GB logs.
-    if ( -f $path ) {
-        my @st = stat($path);
-        $live_debug{$id}{offset} = $st[7] > 32768 ? $st[7] - 32768 : 0;
+    my @st = lstat($path);
+    if (@st && -f _ && !-l _ && $st[3] == 1) {
+        $w->{initial_device} = $st[0];
+        $w->{initial_inode} = $st[1];
+        $w->{initial_size} = $st[7];
+        $w->{offset} = $st[7] > 32768 ? $st[7] - 32768 : 0;
     }
-    $live_debug{$id}{timer} =
-      Mojo::IOLoop->recurring( 0.5 => sub { live_debug_tick($id) } );
+    $w->{timer} = Mojo::IOLoop->recurring( 0.5 => sub {
+        return unless $live_debug{$id} && $live_debug{$id} == $w;
+        live_debug_tick($id);
+    } );
     ws_send_guarded(
         $id,
         encode_json(
@@ -2269,7 +2402,7 @@ sub live_debug_start( $id, $m ) {
             }
         )
     );
-    live_debug_tick($id);
+    live_debug_tick($id) if $live_debug{$id} && $live_debug{$id} == $w;
 }
 
 # Independent log consoles. Child processes never execute in the DXSpider event loop.
@@ -2296,24 +2429,49 @@ sub log_window_stop( $id, $wid, $silent = 0 ) {
     Mojo::IOLoop->singleton->reactor->remove( $w->{fh} ) if $w->{fh};
     close $w->{fh}                                       if $w->{fh};
     if ( $w->{pid} ) {
-        kill 'TERM', $w->{pid};
-        my $reaped = waitpid( $w->{pid}, POSIX::WNOHANG() );
-        if ( $reaped == 0 ) {
-            my $child = $w->{pid};
+        my $child = $w->{pid};
+        my $reaped;
+        do { $reaped = waitpid($child, POSIX::WNOHANG()); }
+            while $reaped < 0 && $!{EINTR};
+        if ($reaped == 0) {
+            kill 'TERM', $child;
             my $reaper;
             my $tries = 0;
             $reaper = Mojo::IOLoop->recurring(
                 0.25 => sub {
-                    if ( waitpid( $child, POSIX::WNOHANG() ) != 0 ) {
+                    my $r = waitpid($child, POSIX::WNOHANG());
+                    return if $r < 0 && $!{EINTR};
+                    if ($r != 0) {
                         Mojo::IOLoop->remove($reaper);
                         return;
                     }
-                    kill 'KILL', $child if ++$tries >= 8;
+                    kill 'KILL', $child if ++$tries == 8;
                 }
             );
         }
     }
     log_window_event( $id, $wid, 'stopped' ) unless $silent;
+}
+
+# EOF only means the output pipe closed. Wait for the actual child status
+# without blocking the reactor or killing a child that is finishing normally.
+sub log_window_reap($id, $wid, $w) {
+    return 1 unless $log_windows{$id}{$wid} && $log_windows{$id}{$wid} == $w;
+    my $r = waitpid($w->{pid}, POSIX::WNOHANG());
+    return 0 if $r == 0 || ($r < 0 && $!{EINTR});
+    my $status = $?;
+    delete $w->{pid}; # already reaped or no longer a waitable child
+    log_window_stop($id, $wid, 1);
+    if ($r < 0) {
+        log_window_event($id, $wid, 'error', 'Child exit status unavailable');
+    } elsif ($status & 127) {
+        log_window_event($id, $wid, 'error', 'Child terminated by signal ' . ($status & 127));
+    } elsif ($status >> 8) {
+        log_window_event($id, $wid, 'error', 'Child exit ' . ($status >> 8));
+    } else {
+        log_window_event($id, $wid, 'finished');
+    }
+    return 1;
 }
 
 sub log_window_stop_all($id) {
@@ -2343,13 +2501,16 @@ sub log_window_start( $id, $m ) {
 
     # Keep regex backslashes intact: shellwords() would turn \d into d.
     my @terms = eval { Text::ParseWords::parse_line( q{\s+}, 1, $filter ) };
+    # parse_line returns an empty list on malformed quoting, without dying.
+    return log_window_event( $id, $wid, 'error', 'Invalid quoting' )
+      if $@ || ( !@terms && $filter =~ /\S/ );
+    @terms = grep { defined $_ && length $_ } @terms;
     @terms = map { my $v = $_; $v =~ s/\A(["'])(.*)\1\z/$2/s; $v } @terms;
-    return log_window_event( $id, $wid, 'error', 'Invalid quoting' ) if $@;
     return log_window_event( $id, $wid, 'error', 'Too many expressions' )
       if @terms > 12;
     for my $term (@terms) {
         return log_window_event( $id, $wid, 'error', 'Invalid expression' )
-          if length($term) > 128
+          if !length($term) || length($term) > 128
           || $term =~ /\A-/
           || $term =~ /\.pm\z/i
           || $term =~ /\(\?\??\{/
@@ -2384,7 +2545,8 @@ sub log_window_start( $id, $m ) {
         push @args, $days;
     }
     push @args, "-$context" if $context;
-    push @args, @terms;
+    # Keep numeric terms and regex escapes out of the legacy option parser.
+    push @args, '--', @terms;
     pipe( my $reader, my $writer )
       or return log_window_event( $id, $wid, 'error', 'Cannot create pipe' );
     my $pid = fork();
@@ -2458,8 +2620,11 @@ sub log_window_start( $id, $m ) {
                 );
             }
             elsif ( defined($n) && $n == 0 ) {
-                log_window_stop( $id, $wid, 1 );
-                log_window_event( $id, $wid, 'finished' );
+                $reactor->remove($reader);
+                close $reader;
+                delete $w->{fh};
+                $w->{eof_at} = time;
+                log_window_reap($id, $wid, $w);
             }
             elsif ( $! != EAGAIN && $! != EWOULDBLOCK && $! != EINTR ) {
                 log_window_stop( $id, $wid, 1 );
@@ -2471,6 +2636,14 @@ sub log_window_start( $id, $m ) {
         1 => sub {
             return
               unless $log_windows{$id}{$wid} && $log_windows{$id}{$wid} == $w;
+            if (defined $w->{eof_at}) {
+                return if log_window_reap($id, $wid, $w);
+                if (time - $w->{eof_at} >= 2) {
+                    log_window_stop($id, $wid, 1);
+                    log_window_event($id, $wid, 'timeout', 'Child did not exit after EOF');
+                    return;
+                }
+            }
             if ( $mode eq 'grep' && time - $w->{started} > 30 ) {
                 log_window_stop( $id, $wid, 1 );
                 log_window_event( $id, $wid, 'timeout', 'Search timed out' );
@@ -2823,6 +2996,7 @@ websocket '/ws' => sub($c) {
         return unless $clients{$id};
         if (operator_idle_expired($clients{$id}, 'dxweb_admin')) {
             warn "DXWEB_OPERATOR_IDLE_EXPIRED app=dxweb_admin client=$id\n";
+            $clients{$id}{close_reason} //= 'operator_idle_timeout';
             $c->finish(1008 => 'operator idle timeout');
         }
     });
@@ -2842,6 +3016,7 @@ websocket '/ws' => sub($c) {
             if ( !$clients{$id}{authenticated}
                 && time - $clients{$id}{opened_at} > $WS_UNVERIFIED_SEC )
             {
+                $clients{$id}{close_reason} //= 'authentication_deadline';
                 $c->finish( 1008 => 'authentication deadline' );
                 return;
             }
@@ -2849,6 +3024,7 @@ websocket '/ws' => sub($c) {
                 warn
 "DXWEB_ADMIN_WS_CLOSE client=$id reason=heartbeat_timeout pong_age="
                   . ( time - $last_pong ) . "\n";
+                $clients{$id}{close_reason} //= 'heartbeat_timeout';
                 $c->finish( 1001 => 'heartbeat timeout' );
                 return;
             }
@@ -2856,6 +3032,7 @@ websocket '/ws' => sub($c) {
             if ( !$ok ) {
                 warn "DXWEB_ADMIN_WS_PING_ERROR client=$id error="
                   . ( $@ || 'unknown' ) . "\n";
+                $clients{$id}{close_reason} //= 'ping_failure';
                 $c->finish( 1011 => 'ping failure' );
                 return;
             }
@@ -2868,26 +3045,31 @@ websocket '/ws' => sub($c) {
             my $octets = eval { Encode::encode('UTF-8', $raw,
                 Encode::FB_CROAK() | Encode::LEAVE_SRC()) };
             if ($@ || !defined $octets) {
+                $clients{$id}{close_reason} //= 'invalid_message_encoding';
                 $c->finish(1007 => 'invalid message encoding');
                 return;
             }
             if ( length($octets) > $MAX_BROWSER_MESSAGE_BYTES ) {
                 $counters{ws_dropped}++;
+                $clients{$id}{close_reason} //= 'message_too_large';
                 $c->finish( 1009 => 'message too large' );
                 return;
             }
             my $m;
             eval { $m = decode_json $octets };
             if ($@ || ref $m ne 'HASH') {
+                $clients{$id}{close_reason} //= 'invalid_json_message';
                 $c->finish(1007 => 'invalid JSON message');
                 return;
             }
             if (!defined($m->{type}) || ref($m->{type}) || $m->{type} !~ /\A[a-zA-Z_]{1,64}\z/) {
+                $clients{$id}{close_reason} //= 'invalid_message_type';
                 $c->finish(1007 => 'invalid message type');
                 return;
             }
             my $t = lc($m->{type});
             if (operator_idle_expired($clients{$id}, 'dxweb_admin')) {
+                $clients{$id}{close_reason} //= 'operator_idle_timeout';
                 $c->finish(1008 => 'operator idle timeout');
                 return;
             }
@@ -2909,6 +3091,7 @@ websocket '/ws' => sub($c) {
                       && ( $_->{action} // '' ) eq 'auth'
                 } values %pending;
                 unless ( $admission->auth_allowed( $clients{$id}{ip} ) ) {
+                    $clients{$id}{close_reason} //= 'authentication_rate_limit';
                     $c->finish( 1008 => 'authentication rate limit' );
                     return;
                 }
@@ -3281,6 +3464,7 @@ websocket '/ws' => sub($c) {
                     cb     => sub {
                         my ( $err, $result ) = @_;
                         $maintenance_action_inflight = 0;
+                        v040_invalidate_maintenance();
                         delete $owner->{history_job_cancel};
                         return unless DXWeb::Admission::session_current($clients{$id},$owner,$owner_generation);
                         my $o =
@@ -3353,6 +3537,7 @@ websocket '/ws' => sub($c) {
                     my $ok=eval {
                         $history_store->limit_apply_async($m->{limit},$m->{expected_count},sub {
                             $maintenance_limit_inflight=0;
+                            v040_invalidate_maintenance();
                             $cb->(@_);
                         });
                         1;
@@ -3403,17 +3588,30 @@ websocket '/ws' => sub($c) {
                         my $new = metrics_policy_read();
                         if ($new != $metrics_enabled) {
                             $metrics_enabled = $new;
+                            v040_invalidate_maintenance();
                             if ($metrics_enabled) {
-                                unless ($history_store->activate) {
+                                my $activated=eval { $history_store->activate };
+                                unless ($activated) {
+                                    my $failure=$@ || 'history_activation_failed';
                                     $metrics_enabled = 0;
+                                    $history_store->suspend;
                                     metrics_policy_write(JSON::PP::false);
-                                    die 'history_activation_failed';
+                                    die $failure;
                                 }
                                 $burst_snapshot->start;
                                 history_schedule(1) if $state{state} eq 'ready';
                             } else {
                                 Mojo::IOLoop->remove($history_timer) if $history_timer;
                                 $history_timer = undef;
+                                # Retire the sampler's pending IDs as well as its timer.
+                                # Late responses and timeout callbacks must not restart
+                                # an earlier cycle after Metrics is enabled again.
+                                for my $rid (keys %pending) {
+                                    next unless $pending{$rid}{internal_history};
+                                    my $p = delete $pending{$rid};
+                                    Mojo::IOLoop->remove($p->{timer}) if $p->{timer};
+                                }
+                                $history_inflight = 0;
                                 $burst_snapshot->stop;
                                 $history_store->suspend;
                                 %v040_cache = ();
@@ -3421,13 +3619,13 @@ websocket '/ws' => sub($c) {
                             }
                         }
                     }
-                    $reply->{enabled} = $metrics_enabled ? JSON::PP::true : JSON::PP::false;
                     1;
                 } or do {
                     $reply->{status} = 'error';
                     $reply->{error} = 'metrics_policy_unavailable';
                     app->log->error("metrics policy error: $@");
                 };
+                $reply->{enabled} = $metrics_enabled ? JSON::PP::true : JSON::PP::false;
                 ws_send_response($id, encode_json($reply));
                 return;
             }
@@ -3466,7 +3664,7 @@ websocket '/ws' => sub($c) {
               )
             {
                 my $what = $1;
-                dxs_request(
+                my $rid = dxs_request(
                     $id, $t,
                     {
                         type => 'supervisor',
@@ -3474,6 +3672,12 @@ websocket '/ws' => sub($c) {
                         what => $what
                     }
                 );
+                unless (defined $rid) {
+                    ws_send_guarded($id, encode_json({
+                        type => $t . '_result', status => 'error',
+                        error => 'snapshot_unavailable'
+                    }));
+                }
                 return;
             }
             if ( $t eq 'spot' ) {
@@ -3535,9 +3739,10 @@ websocket '/ws' => sub($c) {
     );
     $c->on(
         finish => sub {
+            my ($controller, $code) = @_;
             Mojo::IOLoop->remove($idle_timer);
             Mojo::IOLoop->remove($heartbeat);
-            release_client( $id, 'browser_finish' );
+            release_client( $id, 'browser_finish', $code );
         }
     );
 };

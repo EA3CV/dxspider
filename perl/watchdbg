@@ -42,6 +42,11 @@ my @prev;
 
 while (@ARGV) {
 	my $arg = shift;
+	# Explicit regex arguments: no option parsing or unescaping.
+	if ($arg eq '--') {
+		push @patt, @ARGV;
+		last;
+	}
 	if ($arg =~ /^-+(\d+)/) {
 		$nolines += $1;
 		next;
@@ -119,6 +124,9 @@ sub usage
 
         You can have more than one <regexp> with an implicit 'and' between them. All 
         <regexes> are caseless. It's recommended to put 'not' (!<regex>) first in any list.
+        Use -- before expressions to pass them verbatim as regular expressions.
+        Options must precede --.
+
         Don't forget that you are doing this in a shell and you may need to quote your
         <regex>s.
  
