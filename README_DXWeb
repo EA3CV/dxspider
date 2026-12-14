@@ -20,7 +20,7 @@ ACCESS MODES
 Without Nginx:
   Browser -> DXWeb :7380 or DXWeb Admin :7381 -> DXSpider :27754
 
-With Nginx (managed by dxweb/dxweb-manager.pl):
+With Nginx (configured through dxweb/dxweb-menu.pl):
   Browser -> Nginx :7380 -> DXWeb 127.0.0.1:7480 -> DXSpider :27754
   Browser -> Nginx :7381 -> Admin 127.0.0.1:7481 -> DXSpider :27754
 
@@ -38,13 +38,29 @@ INSTALLATION AND OPERATION
 --------------------------
   INSTALL_DXWEB.es (Spanish installation manual)
   INSTALL_DXWEB.en (British English installation manual)
-  dxweb/dxweb-manager.pl (installation and service manager)
+  dxweb/dxweb-menu.pl (interactive SYSOP installation and management)
+  dxweb/dxweb-manager.pl (internal transactional engine used by the menu)
   dxweb/examples/ (systemd examples for manual testing)
 
 PROTOCOL
 --------
   WebCluster_DXSpider_Protocol (protocol specification)
   dxweb/PROTOCOL.txt (trust boundaries and application behavior)
+
+Normal installation and updates (as root on the DXSpider host):
+
+  cd /spider
+  perl dxweb/dxweb-menu.pl
+
+Select DXWeb, DXWeb Admin or both and review the plan before applying.
+The menu does not update Git application code.
+
+Turnstile is optional and configured in the same menu (option 4).
+Both web services use a shared root-owned configuration, normally
+root:spider, directory 0750 and file 0640. The services need read access,
+not ownership. On upgrading legacy permissions, select Repair configuration
+access (option 7) and restart the updated web processes. See the manuals
+for checks, existing identities and key rotation.
 
 The two applications can be installed independently. The Nginx examples
 are optional and must be adapted to the actual deployment.

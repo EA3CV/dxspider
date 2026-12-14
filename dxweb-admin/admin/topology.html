@@ -1,0 +1,19 @@
+<!doctype html><html><head><meta charset="utf-8"><title>DXSpider Topology Map</title>
+ <style>
+ *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;font:13px system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#173f55;background:#f4f8fa}
+ body{display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+ button,input{font:inherit}button{border:1px solid #b9cbd5;background:#fff;color:#173f55;border-radius:5px;padding:6px 9px;cursor:pointer}button:hover{background:#eef6f9}button.active{background:#174f6b;color:#fff;border-color:#174f6b}
+ .bar{display:flex;align-items:center;gap:6px;white-space:nowrap;padding:8px 10px;border-bottom:1px solid #ccd9e2;background:#fff}
+ .bar input{width:20ch;max-width:20ch;padding:6px 8px;border:1px solid #b9cbd5;border-radius:5px}
+ .spacer{flex:1}.legend{display:flex;gap:10px;margin-left:8px;color:#607681;font-size:11px}.legend span{display:flex;gap:4px;align-items:center}.dot{width:10px;height:10px;border-radius:50%;display:inline-block;border:1px solid rgba(0,0,0,.12)}.self{background:#083b66}.direct{background:#007c91}.pc92{background:#5b50a6}.legacy{background:#a96b00}
+ #stage{position:relative;min-height:0;background:#fbfdfe;overflow:hidden;cursor:grab;user-select:none}#stage.dragging{cursor:grabbing}svg{display:block;width:100%;height:100%}
+ .edge{stroke:#cbd8df;stroke-width:1;opacity:.72}.edge.pc92{stroke:#8d86bd}.edge.direct{stroke:#00849a;stroke-width:2;opacity:.95}.edge.dim{opacity:.05}.edge.selected{stroke:#d45500;stroke-width:2.8;opacity:1}
+ .node{cursor:pointer}.node circle{stroke:#fff;stroke-width:1.5}.node.self circle{fill:#083b66;stroke-width:3}.node.direct circle{fill:#007c91}.node.pc92 circle{fill:#5b50a6}.node.legacy circle{fill:#a96b00}.node text{font-size:10px;fill:#314f5f;paint-order:stroke;stroke:#fff;stroke-width:3px;stroke-linejoin:round;pointer-events:none}.node.self text,.node.direct text{font-weight:750;fill:#173f55}.node.selected circle{stroke:#e75b00;stroke-width:4}.node.neighbour circle{stroke:#00a0b8;stroke-width:3}.node.dim{opacity:.13}
+ .hint{position:absolute;left:10px;bottom:8px;padding:4px 7px;border-radius:4px;background:rgba(255,255,255,.9);color:#718590;font-size:10px;pointer-events:none}
+ #info{border-top:1px solid #ccd9e2;background:#fff;padding:8px 10px;min-height:44px;max-height:112px;overflow:auto}
+ .infoTop{display:flex;align-items:baseline;gap:16px;white-space:nowrap}.infoTop h3{font-size:18px;margin:0}.type{margin-left:auto;font-weight:750}.metrics{display:flex;gap:20px;margin-left:8px}.metrics b{font-weight:750}.adj{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px}.adj strong{margin-right:3px}.adj button{font-size:13px;font-weight:650;padding:3px 7px}
+ </style></head><body>
+ <div class="bar"><input id="q" type="search" autocomplete="off" placeholder="Find Node"><button id="find">Find</button><button id="zin">+</button><button id="zout">−</button><button id="fit">Fit</button><button id="reset">100%</button><button class="hop active" data-hops="all">All</button><button class="hop" data-hops="1">1 hop</button><button class="hop" data-hops="2">2 hops</button><span class="spacer"></span><div class="legend"><span><i class="dot self"></i>Local</span><span><i class="dot direct"></i>Direct</span><span><i class="dot pc92"></i>PC9X</span><span><i class="dot legacy"></i>Non-PC9X</span></div><button id="refresh">Refresh</button></div>
+ <div id="stage"><svg id="g"></svg><div class="hint">Wheel: zoom · Drag: pan · Click: inspect · Double click: focus</div></div>
+ <div id="info">Select a node to inspect it.</div>
+ <script src="./topology.js?v=2.0.20"></script></body></html>

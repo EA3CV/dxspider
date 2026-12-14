@@ -27,6 +27,7 @@ use Socket qw(AF_INET AF_INET6 inet_pton);
 use Mojo::IOLoop::Subprocess;
 use Mojo::JSON  qw(encode_json decode_json);
 use Encode      ();
+use Scalar::Util qw(weaken);
 use JSON::PP    ();         # ASCII-safe JSON on the DXSpider line transport
 use Time::HiRes qw(time);
 use FindBin;
@@ -64,6 +65,7 @@ use DXWeb::Admission;
 use lib "$FindBin::Bin/../dxweb/lib";
 use DXWeb::Turnstile;
 use DXWeb::TurnstileGate;
+use DXWeb::TurnstileConfig;
 
 # Resolve the actual DXSpider root independently of the working directory.
 # Allow an explicit override for custom installations.
@@ -189,6 +191,14 @@ my $RECONNECT  = $ENV{RECONNECT_SEC} // 3;
 # WebSocket protocol ping/pong: no inactivity expiry, but reap dead peers.
 my $WS_PING_INTERVAL_SEC      = $ENV{WS_PING_INTERVAL_SEC}      // 30;
 my $WS_PONG_GRACE_SEC         = $ENV{WS_PONG_GRACE_SEC}         // 90;
+my $DXS_OUTBOUND_MAX = 512 * 1024;
+my $DXS_FRAME_MAX = 256 * 1024;
+# Preserve local nginx deployments; direct installations may disable header trust.
+my $TRUST_LOCAL_PROXY = $ENV{DXWEB_TRUST_LOOPBACK_PROXY} // 1;
+die 'DXWEB_TRUST_LOOPBACK_PROXY must be 0 or 1' unless $TRUST_LOCAL_PROXY =~ /\A[01]\z/;
+my $TRUSTED_PROXIES = DXWeb::Admission::parse_trusted_proxies($ENV{DXWEB_TRUSTED_PROXIES});
+my $CSP_ENFORCE = $ENV{DXWEB_CSP_ENFORCE} // 0;
+die 'DXWEB_CSP_ENFORCE must be 0 or 1' unless $CSP_ENFORCE =~ /\A[01]\z/;
 my $MAX_INPUT_BYTES           = $ENV{MAX_INPUT_BYTES}           // 262144;
 my $MAX_HISTORY               = $ENV{MAX_HISTORY}               // 250;
 my $MAX_HISTORY_BYTES         = $ENV{MAX_HISTORY_BYTES}         // 524288;
@@ -220,23 +230,9 @@ my $TURNSTILE_CONFIG = $ENV{DXWEB_TURNSTILE_CONFIG}
 my $turnstile_gate = DXWeb::TurnstileGate->new( max_inflight => 16 );
 
 sub admin_turnstile_settings() {
-    # A missing configuration means CAPTCHA was never enabled.
-    # Existing but unreadable, unsafe or invalid configuration fails closed.
-    return { enabled => 0 } unless -e $TURNSTILE_CONFIG || -l $TURNSTILE_CONFIG;
-    return { broken => 1 } unless -f $TURNSTILE_CONFIG && !-l $TURNSTILE_CONFIG;
-    my @st = stat($TURNSTILE_CONFIG);
-    return { broken => 1 } unless @st && !( $st[2] & 0077 );
-    open my $fh, '<', $TURNSTILE_CONFIG or return { broken => 1 };
-    local $/;
-    my $raw = <$fh>;
-    close $fh;
-    my $d = eval { decode_json($raw) };
-    return { broken => 1 } unless ref($d) eq 'HASH';
-    return { enabled => 0 } unless $d->{enabled};
-    return { broken => 1 }
-      unless ( $d->{site_key} // '' ) =~ /\A[A-Za-z0-9_-]{8,256}\z/
-      && ( $d->{secret_key} // '' )   =~ /\A[A-Za-z0-9_-]{8,256}\z/;
-    return $d;
+    my $d = DXWeb::TurnstileConfig::read_config($TURNSTILE_CONFIG);
+    return $d if $d && $d->{broken};
+    return $d || { enabled => 0 };
 }
 my $MAX_CLIENTS       = $ENV{MAX_CLIENTS}       // 64;
 my $MAX_COMMAND_BYTES = $ENV{MAX_COMMAND_BYTES} // 4096;
@@ -246,7 +242,18 @@ my $HISTORY_INTERVAL = $ENV{DXWEB_HISTORY_INTERVAL_SEC} // 30;
 my @HISTORY_KINDS = qw(status connections traffic spot_ranks rbn self_health);
 my ( $history_timer, $history_inflight ) = ( undef, 0 );
 my $maintenance_action_inflight = 0;
+my $maintenance_update_inflight = 0;
+my $maintenance_limit_inflight = 0;
+sub maintenance_busy { return $maintenance_action_inflight || $maintenance_update_inflight || $maintenance_limit_inflight }
 my ( %clients, %pending );
+# Cancellation is cooperative. Never interrupt an in-progress gzip/unlink or
+# release the shared maintenance slot before the worker actually finishes.
+sub cancel_history_job {
+    my ($cl)=@_;
+    my $cancel=$cl && delete $cl->{history_job_cancel};
+    $cancel->() if $cancel;
+    return $cancel ? 1 : 0;
+}
 
 my %MAINT_UPDATE_ACTION = (
     download_usdb => [
@@ -266,6 +273,77 @@ my %MAINT_UPDATE_ACTION = (
     prepare_prefix => [ ( $DXSPIDER_ROOT . '/perl/create_prefix.pl' ) ],
 );
 
+# Run only the existing fixed argv allowlist, in a separate process group.
+# Drain stdout (16 KiB retained), handle EOF without blocking on wait, and
+# terminate the entire group on deadline. No shell, no user-provided argv.
+sub maintenance_capture {
+    my ($seconds,@cmd)=@_;
+    require IO::Select;
+    require Time::HiRes;
+    local $SIG{CHLD}='DEFAULT';
+    pipe(my $reader,my $writer) or die 'maintenance_pipe_failed';
+    my $pid=fork();
+    die 'maintenance_fork_failed' unless defined $pid;
+    if (!$pid) {
+        close $reader;
+        POSIX::setpgid(0,0)==0 or POSIX::_exit(126);
+        open STDIN,'<','/dev/null' or POSIX::_exit(126);
+        open STDOUT,'>&',$writer or POSIX::_exit(126);
+        open STDERR,'>&',$writer or POSIX::_exit(126);
+        close $writer;
+        exec {$cmd[0]} @cmd or POSIX::_exit(127);
+    }
+    close $writer;
+    # Also set the group in the parent to close the fork/exec race. The child
+    # establishes its own group before exec even if this call races with exec.
+    POSIX::setpgid($pid,$pid);
+    my $select=IO::Select->new($reader);
+    my $deadline=Time::HiRes::clock_gettime(Time::HiRes::CLOCK_MONOTONIC())+$seconds;
+    my ($output,$truncated,$status,$timeout)=('',0,undef,0);
+    my $now=sub { Time::HiRes::clock_gettime(Time::HiRes::CLOCK_MONOTONIC()) };
+    my $ok=eval {
+        while (1) {
+            my $left=$deadline-$now->();
+            if ($left<=0) { $timeout=1; last; }
+            if ($select->count) {
+                if ($select->can_read($left<0.1?$left:0.1)) {
+                    my $n=sysread($reader,my $chunk,4096);
+                    if (!defined $n) { next if $!{EINTR}; die 'maintenance_read_failed'; }
+                    if (!$n) { $select->remove($reader); }
+                    else {
+                        my $room=16384-length($output);
+                        $output.=substr($chunk,0,$room) if $room>0;
+                        $truncated=1 if $n>$room;
+                    }
+                }
+            } else {
+                my $r=waitpid($pid,POSIX::WNOHANG());
+                if ($r==$pid) { $status=$?; last; }
+                die 'maintenance_wait_failed' if $r<0 && !$!{EINTR};
+                Time::HiRes::sleep($left<0.05?$left:0.05);
+            }
+        }
+        1;
+    };
+    my $error=$@;
+    # The leader has not been reaped while the pipe was open; PID cannot be
+    # reused before signaling. Kill on timeout/error before releasing the slot.
+    if (!defined $status) {
+        kill 'TERM',-$pid; kill 'TERM',$pid;
+        Time::HiRes::sleep(0.2);
+        kill 'KILL',-$pid; kill 'KILL',$pid;
+        while (1) { my $r=waitpid($pid,0); last if $r==$pid || ($r<0 && !$!{EINTR}); }
+        $status=$?;
+    }
+    close $reader;
+    die $error unless $ok;
+    my $rc=$timeout?124:($status==-1?255:($status&127?128+($status&127):$status>>8));
+    my @out=split /\n/,$output;
+    push @out,'[output truncated]' if $truncated;
+    push @out,'[maintenance timeout]' if $timeout;
+    return {rc=>$rc,output=>\@out,timed_out=>$timeout?1:0};
+}
+
 sub maintenance_update_action( $cid, $action ) {
     my $cmd = $MAINT_UPDATE_ACTION{$action};
     unless ($cmd) {
@@ -282,32 +360,33 @@ sub maintenance_update_action( $cid, $action ) {
         );
         return;
     }
+    if (maintenance_busy()) {
+        ws_send_guarded($cid, encode_json({
+            type => 'maintenance_update_action_result', status => 'error',
+            action => $action, error => 'maintenance_action_busy'
+        }));
+        return;
+    }
+    my $owner=$clients{$cid} or return;
+    my $generation=$owner->{generation};
+    $maintenance_update_inflight = 1;
     my @cmd = @$cmd;
     my $sp  = Mojo::IOLoop::Subprocess->new;
-    $sp->run(
+    my $started=eval { $sp->run(
         sub {
             my $sub = shift;
-            my @out;
-            open my $fh, '-|', @cmd or die "exec failed: $!";
-            while ( my $line = <$fh> ) {
-                chomp $line;
-                push @out, $line if length $line;
-            }
-            close $fh;
-            my $rc = $? >> 8;
-            return { rc => $rc, output => \@out };
+            return maintenance_capture(300,@cmd);
         },
         sub {
             my ( $sub, $err, $res ) = @_;
 
+            $maintenance_update_inflight = 0;
+
             # Maintenance is a privileged operation: recheck privileges
             # before returning asynchronous results to the browser.
-            return
-                 unless $clients{$cid}
-              && $clients{$cid}{authenticated}
-              && ( $clients{$cid}{priv} // 0 ) >= 9;
+            return unless DXWeb::Admission::session_current($clients{$cid},$owner,$generation);
             my $ok  = !$err && ref($res) eq 'HASH' && ( $res->{rc} // 1 ) == 0;
-            my @out = $ok ? @{ $res->{output} || [] } : ();
+            my @out = ref($res) eq 'HASH' ? @{ $res->{output} || [] } : ();
             push @out, join( ' ', @cmd ) unless @out;
             ws_send_guarded(
                 $cid,
@@ -319,13 +398,24 @@ sub maintenance_update_action( $cid, $action ) {
                         output => \@out,
                         error  => $ok
                         ? undef
-                        : ( $err || ( 'exit ' . ( $res->{rc} // '?' ) ) )
+                        : (ref($res) eq 'HASH' && $res->{timed_out} ? 'maintenance_timeout' : ($err ? 'maintenance_failed' : 'exit ' . (ref($res) eq 'HASH' ? ($res->{rc}//'?') : '?')))
                     }
                 )
             );
         }
-    );
+    ); 1; };
+    unless ($started) {
+        $maintenance_update_inflight=0;
+        ws_send_guarded($cid,encode_json({type=>'maintenance_update_action_result',status=>'error',action=>$action,error=>'maintenance_start_failed'}))
+            if DXWeb::Admission::session_current($clients{$cid},$owner,$generation);
+    }
 }
+# Security headers also apply to static files and handshake responses.
+app->max_request_size(262144);
+hook before_dispatch => sub($c) {
+    my $headers=DXWeb::Admission::security_headers(1,$CSP_ENFORCE);
+    $c->res->headers->header($_ => $headers->{$_}) for keys %$headers;
+};
 app->static->paths->[0] = app->home->rel_file('admin');
 app->secrets(
     [
@@ -346,7 +436,7 @@ my $next_client_id = 1;
 my ( @history, @fanout );
 my ( $history_bytes, $fanout_bytes, $fanout_scheduled ) = ( 0, 0, 0 );
 my %counters = map { $_ => 0 }
-  qw(human rbn ann wwv wcy wx total reconnects input_overflow fanout_dropped ws_sent ws_dropped ws_slow_disconnects auth_ok auth_failed commands);
+  qw(human rbn ann wwv wcy wx total reconnects input_overflow transport_output_overflow fanout_dropped ws_sent ws_dropped ws_slow_disconnects auth_ok auth_failed commands);
 my $last_feed_at;
 my $persistence_logger = sub {
     my ( $level, $message ) = @_;
@@ -446,8 +536,21 @@ sub cancel_pending_auth($rid) {
     ) if $p->{call} && $stream;
 }
 
+sub history_preview_take {
+    my ($cl,$m,$now) = @_;
+    my $p = delete $cl->{history_preview} or return 0;
+    return 0 unless $cl->{authenticated} && ($cl->{priv}//0)>=9;
+    return 0 unless defined $cl->{generation} && $cl->{generation} eq $p->{generation};
+    return 0 if $now >= $p->{expires};
+    for my $k (qw(token limit expected_count)) {
+        return 0 unless defined $m->{$k} && !ref($m->{$k}) && "$m->{$k}" eq "$p->{$k}";
+    }
+    return 1;
+}
+
 sub release_client( $id, $reason = 'browser_disconnect' ) {
-    my $cl = $clients{$id} or return;
+    my $cl = delete $clients{$id} or return;
+    cancel_history_job($cl);
     if ( $cl->{authenticated} && $cl->{call} && $state{state} eq 'ready' ) {
         send_dxs(
             {
@@ -458,14 +561,15 @@ sub release_client( $id, $reason = 'browser_disconnect' ) {
             }
         );
     }
+    clear_response_retries($cl);
     live_debug_stop($id);
     log_window_stop_all($id);
-    terminal_stop($id);
+    terminal_stop($id, 1);
     $admission->disconnect( $cl->{ip} );
-    delete $clients{$id};
     for my $rid ( keys %pending ) {
-        if ( $pending{$rid}{client} == $id ) {
-            if ( ( $pending{$rid}{action} // '' ) eq 'auth' ) {
+        my $entry=$pending{$rid} or next;
+        if ( defined($entry->{client}) && $entry->{client} == $id ) {
+            if ( ( $entry->{action} // '' ) eq 'auth' ) {
                 cancel_pending_auth($rid);
                 next;
             }
@@ -525,40 +629,52 @@ sub ws_send_guarded( $id, $json ) {
 # must not be treated as a slow consumer and logged out merely because the user
 # changes panels.  Queue the reply after the socket drains; DXSpider remains
 # completely asynchronous and is never blocked.
-sub ws_send_response( $id, $json, $tries = 0 ) {
-    my $cl = $clients{$id} or return 0;
-    my $tx = $cl->{tx};
-    return 0 unless $tx && $tx->is_websocket;
-    my $s = ws_stream($tx);
-    return 0 unless $s && $s->can('can_write') && $s->can('bytes_waiting');
-    my $n = length($json);
-    if ( $n > $MAX_WS_MESSAGE_BYTES ) {
-        $counters{ws_dropped}++;
-        app->log->error(
-"refusing oversized websocket response bytes=$n max=$MAX_WS_MESSAGE_BYTES"
-        );
-        return 0;
+my $response_retry_bytes=0;
+my $response_retry_seq=0;
+sub clear_response_retries($cl) {
+    for my $item (values %{$cl->{response_retries}||{}}) {
+        Mojo::IOLoop->remove($item->{timer}) if $item->{timer};
+        $response_retry_bytes-=length($item->{json});
     }
-    my $w = $s->bytes_waiting;
-    if (  !$s->can_write
-        || $w >= $WS_HIGH_WATER
-        || ( $w > 0 && $w + $n > $WS_HIGH_WATER ) )
-    {
-        return 0
-          if $tries >= 200 || !$clients{$id} || !$clients{$id}{authenticated};
-        Mojo::IOLoop->timer( 0.05,
-            sub { ws_send_response( $id, $json, $tries + 1 ) } );
+    delete $cl->{response_retries};
+}
+sub response_retry_tick($id,$token) {
+    my $cl=$clients{$id} or return;
+    my $item=delete $cl->{response_retries}{$token} or return;
+    $response_retry_bytes-=length($item->{json});
+    return unless DXWeb::Admission::session_current($cl,$cl,$item->{generation});
+    ws_send_response($id,$item->{json},$item->{tries},$item->{generation});
+}
+sub ws_send_response( $id, $json, $tries = 0, $generation = undef ) {
+    my $cl = $clients{$id} or return 0;
+    $generation=$cl->{generation} unless $tries;
+    return 0 unless DXWeb::Admission::session_current($cl,$cl,$generation);
+    my $tx=$cl->{tx};
+    return 0 unless $tx && $tx->is_websocket;
+    my $s=ws_stream($tx);
+    return 0 unless $s && $s->can('can_write') && $s->can('bytes_waiting');
+    my $n=length($json);
+    if ($n>$MAX_WS_MESSAGE_BYTES) { ++$counters{ws_dropped}; return 0; }
+    my $w=$s->bytes_waiting;
+    if (!$s->can_write || $w >= $WS_HIGH_WATER || ($w>0 && $w+$n>$WS_HIGH_WATER)) {
+        my $queue=$cl->{response_retries} ||= {};
+        my $bytes=0;
+        $bytes+=length($_->{json}) for values %$queue;
+        if ($tries>=200 || keys(%$queue)>=4 || $bytes+$n>2*1024*1024 || $response_retry_bytes+$n>16*1024*1024) {
+            ++$counters{ws_dropped};
+            drop_slow_client($id); # control replies must not disappear silently
+            return 0;
+        }
+        my $token=++$response_retry_seq;
+        $response_retry_bytes+=$n;
+        $queue->{$token}={json=>$json,generation=>$generation,tries=>$tries+1};
+        $queue->{$token}{timer}=Mojo::IOLoop->timer(0.05,sub { response_retry_tick($id,$token) });
         return 1;
     }
-
-    # Mojo::JSON::encode_json returns UTF-8 octets, while Mojo's
-    # WebSocket text send expects decoded Perl characters.
-    # Keep $json as octets for byte-based limits and retry queues.
-    my $ws_text = Encode::decode( 'UTF-8', $json,
-        Encode::FB_CROAK() | Encode::LEAVE_SRC() );
-    my $ok = eval { $tx->send($ws_text); 1 };
-    unless ($ok) { release_client( $id, 'send_failed' ); return 0 }
-    $counters{ws_sent}++;
+    my $ws_text=Encode::decode('UTF-8',$json,Encode::FB_CROAK()|Encode::LEAVE_SRC());
+    my $ok=eval { $tx->send($ws_text); 1 };
+    unless ($ok) { release_client($id,'send_failed'); return 0 }
+    ++$counters{ws_sent};
     return 1;
 }
 
@@ -690,7 +806,17 @@ sub push_feed( $kind, $raw ) {
     history_add( { %$o, _targets => $targets }, $j );
     queue_fanout( $j, $targets );
 }
-sub send_line($l) { return unless $stream; $stream->write( $l . "\n" ) }
+sub send_line($l) {
+    my $s=$stream or return 0;
+    my $n=length($l)+1; # ASCII protocol, including the terminating newline
+    unless (DXWeb::Admission::transport_can_write($s,$n,$DXS_OUTBOUND_MAX,$DXS_FRAME_MAX)) {
+        ++$counters{transport_output_overflow};
+        $s->close; # fail closed: existing close handler reconciles all requests
+        return 0;
+    }
+    $s->write($l."\n");
+    return 1;
+}
 
 sub send_dxs($o) {
     return unless $state{web_call};
@@ -725,6 +851,10 @@ sub pending_timeout($id) {
         'registration timeout action=' . $p->{action} . ' id=' . $id )
       if ( $p->{action} // '' ) =~ /\Areg_(?:accept|reject)\z/;
     delete $pending{$id};
+    if ($p->{client} && ($p->{action}//'') ne 'logout') {
+        my $cl=$clients{$p->{client}};
+        return unless DXWeb::Admission::session_current($cl,$cl,$p->{generation});
+    }
     if ($p->{callback}) { $p->{callback}->({status => 'error', error => 'request_timeout'}); return; }
     my $cid = $p->{client};
     my $cl  = $clients{$cid} or return;
@@ -765,7 +895,8 @@ sub dxs_request( $cid, $action, $o, $callback = undef ) {
         callback => $callback,
         action => $action,
         timer  => $t,
-        call   => ( $action eq 'auth' ? $o->{call} : undef )
+        call   => ( $action eq 'auth' ? $o->{call} : undef ),
+        generation => ($cid && $clients{$cid} ? $clients{$cid}{generation} : undef)
     };
     send_dxs($o);
     return $id;
@@ -877,6 +1008,10 @@ sub handle_response($msg) {
               . ( $msg->{error} // '-' ) );
     }
     Mojo::IOLoop->remove( $p->{timer} ) if $p->{timer};
+    if ($p->{client} && ($p->{action}//'') !~ /\A(?:auth|logout)\z/) {
+        my $cl=$clients{$p->{client}};
+        return unless DXWeb::Admission::session_current($cl,$cl,$p->{generation});
+    }
     if ($p->{callback}) { $p->{callback}->($msg); return; }
     if ( $p->{internal_history} ) {
         $history_inflight = 0;
@@ -944,6 +1079,7 @@ sub handle_response($msg) {
                 );
                 return;
             }
+            delete @{$cl}{qw(history_preview history_preview_request)};
             $cl->{authenticated}    = 1;
             $cl->{authenticated_at} = time;
             $cl->{operator_last_activity} = time;
@@ -1014,25 +1150,30 @@ sub handle_response($msg) {
         @chunks = ( [] ) unless @chunks;
         my $i = 0;
         my $send_chunk;
+        my $weak_chunk;
         $send_chunk = sub {
-            return unless $clients{$cid};
+            return unless DXWeb::Admission::session_current($clients{$cid},$cl,$p->{generation});
             my $json = encode_json(
                 {
                     type     => 'command_result',
                     status   => $msg->{status} // 'error',
                     messages => $chunks[$i],
+                    command_display => ($i == 0 ? $msg->{command_display} : undef),
+                    command_recall => ($i == 0 && $msg->{command_recall} ? \1 : \0),
                     error    => $msg->{error},
                     final    => ( $i == $#chunks ? \1 : \0 )
                 }
             );
             return unless ws_send_guarded( $cid, $json );
             $i++;
-            Mojo::IOLoop->timer( 0.02, $send_chunk ) if $i < @chunks;
+            Mojo::IOLoop->timer(0.02,$weak_chunk) if $i < @chunks && $weak_chunk;
         };
+        $weak_chunk=$send_chunk; weaken($weak_chunk);
         $send_chunk->();
         return;
     }
     if ( $p->{action} eq 'logout' ) {
+        delete $cl->{logout_pending};
         my $ok = ( ( $msg->{status} // '' ) eq 'ok'
               || ( $msg->{error} // '' ) eq 'not_owned' );
         if ($ok) {
@@ -1041,6 +1182,11 @@ sub handle_response($msg) {
             delete $cl->{priv};
             delete $cl->{registered};
             delete $cl->{password_used};
+            delete $cl->{generation};
+        } else {
+            my $gone=release_client($cid,'logout_failed');
+            eval { $gone->{tx}->finish(1011 => 'logout failed') } if $gone;
+            return;
         }
         ws_send_guarded(
             $cid,
@@ -1202,18 +1348,13 @@ sub handle_line($line) {
                   unless defined( $cl->{generation} )
                   && defined( $m->{generation} );
                 next unless "$cl->{generation}" eq "$m->{generation}";
+                # The core already removed this generation. Do not send USER_DEL.
                 $cl->{authenticated} = 0;
-                delete @{$cl}
-                  {qw(call generation registered password_used priv)};
-                ws_send_guarded(
-                    $cid,
-                    encode_json(
-                        {
-                            type   => 'session_evicted',
-                            reason => 'replaced'
-                        }
-                    )
-                );
+                my $reason = ($m->{reason} // '') eq 'replaced'
+                  ? 'replaced' : ($m->{reason} // '') eq 'credential_changed'
+                  ? 'credential_changed' : 'authorization_revoked';
+                my $released = release_client($cid, $reason) or next;
+                eval { $released->{tx}->finish(1008 => $reason) };
             }
             return;
         }
@@ -1265,10 +1406,9 @@ sub connect_dxs() {
             }
             $stream = $s;
             $s->timeout(0);
+            $s->high_water_mark($DXS_OUTBOUND_MAX);
             $buffer = '';
             set_state('tcp_connected');
-            send_line('A#WEB|dxweb enhanced');
-            set_state('wait_assignment');
             $s->on(
                 read => sub( $this, $bytes ) {
                     return unless $stream && $this == $stream;
@@ -1285,6 +1425,7 @@ sub connect_dxs() {
                         my $l = substr( $buffer, 0, $n, '' );
                         substr( $buffer, 0, 1, '' );
                         handle_line($l);
+                        return unless $stream && $this == $stream;
                     }
                 }
             );
@@ -1298,12 +1439,12 @@ sub connect_dxs() {
                         Mojo::IOLoop->remove( $p->{timer} ) if $p->{timer};
                     }
                     %pending = ();
-                    for my $id ( keys %clients ) {
-
-                   # The DXSpider authority is gone: revoke privileged PTYs now.
-                        terminal_stop( $id, 1 );
-                        $clients{$id}{authenticated} = 0;
-                        delete $clients{$id}{call};
+                    # No authorization survives loss of its authority. Release
+                    # all resources, including debug, log windows, SSH and previews.
+                    for my $id (keys %clients) {
+                        $clients{$id}{authenticated}=0;
+                        my $cl=release_client($id,'authority_lost') or next;
+                        eval { $cl->{tx}->finish(1012 => 'DXSpider connection lost') };
                     }
                     $counters{reconnects}++;
                     set_state( 'disconnected', 'DXSpider connection closed' );
@@ -1316,6 +1457,8 @@ sub connect_dxs() {
                     $this->close;
                 }
             );
+            set_state('wait_assignment');
+            send_line('A#WEB|dxweb enhanced');
         }
     );
 }
@@ -1372,8 +1515,8 @@ sub history_summary_compact($r) {
 # Overview is live supervision, not a consumer of the historical sampler.
 sub send_overview_snapshot($id) {
     my $cl = $clients{$id} or return;
-    my $valid = sub { $clients{$id} && $clients{$id} == $cl
-        && $cl->{authenticated} && ($cl->{priv} // 0) >= 9 };
+    my $generation=$cl->{generation};
+    my $valid = sub { DXWeb::Admission::session_current($clients{$id},$cl,$generation) };
     my $reply = sub ($result, $error) {
         return unless $valid->();
         my $json = encode_json({type => 'supervisor_overview_result',
@@ -1426,11 +1569,13 @@ sub send_overview_snapshot($id) {
 }
 
 sub send_history_summary( $id, $window = '15m' ) {
+    my $cl=$clients{$id} or return;
+    my $generation=$cl->{generation};
     $window = '15m' unless $window =~ /^(?:5m|15m|1h|6h|24h)$/;
     $history_store->semantic_window_async(
         window => $window,
         cb     => sub( $err, $r ) {
-            return unless $clients{$id} && $clients{$id}{authenticated};
+            return unless DXWeb::Admission::session_current($clients{$id},$cl,$generation);
             my $o =
               $err
               ? {
@@ -1839,11 +1984,15 @@ get '/software-versions.json' => sub($c) {
     $software_version_ua->get(
 "$ENV{DXWEB_CLIENT_SCHEME}://$ENV{DXWEB_CLIENT_HOST}:$DXWEB_CLIENT_PORT/software-version.json"
           => sub( $ua, $tx ) {
-            if ( $tx->result->is_success ) {
-                my $v = $tx->result->json;
+            # result() dies on transport errors (including connection refused).
+            # DXWeb is optional: always complete the deferred Admin response.
+            my $res = eval { $tx->result };
+            if ( $res && $res->is_success ) {
+                my $v = eval { $res->json };
                 $versions->{dxweb}{running} = $v->{running}
                   if ref($v) eq 'HASH'
                   && defined( $v->{running} )
+                  && !ref( $v->{running} )
                   && $v->{running} =~ /\A\d+(?:\.\d+)+\z/;
             }
             $c->res->headers->cache_control('no-store');
@@ -1877,51 +2026,41 @@ my %v040_running;
 my %v040_waiters;
 
 sub v040_cached_async( $key, $ttl, $producer, $cb ) {
-    my $now = time;
-    if ( exists $v040_cache{$key}
-        && $now - ( $v040_cache_at{$key} || 0 ) < $ttl )
-    {
-        Mojo::IOLoop->next_tick( sub { $cb->( undef, $v040_cache{$key} ) } );
+    return $cb->('history_key_invalid',undef) if length($key)>512;
+    my $now=time;
+    my $age=$now-($v040_cache_at{$key}||0);
+    my $cached=exists $v040_cache{$key};
+    if ($cached && $age<$ttl) { return $cb->(undef,$v040_cache{$key}); }
+    # Recent metrics may be served while a bounded refresh runs.
+    my $stale=$cached && $key =~ /\Ametrics:/ && $age<120;
+    $cb->(undef,$v040_cache{$key}) if $stale;
+    if ($v040_running{$key}) {
+        return if $stale;
+        my $wait=$v040_waiters{$key} ||= [];
+        return $cb->('history_busy',undef) if @$wait>=32;
+        push @$wait,$cb;
         return;
     }
-    # Metrics only: serve a recently expired view immediately while one
-    # background refresh runs. Never return stale results beyond 120 seconds
-    # from their original computation, or on the initial uncached request.
-    my $stale_limit = $key =~ /\Ametrics:/ ? 120 : 0;
-    my $age = $now - ( $v040_cache_at{$key} || 0 );
-    if ( $stale_limit && exists $v040_cache{$key}
-        && $age >= $ttl && $age < $stale_limit )
-    {
-        Mojo::IOLoop->next_tick( sub { $cb->( undef, $v040_cache{$key} ) } );
-        return if $v040_running{$key};
-        $v040_running{$key} = 1;
-        $producer->(
-            sub( $err, $result ) {
-                if ( !$err && defined $result ) {
-                    $v040_cache{$key}    = $result;
-                    $v040_cache_at{$key} = time;
-                }
-                $v040_running{$key} = 0;
-                my @w = @{ delete( $v040_waiters{$key} ) || [] };
-                $_->( $err, $result ) for @w;
-            }
-        );
-        return;
+    if (keys(%v040_running)>=4) {
+        return if $stale;
+        return $cb->('history_busy',undef);
     }
-    push @{ $v040_waiters{$key} }, $cb;
-    return if $v040_running{$key};
-    $v040_running{$key} = 1;
-    $producer->(
-        sub( $err, $result ) {
-            if ( !$err && defined $result ) {
-                $v040_cache{$key}    = $result;
-                $v040_cache_at{$key} = time;
+    push @{$v040_waiters{$key}},$cb unless $stale;
+    $v040_running{$key}=1;
+    my $done=sub($err,$result) {
+        return unless delete $v040_running{$key};
+        if (!$err && defined $result) {
+            if (!exists $v040_cache{$key} && keys(%v040_cache)>=32) {
+                my ($oldest)=sort { ($v040_cache_at{$a}||0)<=>($v040_cache_at{$b}||0) } keys %v040_cache;
+                delete $v040_cache{$oldest}; delete $v040_cache_at{$oldest};
             }
-            $v040_running{$key} = 0;
-            my @w = @{ delete( $v040_waiters{$key} ) || [] };
-            $_->( $err, $result ) for @w;
+            $v040_cache{$key}=$result; $v040_cache_at{$key}=time;
         }
-    );
+        my @w=@{delete($v040_waiters{$key})||[]};
+        $_->($err,$result) for @w;
+    };
+    my $ok=eval { $producer->($done); 1 };
+    $done->('history_launch_failed',undef) unless $ok;
 }
 
 sub v040_metrics_async( $window, $peer, $cb ) {
@@ -2002,59 +2141,25 @@ sub v040_warm_caches() {
 # Browser WebSocket handshake: reject cross-origin requests before allocating
 # a client slot. Nginx forwards the original Host header to Mojolicious.
 # Compare scheme, hostname and port, not suffixes or substring matches.
+sub websocket_peer($c) {
+    my $tx=$c->tx;
+    my $http=$tx->is_websocket ? $tx->handshake : $tx;
+    return $http->original_remote_address;
+}
 sub websocket_origin_allowed($c) {
-    my $origin = $c->req->headers->origin // '';
-    return 0 if !$origin || $origin eq 'null';
-    return 0 if $origin =~ /[\s,]/;
-    my $url = Mojo::URL->new($origin);
-    return 0 unless $url->scheme && $url->host;
-    return 0
-      if $url->userinfo
-      || $url->path->to_string ne ''
-      || defined( $url->query ) && $url->query->to_string ne ''
-      || defined( $url->fragment );
-    my $host = $c->req->headers->host // '';
-    return 0 unless $host;
-    my $expected_scheme = $c->req->is_secure ? 'https' : 'http';
-
-    # Only the trusted local reverse proxy may supply X-Forwarded-Proto.
-    my $remote = $c->tx->remote_address // '';
-    if ( $remote eq '127.0.0.1' || $remote eq '::1' ) {
-        my $forwarded = $c->req->headers->header('X-Forwarded-Proto') // '';
-        $expected_scheme = lc($forwarded) if $forwarded =~ /\Ahttps?\z/i;
-    }
-    return 0 unless lc( $url->scheme ) eq $expected_scheme;
-    my $authority = lc( $url->host );
-    $authority = "[$authority]" if $authority =~ /:/;
-    $authority .= ':' . $url->port if defined $url->port;
-
-    # Explicit default ports are equivalent to their implicit form.
-    my $expected = lc($host);
-    $authority =~ s/:443\z// if $expected_scheme eq 'https';
-    $authority =~ s/:80\z//  if $expected_scheme eq 'http';
-    $expected  =~ s/:443\z// if $expected_scheme eq 'https';
-    $expected  =~ s/:80\z//  if $expected_scheme eq 'http';
-    return $authority eq $expected;
+    my $h=$c->req->headers;
+    my $s=ws_stream($c->tx) or return 0;
+    my $handle=$s->handle or return 0;
+    my $secure=$handle->isa('IO::Socket::SSL') ? 1 : 0;
+    return DXWeb::Admission::origin_allowed($h->origin,$h->host,$secure,
+        websocket_peer($c),$h->header('X-Forwarded-Proto'),$TRUST_LOCAL_PROXY,$TRUSTED_PROXIES);
 }
 
-# Only Nginx on loopback may supply the browser address. Never trust
-# X-Forwarded-For from an arbitrary WebSocket client (or its first hop).
+# Only the immediate trusted proxy may supply the browser address. Never
+# trust X-Forwarded-For from an arbitrary WebSocket client or its first hop.
 sub websocket_client_ip($c) {
-    my $remote = $c->tx->remote_address // '';
-    $remote =~ s/^::ffff://i;
-    if ( $remote eq '127.0.0.1' || $remote eq '::1' ) {
-        my $real = $c->req->headers->header('X-Real-IP') // '';
-        if (
-               $real
-            && $real !~ /[\s,]/
-            && (   defined inet_pton( AF_INET, $real )
-                || defined inet_pton( AF_INET6, $real ) )
-          )
-        {
-            return $real;
-        }
-    }
-    return $remote;
+    return DXWeb::Admission::client_ip(websocket_peer($c),
+        $c->req->headers->header('X-Real-IP'),$TRUST_LOCAL_PROXY,$TRUSTED_PROXIES);
 }
 
 # Live Debug: per-browser bounded incremental file reader, no subprocesses.
@@ -2092,12 +2197,15 @@ sub live_debug_tick($id) {
     }
     return if $w->{paused};
     my $path = $w->{path};
-    my @st   = stat($path);
-    if ( !@st || !-f _ ) { return }
+    my @st   = lstat($path);
+    if (!@st || !-f _ || -l _ || $st[3]!=1) { return }
     if ( !$w->{fh} || $w->{inode} != $st[1] || $st[7] < $w->{offset} ) {
         my $first = !$w->{fh};
-        close $w->{fh} if $w->{fh};
-        open my $fh, '<:raw', $path or return;
+        close delete $w->{fh} if $w->{fh};
+        sysopen(my $fh,$path,Fcntl::O_RDONLY()|Fcntl::O_NONBLOCK()|Fcntl::O_NOFOLLOW()) or return;
+        my @opened=stat($fh);
+        unless (@opened && -f $fh && $opened[3]==1 && $opened[0]==$st[0] && $opened[1]==$st[1]) { close $fh; return; }
+        binmode($fh,':raw');
         $w->{fh}     = $fh;
         $w->{inode}  = $st[1];
         $w->{offset} = 0 unless $first;
@@ -2295,8 +2403,7 @@ sub log_window_start( $id, $m ) {
         chdir $DXSPIDER_ROOT or POSIX::_exit(126);
         $ENV{DXSPIDER_ROOT} = $DXSPIDER_ROOT;
         eval { POSIX::nice(10) };
-        exec { $args[0] } @args;
-        POSIX::_exit(127);
+        exec { $args[0] } @args or POSIX::_exit(127);
     }
     close $writer;
     my $flags = fcntl( $reader, F_GETFL, 0 );
@@ -2418,26 +2525,36 @@ sub terminal_default_user() {
     return scalar( getpwuid($uid) );
 }
 
+# Poll until the child is actually reaped, even after SIGKILL. A single
+# WNOHANG immediately after kill can leave a zombie. Never signal a reaped PID.
+sub terminal_terminate_child {
+    my ($pid)=@_;
+    return unless defined($pid) && $pid > 1;
+    my $r=waitpid($pid,POSIX::WNOHANG());
+    return if $r==$pid || ($r<0 && !$!{EINTR});
+    kill 'TERM',-$pid; kill 'TERM',$pid;
+    my $deadline=Time::HiRes::clock_gettime(Time::HiRes::CLOCK_MONOTONIC())+1.5;
+    my ($timer,$killed);
+    $timer=Mojo::IOLoop->recurring(0.1 => sub {
+        my $r=waitpid($pid,POSIX::WNOHANG());
+        if ($r==$pid || ($r<0 && !$!{EINTR})) {
+            Mojo::IOLoop->remove($timer);
+            return;
+        }
+        if (!$killed && Time::HiRes::clock_gettime(Time::HiRes::CLOCK_MONOTONIC()) >= $deadline) {
+            $killed=1;
+            kill 'KILL',-$pid; kill 'KILL',$pid;
+        }
+    });
+}
+
 sub terminal_stop( $id, $silent = 0 ) {
     my $session = delete $terminal_sessions{$id} or return;
     Mojo::IOLoop->remove( $session->{reaper} ) if $session->{reaper};
     Mojo::IOLoop->remove( $session->{writer} ) if $session->{writer};
     eval { Mojo::IOLoop->singleton->reactor->remove( $session->{pty} ) };
     close $session->{pty};
-    my $pid = $session->{pid};
-    if ( $pid && waitpid( $pid, POSIX::WNOHANG() ) == 0 ) {
-        kill 'TERM', -$pid;
-
-     # Escalation timer is deliberately short; do not leave SSH children behind.
-        Mojo::IOLoop->timer(
-            1.5 => sub {
-                if ( waitpid( $pid, POSIX::WNOHANG() ) == 0 ) {
-                    kill 'KILL', -$pid;
-                    waitpid( $pid, POSIX::WNOHANG() );
-                }
-            }
-        );
-    }
+    terminal_terminate_child($session->{pid});
     terminal_event( $id, 'disconnected' ) unless $silent;
 }
 
@@ -2502,7 +2619,12 @@ sub terminal_start( $id, $m ) {
             # client identity. An unprivileged service must not attempt to
             # switch to the target UID/GID or borrow its HOME/known_hosts.
             # Preserve the established root-service behavior when possible.
-            if ( $> == 0 && ( $uid != 0 || $gid != 0 ) ) {
+            if ( $> == 0 ) {
+                # Drop inherited supplementary groups before losing root.
+                $) = "$gid $gid";
+                my @groups = split /\s+/, $);
+                die "Cannot normalize SSH client groups"
+                  unless @groups && !grep { $_ != $gid } @groups;
                 POSIX::setgid($gid) == 0
                   or die "Cannot switch to Unix group $gid: $!";
                 POSIX::setuid($uid) == 0
@@ -2519,9 +2641,16 @@ sub terminal_start( $id, $m ) {
             $ENV{LOGNAME} = $client_pw[0];
             chdir($client_home) or die "chdir SSH client home: $!";
             $ENV{TERM} = 'xterm-256color';
-            delete @ENV{qw(SSH_ASKPASS SSH_ASKPASS_REQUIRE DISPLAY)};
+            delete @ENV{qw(SSH_ASKPASS SSH_ASKPASS_REQUIRE DISPLAY SSH_AUTH_SOCK SSH_AGENT_PID)};
             exec(
-                '/usr/bin/ssh', '-tt',
+                '/usr/bin/ssh', '-tt', '-F', '/dev/null',
+                '-o',           'PubkeyAuthentication=no',
+                '-o',           'HostbasedAuthentication=no',
+                '-o',           'GSSAPIAuthentication=no',
+                '-o',           'IdentityAgent=none',
+                '-o',           'ControlMaster=no',
+                '-o',           'ControlPath=none',
+                '-o',           'PreferredAuthentications=keyboard-interactive,password',
                 '-o',           'BatchMode=no',
                 '-o',           'StrictHostKeyChecking=ask',
                 '-o',           'ConnectTimeout=10',
@@ -2660,6 +2789,11 @@ websocket '/ws' => sub($c) {
         $c->render( status => 403, text => 'WebSocket origin forbidden' );
         return;
     }
+    my $ip = websocket_client_ip($c);
+    unless (length($ip)) {
+        $c->render( status => 403, text => 'WebSocket client address unavailable' );
+        return;
+    }
 
     if ( scalar( keys %clients ) >= $MAX_CLIENTS ) {
         $c->finish( 1013 => 'server busy' );
@@ -2667,6 +2801,7 @@ websocket '/ws' => sub($c) {
     }
     my $id = $next_client_id++;
     my $tx = $c->tx;
+    $tx->max_websocket_size($MAX_BROWSER_MESSAGE_BYTES);
     my $s  = ws_stream($tx);
     unless ( $s
         && $s->can('high_water_mark')
@@ -2677,8 +2812,6 @@ websocket '/ws' => sub($c) {
         return;
     }
     $s->high_water_mark($MAX_WS_MESSAGE_BYTES);
-    my $ip = websocket_client_ip($c);
-    $ip =~ s/^::ffff://i;
     unless ( $admission->connect($ip) ) {
         $c->finish( 1013 => 'per-IP connection limit' );
         return;
@@ -2731,15 +2864,29 @@ websocket '/ws' => sub($c) {
     ws_send_guarded( $id, encode_json( client_status($id) ) );
     $c->on(
         message => sub( $c, $raw ) {
-            if ( length($raw) > $MAX_BROWSER_MESSAGE_BYTES ) {
+            return unless $clients{$id} && !$clients{$id}{closing};
+            my $octets = eval { Encode::encode('UTF-8', $raw,
+                Encode::FB_CROAK() | Encode::LEAVE_SRC()) };
+            if ($@ || !defined $octets) {
+                $c->finish(1007 => 'invalid message encoding');
+                return;
+            }
+            if ( length($octets) > $MAX_BROWSER_MESSAGE_BYTES ) {
                 $counters{ws_dropped}++;
                 $c->finish( 1009 => 'message too large' );
                 return;
             }
             my $m;
-            eval { $m = decode_json $raw };
-            return if $@ || ref $m ne 'HASH';
-            my $t = lc( $m->{type} // '' );
+            eval { $m = decode_json $octets };
+            if ($@ || ref $m ne 'HASH') {
+                $c->finish(1007 => 'invalid JSON message');
+                return;
+            }
+            if (!defined($m->{type}) || ref($m->{type}) || $m->{type} !~ /\A[a-zA-Z_]{1,64}\z/) {
+                $c->finish(1007 => 'invalid message type');
+                return;
+            }
+            my $t = lc($m->{type});
             if (operator_idle_expired($clients{$id}, 'dxweb_admin')) {
                 $c->finish(1008 => 'operator idle timeout');
                 return;
@@ -2853,8 +3000,13 @@ websocket '/ws' => sub($c) {
             if ( $t eq 'logout' ) {
                 return unless $clients{$id}{authenticated};
 
-                # Do not retain an interactive Unix shell during logout.
+                # No privileged local resource survives logout initiation.
+                cancel_history_job($clients{$id});
                 terminal_stop( $id, 1 );
+                live_debug_stop($id);
+                log_window_stop_all($id);
+                clear_response_retries($clients{$id});
+                delete @{$clients{$id}}{qw(history_preview history_preview_request)};
 
                 # Do not queue duplicate logout operations for this connection.
                 return if grep {
@@ -2862,7 +3014,8 @@ websocket '/ws' => sub($c) {
                       && $_->{client} == $id
                       && ( $_->{action} // '' ) eq 'logout'
                 } values %pending;
-                dxs_request(
+                $clients{$id}{logout_pending}=1;
+                my $rid=dxs_request(
                     $id, 'logout',
                     {
                         type       => 'user_del',
@@ -2870,6 +3023,10 @@ websocket '/ws' => sub($c) {
                         generation => $clients{$id}{generation}
                     }
                 );
+                unless (defined $rid) {
+                    my $cl=release_client($id,'logout_unavailable');
+                    eval { $cl->{tx}->finish(1011 => 'logout unavailable') } if $cl;
+                }
                 return;
             }
             return unless $clients{$id}{authenticated};
@@ -2882,6 +3039,8 @@ websocket '/ws' => sub($c) {
             } values %pending;
             my $read_only = $t =~
 /^(?:reg_pending|reg_history|reg_search|supervisor_overview|supervisor_history|history_metrics|history_timeline|supervisor_system|supervisor_(?:status|connections|traffic|web|rbn|self_health|topology))$/;
+            my $owner=$clients{$id};
+            my $owner_generation=$owner->{generation};
             my $required_priv = 9;
             if ( ( $clients{$id}{priv} // 0 ) < $required_priv ) {
                 ws_send_guarded(
@@ -3012,10 +3171,7 @@ websocket '/ws' => sub($c) {
                     ( $m->{peer} // '' ),
                     sub {
                         my ( $err, $result ) = @_;
-                        return
-                             unless $clients{$id}
-                          && $clients{$id}{authenticated}
-                          && ( $clients{$id}{priv} // 0 ) >= 9;
+                        return unless DXWeb::Admission::session_current($clients{$id},$owner,$owner_generation);
                         my $o =
                           $err
                           ? {
@@ -3047,10 +3203,7 @@ websocket '/ws' => sub($c) {
                     $window,
                     sub {
                         my ( $err, $result ) = @_;
-                        return
-                             unless $clients{$id}
-                          && $clients{$id}{authenticated}
-                          && ( $clients{$id}{priv} // 0 ) >= 9;
+                        return unless DXWeb::Admission::session_current($clients{$id},$owner,$owner_generation);
                         my $o =
                           $err
                           ? {
@@ -3080,10 +3233,17 @@ websocket '/ws' => sub($c) {
                 maintenance_update_action( $id, lc( $m->{action} // '' ) );
                 return;
             }
+            if ( $t eq 'maintenance_history_cancel' ) {
+                # The job is stored on the exact owning browser object, not
+                # on the callsign. A different SYSOP cannot cancel this job.
+                my $ok=cancel_history_job($clients{$id});
+                ws_send_guarded($id,encode_json({type=>'maintenance_history_cancel_result',status=>$ok?'ok':'error',error=>$ok?undef:'no_owned_job'}));
+                return;
+            }
             if ( $t eq 'maintenance_history_action' ) {
                 my $action = lc( $m->{action} // '' );
                 my $ids    = $m->{ids};
-                if ($maintenance_action_inflight) {
+                if (maintenance_busy()) {
                     ws_send_guarded(
                         $id,
                         encode_json(
@@ -3114,16 +3274,15 @@ websocket '/ws' => sub($c) {
                     return;
                 }
                 $maintenance_action_inflight = 1;
-                $history_store->history_maintenance_action_async(
+                my $started=eval {
+                my $cancel=$history_store->history_maintenance_action_async(
                     action => $action,
                     ids    => $ids,
                     cb     => sub {
                         my ( $err, $result ) = @_;
                         $maintenance_action_inflight = 0;
-                        return
-                             unless $clients{$id}
-                          && $clients{$id}{authenticated}
-                          && ( $clients{$id}{priv} // 0 ) >= 9;
+                        delete $owner->{history_job_cancel};
+                        return unless DXWeb::Admission::session_current($clients{$id},$owner,$owner_generation);
                         my $o =
                           $err
                           ? {
@@ -3147,20 +3306,58 @@ websocket '/ws' => sub($c) {
                         ws_send_guarded( $id, $j );
                     }
                 );
+                $owner->{history_job_cancel}=$cancel if ref($cancel) eq 'CODE';
+                1;
+                };
+                unless ($started) {
+                    $maintenance_action_inflight=0;
+                    delete $owner->{history_job_cancel};
+                    ws_send_guarded($id,encode_json({type=>'maintenance_history_action_result',status=>'error',error=>'history_launch_failed'}));
+                }
                 return;
             }
             if ($t eq 'history_limit_preview' || $t eq 'history_limit_apply') {
-                unless (($clients{$id}{priv} // 0) >= 9) {return}
+                my $cl = $clients{$id};
+                return unless $cl && $cl->{authenticated} && ($cl->{priv}//0)>=9 && defined $cl->{generation};
                 my $action=$t;
+                my $gen=$cl->{generation};
                 my $cb=sub {
                     my ($err,$r)=@_;
-                    return unless $clients{$id} && $clients{$id}{authenticated} && ($clients{$id}{priv}//0)>=9;
+                    return unless $clients{$id} && $clients{$id} == $cl && $cl->{authenticated}
+                        && !$cl->{logout_pending} && ($cl->{priv}//0)>=9 && defined $cl->{generation} && $cl->{generation} eq $gen;
                     ws_send_response($id,encode_json({type=>$action.'_result',status=>$err?'error':'ok',error=>$err,result=>$r}));
                 };
                 if ($t eq 'history_limit_preview') {
-                    $history_store->limit_preview_async($m->{limit},$cb);
+                    delete $cl->{history_preview};
+                    my $token = $request_id++;
+                    $cl->{history_preview_request}=$token;
+                    $history_store->limit_preview_async($m->{limit},sub {
+                        my ($err,$r)=@_;
+                        return unless $clients{$id} && $clients{$id} == $cl && $cl->{authenticated}
+                            && !$cl->{logout_pending} && ($cl->{priv}//0)>=9 && defined $cl->{generation} && $cl->{generation} eq $gen
+                            && ($cl->{history_preview_request}//0)==$token;
+                        if (!$err && ref($r) eq 'HASH') {
+                            $cl->{history_preview}={token=>$token,limit=>$r->{limit},expected_count=>$r->{current},generation=>$gen,expires=>time+120};
+                            $r->{token}=$token;
+                        }
+                        $cb->($err,$r);
+                    });
                 } else {
-                    $history_store->limit_apply_async($m->{limit},$m->{expected_count},$cb);
+                    delete $cl->{history_preview_request};
+                    unless (history_preview_take($cl,$m,time)) {
+                        $cb->('history_preview_required',undef);
+                        return;
+                    }
+                    if (maintenance_busy()) { $cb->('maintenance_action_busy',undef); return; }
+                    $maintenance_limit_inflight=1;
+                    my $ok=eval {
+                        $history_store->limit_apply_async($m->{limit},$m->{expected_count},sub {
+                            $maintenance_limit_inflight=0;
+                            $cb->(@_);
+                        });
+                        1;
+                    };
+                    unless ($ok) { $maintenance_limit_inflight=0; $cb->('history_apply_failed',undef); }
                 }
                 return;
             }
@@ -3169,10 +3366,7 @@ websocket '/ws' => sub($c) {
                     $m->{history_path},
                     sub {
                         my ( $err, $result ) = @_;
-                        return
-                             unless $clients{$id}
-                          && $clients{$id}{authenticated}
-                          && ( $clients{$id}{priv} // 0 ) >= 9;
+                        return unless DXWeb::Admission::session_current($clients{$id},$owner,$owner_generation);
                         if ( !$err && ref($result) eq 'HASH' ) {
                             $result->{system} = local_system_snapshot();
                         }

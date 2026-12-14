@@ -428,6 +428,315 @@ This command will create one or more new users. None of the fields
 like name, qth etc will be filled in. It is just a new entry in the user
 database to which one can add more stuff like SET/PASSWORD or by SPOOF.
 
+=== 9^CRON^Scheduling automatic tasks in DXSpider
+DXCron is the internal task scheduler in DXSpider. It can execute
+cluster commands, maintain connections, check for the presence of
+stations, run external programs and use Perl functions.
+
+It operates independently of the operating system's cron service.
+
+CONFIGURATION FILES
+-------------------
+
+/spider/cmd/crontab        Standard DXSpider tasks.
+/spider/local_cmd/crontab  Tasks customised by the SYSOP.
+
+Tasks from both files are combined. Only the local file should
+be edited.
+
+DXSpider checks existing files for changes at minute boundaries.
+There is no need to restart the node after editing them.
+To remove tasks, edit the file rather than deleting it.
+Blank lines and lines beginning with # are ignored.
+
+SYNTAX
+------
+
+Each task consists of five time fields followed by a Perl expression.
+
+  Minute  Hour  Day   Month  Weekday  Perl expression
+  ------  ----  ---   -----  -------  ---------------
+   0-59   0-23  1-31  1-12     0-6    action
+
+The days of the week are:
+
+  0  Sunday
+  1  Monday
+  2  Tuesday
+  3  Wednesday
+  4  Thursday
+  5  Friday
+  6  Saturday
+
+All time fields must match before a task is executed, including
+both the day of the month and the day of the week (AND).
+
+TIME EXPRESSIONS
+----------------
+
+  *              Any value.
+  5              A specific value.
+  1,5,10         A list of values.
+  10-20          An inclusive range of values.
+  */5            Steps of five units.
+  10-30/5        Steps within a range.
+  0,15-45/10     A combination of values, ranges and steps.
+
+Steps must be positive integers. They start at the minimum value
+of the field or the specified range, not from the time the node
+was started. Steps are supported in all five fields.
+
+Month names, weekday names and special expressions such as
+@reboot, @daily and @hourly are not supported.
+
+SCHEDULING EXAMPLES
+-------------------
+
+  * * * * *         Every minute.
+  */5 * * * *       Every 5 minutes.
+  */15 * * * *      Every 15 minutes.
+  0 * * * *         Every hour.
+  0 */2 * * *       Every 2 hours.
+  0 0 * * *         Every day at midnight.
+  30 2 * * 3        Wednesdays at 02:30.
+  0 8 * * 1-5       Monday to Friday at 08:00.
+  0 8 * * 0,6       Saturdays and Sundays at 08:00.
+  0 0 1 * *         First day of every month.
+  0 0 1 1 *         First day of every year.
+  10-30/5 * * * *   At minutes 10, 15, 20, 25 and 30.
+  */5 8-20 * * *    Every 5 minutes from 08:00 to 20:55.
+  */10 8-18 * * 1-5 Every 10 minutes, Mon-Fri, 08:00-18:50.
+  0 12 * 6-8 *      At 12:00 from June to August.
+  0 0 1 */3 *       On 1 January, April, July and October.
+  0 12 1 * 1        First day of the month, if it is Monday.
+
+TIME ZONE
+---------
+
+DXCron uses UTC by default.
+
+  LOCALE=UTC         Use UTC.
+  LOCALE=LOCAL       Use the server's local time.
+
+This setting applies to all scheduled tasks. If several declarations
+exist, the last one read takes precedence.
+UTC is recommended to avoid daylight saving time ambiguities.
+
+AVAILABLE FUNCTIONS
+-------------------
+
+run_cmd("command")
+
+  Executes a DXSpider command using the node's own callsign.
+  Its output is logged when cron debugging is enabled.
+
+    run_cmd("show/cluster")
+    run_cmd("load/badip")
+    run_cmd("load/badwords")
+    run_cmd("export_users")
+
+spawn("command")
+
+  Runs an external program in a subprocess without waiting for it
+  to finish within the main cron task. It runs with DXSpider's
+  permissions. Standard output is logged when cron debugging is on.
+
+    spawn("df -h")
+    spawn("perl /spider/local/maintenance.pl")
+
+spawn_cmd("command")
+
+  Runs a DXSpider command in a subprocess.
+
+    spawn_cmd("show/dxstats")
+
+  Do not use this to change the in-memory state of the main process:
+  the subprocess has its own memory.
+
+connected("callsign")
+
+  Checks whether the specified callsign is directly connected to the
+  local node. Include the SSID if present.
+
+    connected("EA3CV-2")
+
+start_connect("callsign")
+
+  Starts a connection using DXSpider's normal connection mechanism.
+
+    start_connect("EA3CV-2")
+
+disconnect("callsign")
+
+  Disconnects a locally connected station or node.
+
+    disconnect("EA3CV-2")
+
+present("callsign")
+
+  Checks whether the exact callsign is present in the routing tables,
+  even if it is not directly connected to the local node.
+
+    present("EA3CV-5")
+
+presentish("callsign")
+
+  Checks for the base callsign, including its variants with SSIDs 1-15.
+
+    presentish("EA3CV")
+
+present_on("callsign", "node")
+
+  Checks whether the exact callsign appears as a user of the given node.
+
+    present_on("EA3CV-5", "GB7DJK")
+
+presentish_on("callsign", "node")
+
+  Checks for a user of the given node whose callsign begins with the
+  supplied string. This prefix match may also find other callsigns
+  beginning with the same sequence.
+
+    presentish_on("EA3CV", "GB7DJK")
+
+last_connect("callsign")
+
+  Returns the last recorded connection time as a Unix timestamp
+  (seconds since 1 January 1970). If locally connected, it returns
+  the current time. If the callsign is unknown, it returns zero.
+
+    last_connect("EA3CV-2")
+
+rcmd("node", "command")
+
+  Sends a remote command to another node using RCMD. The node must
+  be known in the routing tables and have version information.
+  Execution is subject to authorisation by the receiving node.
+
+    rcmd("EA3CV-2", "show/cluster")
+
+PERL EXPRESSIONS
+----------------
+
+Each task's action is a Perl expression. Conditions, logical operators,
+variables and functions may be used.
+
+  if        Execute if the condition is true.
+  unless    Execute if the condition is false.
+  &&        Logical AND.
+  ||        Logical OR.
+  !         Logical NOT.
+  ;         Statement separator.
+
+Some available variables:
+
+  $main::mycall     Callsign of the local node.
+  $main::systime    Current DXSpider time.
+  $main::root       DXSpider root directory.
+  $main::version    DXSpider version.
+
+Some utility functions:
+
+  cldate()          Current UTC date.
+  ztime()           UTC time.
+  cldatetime()      Current UTC date and time.
+
+Functions from other Perl modules available within DXSpider may also
+be called.
+
+PRACTICAL EXAMPLES
+------------------
+
+Maintain a connection by checking its status every five minutes:
+
+  */5 * * * * start_connect("EA3CV-2") unless connected("EA3CV-2")
+
+Connect to an alternate node when the primary node is not connected:
+
+  */5 * * * * start_connect("EA3CV-3") unless connected("EA3CV-2")
+
+This condition checks only the primary node.
+
+Disconnect a node every day at midnight:
+
+  0 0 * * * disconnect("EA3CV-2") if connected("EA3CV-2")
+
+Reload the BADIP list every fifteen minutes:
+
+  */15 * * * * run_cmd("load/badip")
+
+Reload the BadWords lists every hour:
+
+  0 * * * * run_cmd("load/badwords")
+
+Export the user database weekly:
+
+  30 2 * * 3 run_cmd("export_users")
+
+Run an external program every day at 04:00:
+
+  0 4 * * * spawn("perl /spider/local/maintenance.pl")
+
+The program must exist and have the necessary permissions.
+
+Run a remote command every thirty minutes:
+
+  */30 * * * * rcmd("EA3CV-2", "show/cluster")
+
+Run several commands in succession:
+
+  0 4 * * * run_cmd("load/badip"); run_cmd("load/badwords")
+
+Call an internal DXSpider function directly:
+
+  2 0 * * * DXDebug::dbgclean()
+
+Each task must be written on a single physical line in the file.
+
+DIAGNOSTICS
+-----------
+
+To enable scheduler debugging:
+
+  set/debug cron
+
+This shows file reading, task registration, command execution and
+any errors encountered.
+
+To disable debugging:
+
+  unset/debug cron
+
+To display the active debugging levels:
+
+  show/debug
+
+IMPORTANT CONSIDERATIONS
+------------------------
+
+Perl expressions run in the main DXSpider process, except for work
+explicitly delegated to subprocesses. A slow or blocking task can
+affect the entire node. Use spawn() for external programs that may
+take a considerable time to run. Do not use sleep() or long-running
+blocking operations in the main process.
+
+The scheduler has a resolution of one minute. Tasks due in the same
+minute are invoked in load order: standard tasks first, then local
+tasks. Tasks missed while the node is stopped are not recovered at
+startup. DXCron does not prevent successive subprocess executions
+from overlapping.
+Check that a task is not already in the standard crontab before
+adding it. Only authorised administrators should edit crontab files.
+
+See also:
+
+  SET/DEBUG
+  UNSET/DEBUG
+  SHOW/DEBUG
+  CONNECT
+  DISCONNECT
+  RCMD
+
 === 9^DELETE/USDB <callsign> ...^Delete this user from the US State Database
 This command will completely remove a one or more callsigns
 from the US States database.
@@ -1079,8 +1388,8 @@ You can edit the badip.* files manually in local_data or (for instance)
 obtain some bad IP addresses from the web to replace badip.base for TOR
 IP addresses (this filename may change).
 
-There is (currently) no UNSET/BADIP command so you will need to edit
-the badip.local file to remove IP addresses.
+Use UNSET/BADIP to remove addresses from badip.local, or specify the
+same suffix as SET/BADIP (for example: unset/badip global 192.0.2.10).
 
 After modification, you can reload the database with:
 
@@ -1870,12 +2179,28 @@ allows you to see them again. This is the default.
 
 === 5^SET/ARCLUSTER <call> [<call>..]^Make the callsign an AR-Cluster node
 
-=== 6^SET/BADDX <call>..^Stop callsigns in a dx spot being propagated
+=== 6^SET/BADDX [global] <call>..^Stop callsigns in a dx spot being propagated
 === 6^UNSET/BADDX <call>..^Propagate a dx spot with this callsign again
 Setting a word as 'baddx' will prevent spots with that word in the
 'spotted' field (as in: DX 14001.1 FR0G)of a DX spot from going any
 further. They will not be displayed and they will not be sent onto
 other nodes.
+
+There are two ways to use SET:
+
+  set/baddx XX2YYY
+    Adds the entry to local_data/baddx.local (normal use).
+
+  set/baddx global XX2YYY
+    Adds the entry to local_data/baddx.global.
+
+The optional word global is reserved and must be the first argument
+(upper or lower case). One or more entries may follow it. The .global
+file is created if necessary; existing entries are retained and no
+duplicate is added to that file. An entry already in another list file
+can also be added to .global without removing it from the other file.
+This changes the local .global file only; it does not publish it.
+The active list is updated automatically.
 
 The word must be written in full, no wild cards are allowed eg:-
 
@@ -1885,18 +2210,54 @@ To allow a word again, use the following command ...
 
   unset/baddx VIDEO
 
-=== 6^SET/BADIP <ip address>..^Stop logins and spots with this IP address
-This command will prevent logins to this node from this IP address.
-It will also drop spots (PC61) from this address thus preventing them
-from being propagated.
+=== 6^SET/BADIP [global|suffix] <IP|IP-IP|IP/prefix>..^Stop logins and spots with these IP addresses
+This command prevents logins to this node from the specified IP addresses.
+It also drops PC61 spots from these addresses.
 
-  set/badip 217.61.58.23
+  set/badip 192.0.2.10
+    Adds the address to local_data/badip.local (default).
 
-=== 6^SET/BADNODE <call>..^Stop spots from this node being propagated
+  set/badip global 192.0.2.10
+    Adds the address to local_data/badip.global.
+
+The optional suffix is the first argument, before the addresses.
+Use global (lower case) to select badip.global; other suffixes are also
+allowed. The selected file is created if needed. Entries already fully
+covered by that file are not added again. Existing entries are retained.
+The active IP list is reloaded automatically after each successful addition.
+This only modifies the local file; it does not publish it.
+
+IPv4 and IPv6 addresses, address ranges and CIDR prefixes are accepted.
+Multiple entries may be separated by spaces or commas, for example:
+
+  set/badip global 192.0.2.10 198.51.100.0/24 2001:db8::1
+  set/badip global 203.0.113.10-203.0.113.20
+
+To remove an address from the same file, use:
+
+  unset/badip global 192.0.2.10
+
+=== 6^SET/BADNODE [global] <call>..^Stop spots from this node being propagated
 === 6^UNSET/BADNODE <call>..^Allow spots from this node again
 Setting a callsign as a 'badnode' will prevent spots from that node 
 going any further. They will not be displayed and they will not be 
 sent onto other nodes.
+
+There are two ways to use SET:
+
+  set/badnode XX2YYY-1
+    Adds the entry to local_data/badnode.local (normal use).
+
+  set/badnode global XX2YYY-1
+    Adds the entry to local_data/badnode.global.
+
+The optional word global is reserved and must be the first argument
+(upper or lower case). One or more entries may follow it. The .global
+file is created if necessary; existing entries are retained and no
+duplicate is added to that file. An entry already in another list file
+can also be added to .global without removing it from the other file.
+This changes the local .global file only; it does not publish it.
+The active list is updated automatically.
 
 The call must be a full eg:-
 
@@ -1911,11 +2272,27 @@ will allow spots from him again.
 
 Use with extreme care. This command may well be superceeded by FILTERing.
 
-=== 6^SET/BADSPOTTER <call>..^Stop spots from this callsign being propagated
+=== 6^SET/BADSPOTTER [global] <call>..^Stop spots from this callsign being propagated
 === 6^UNSET/BADSPOTTER <call>..^Allow spots from this callsign again
 Setting a callsign as a 'badspotter' will prevent spots from this callsign 
 going any further. They will not be displayed and they will not be 
 sent onto other nodes.
+
+There are two ways to use SET:
+
+  set/badspotter XX2YYY
+    Adds the entry to local_data/badspotter.local (normal use).
+
+  set/badspotter global XX2YYY
+    Adds the entry to local_data/badspotter.global.
+
+The optional word global is reserved and must be the first argument
+(upper or lower case). One or more entries may follow it. The .global
+file is created if necessary; existing entries are retained and no
+duplicate is added to that file. An entry already in another list file
+can also be added to .global without removing it from the other file.
+This changes the local .global file only; it does not publish it.
+The active list is updated automatically.
 
 The call must be written in full, no wild cards are allowed eg:-
 
@@ -1935,11 +2312,28 @@ Use with extreme care. This command may well be superceded by FILTERing.
 This command will also stop TALK and ANNOUNCE/FULL from any user marked
 as a BADSPOTTER.
 
-=== 6^SET/BADWORD <word>..^Stop things like this word being propagated
+=== 6^SET/BADWORD [global] <word>..^Stop things like this word being propagated
 Setting a word as a 'badword' will prevent things like spots,
 announces or talks with this word in the the text part from going any
 further. They will not be displayed and they will not be sent onto
 other nodes.
+
+There are two ways to use SET:
+
+  set/badword TESTWORD
+    Adds the entry to local_data/badword.new (normal use).
+
+  set/badword global TESTWORD
+    Adds the entry to local_data/badword.global.
+
+The optional word global is reserved and must be the first argument
+(upper or lower case). One or more entries may follow it. The .global
+file is created if necessary; existing entries are retained and no
+duplicate is added to that file. An entry already in another list file
+can also be added to .global without removing it from the other file.
+This changes the local .global file only; it does not publish it.
+The active list is updated automatically when the reload completes.
+Check completion with show/badword status.
 
 This has changed its meaning from the master release. All words entered
 are reduced to the minimum regex that will match words starting like
@@ -2468,30 +2862,52 @@ latter in more important to you with, for example, FT4/8 spots).
 === 0^SHOW/ANNOUNCE [<n>][<from>-<to>][<call>] ...^Show log of announces
 Show announcements that have come in.
 
-=== 1^SHOW/BADDX^Show all the bad dx calls in the system
-Display all the bad dx callsigns in the system, see SET/BADDX
-for more information.
+=== 6^SHOW/BADDX [<string>]^Show active bad DX callsigns
+Without an argument, list all active entries in alphabetical order.
+With <string>, search for a literal substring, ignoring case.
+The stored timestamps are shown in UTC. Long output uses the normal
+DXSpider pager: press Enter to continue or A to abort (SET/PAGE 0
+disables paging). See SET/BADDX for more information.
 
-=== 1^SHOW/BADNODE^Show all the bad nodes in the system
-Display all the bad node callsigns in the system, see SET/BADNODE
-for more information.
+  SH/BADDX
+  SH/BADDX EA3
 
-=== 1^SHOW/BADSPOTTER^Show all the bad spotters in the system
-Display all the bad spotter's callsigns in the system, see SET/BADSPOTTER
-for more information.
+=== 6^SHOW/BADNODE [<string>]^Show active bad nodes
+Without an argument, list all active entries in alphabetical order.
+With <string>, search for a literal substring, ignoring case.
+The stored timestamps are shown in UTC. Long output uses the normal
+DXSpider pager: press Enter to continue or A to abort (SET/PAGE 0
+disables paging). See SET/BADNODE for more information.
 
-=== 6^SHOW/BADWORD^Show all the bad words in the system
-=== 6^SHOW/BADWORD full^Show all badwords with their Regex
-=== 6^SHOW/BADWORD <word> ...^Show all badwords with their Regex
-Display all the bad words in the system, see SET/BADWORD
-for more information.
+  SH/BADNODE
+  SH/BADNODE EA3
 
-The first form shows all the base words that are stored in a simple list.
+=== 6^SHOW/BADSPOTTER [<string>]^Show active bad spotters
+Without an argument, list all active entries in alphabetical order.
+With <string>, search for a literal substring, ignoring case.
+The stored timestamps are shown in UTC. Long output uses the normal
+DXSpider pager: press Enter to continue or A to abort (SET/PAGE 0
+disables paging). See SET/BADSPOTTER for more information.
 
-The second form list all words with their associated perl regex.
+  SH/BADSPOTTER
+  SH/BADSPOTTER EA3
 
-The third form shows just the regexes for the words asked for. If no
-answer for a word is given then it is not defined.
+=== 6^SHOW/BADWORD [<string>]^Show active badword rules
+=== 6^SHOW/BADWORD LIST [<page>]^Show active badword rules
+=== 6^SHOW/BADWORD FIND <string>^Show active badword rules
+=== 6^SHOW/BADWORD TEST <text>^Show active badword rules
+Without an argument (or with LIST), show all active rules alphabetically.
+LIST <page> selects 100 rules per numbered page.
+A plain <string> searches the rule names by literal substring, ignoring
+case, and also shows the text matching diagnostic for compatibility.
+FIND <string> shows only literal matches; use it for reserved keywords.
+TEST <text> shows only the text matching diagnostic.
+Long output uses the normal DXSpider pager:
+press Enter to continue or A to abort (SET/PAGE 0 disables paging).
+See SET/BADWORD for more information.
+
+  SH/BADWORD
+  SH/BADWORD FIND ABC
 
 === 0^SHOW/BANDS [band|region names]^Show the list of bands and regions
 Display the bands and regions (collections of bands) known to

@@ -25,8 +25,10 @@ if ($self->priv < 9) {
 for (@args) {
 	my $call = uc $_;
 	if ($ref = DXUser::get_current($call)) {
-		$ref->unset_passwd;
-		$ref->put();
+		my ($saved, $changed) = $ref->change_password(undef);
+		unless ($saved) { push @out, "Password update failed for $call"; next; }
+		Web::revoke_password_session($ref->call, $self)
+			if $changed && defined &Web::revoke_password_session;
 		push @out, $self->msg("passwordu", $call);
 		Log('DXCommand', $self->call . " unset password for $call");
 	} else {

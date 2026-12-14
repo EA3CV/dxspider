@@ -1,0 +1,418 @@
+DXSpider - El fichero badw_regex
+==============================================================================
+Guía para SYSOPs: creación y mantenimiento de reglas legacy de palabras vetadas
+Aplicable a BadWords.pm 0.38
+
+1. FINALIDAD
+------------------------------------------------------------------------------
+
+DXSpider admite dos familias de reglas de palabras vetadas. La familia
+principal badword detecta palabras completas y las deformaciones admitidas,
+incluidas ciertas sustituciones de letras por números, sujetas a sus
+protecciones contra falsos positivos. La familia badw_regex proporciona
+compatibilidad con el comportamiento original de mojo: raíces literales,
+caracteres repetidos, separadores intermedios y coincidencias sin exigir un
+límite de palabra al final.
+
+Utiliza badw_regex para raíces y expresiones ofensivas cuidadosamente
+seleccionadas, cuyas variantes no puedan cubrirse cómodamente mediante
+reglas de palabras completas. No sustituye a la familia principal badword.
+
+2. UBICACIÓN Y FORMATO DEL FICHERO
+------------------------------------------------------------------------------
+
+El fichero legacy principal es:
+
+    /spider/local_data/badw_regex
+
+Se pueden mantener listas adicionales en el mismo directorio, por ejemplo:
+
+    badw_regex.en
+    badw_regex.es
+    badw_regex.de
+    badw_regex.fr
+    badw_regex.local
+
+Estos nombres son ejemplos, no nombres obligatorios por idioma. Todos los
+ficheros activos badw_regex y badw_regex.* se combinan en el conjunto de
+reglas legacy. Deben ser ficheros regulares, no enlaces simbólicos.
+
+Utiliza texto plano, preferiblemente ASCII, con una entrada literal por
+línea. Se recomiendan las mayúsculas para facilitar la lectura; el cargador
+convierte a mayúsculas las entradas en minúsculas. Se ignoran las líneas
+vacías y las que comienzan por #, incluidos los comentarios con sangría.
+
+Ejemplo de fichero:
+
+    # English
+    ASSHOLE
+    MOTHERFUCK
+    FUCKOFF
+
+    # Spanish
+    GILIPOLL
+    HIJODEPUT
+
+    # Italian
+    VAFFANCUL
+
+El orden de las entradas no es significativo. Las entradas duplicadas se
+unifican. Los espacios y tabuladores separan entradas independientes.
+No pongas comentarios después de una entrada: las propias palabras del
+comentario podrían convertirse en reglas activas.
+
+Por ejemplo, la siguiente línea es INCORRECTA:
+
+    HIJO DE PUTA
+
+Crea tres reglas independientes: HIJO, DE y PUTA. Una regla como DE podría
+coincidir con muchas palabras corrientes. Escribe HIJODEPUT si lo que
+pretendes es detectar la expresión completa, incluidos sus sufijos comunes.
+
+El cargador legacy admite entradas literales con signos de puntuación,
+pero las raíces formadas únicamente por letras suelen ser más fáciles de
+entender, probar y mantener. Utiliza ASCII siempre que sea posible.
+El motor legacy no elimina tildes ni aplica el tratamiento de codificación
+y caracteres no ASCII del motor principal. Las coincidencias no ASCII
+pueden depender de la representación en bytes o caracteres de la entrada.
+
+3. CÓMO SE APLICA UNA ENTRADA
+------------------------------------------------------------------------------
+
+Una entrada describe una secuencia de caracteres literales. El motor
+legacy reproduce la semántica de coincidencias del mojo original:
+
+    a) No distingue mayúsculas de minúsculas, mediante la conversión
+       a mayúsculas.
+    b) Se exige un límite de palabra al inicio de la coincidencia.
+    c) Cada carácter de la regla, excepto el último, puede aparecer
+       una o más veces.
+    d) Entre caracteres sucesivos de la regla puede haber cero o más
+       caracteres de espacio en blanco o caracteres que no sean de palabra.
+    e) No se exige un límite de palabra después del último carácter.
+
+Los caracteres de palabra incluyen letras, dígitos y el guion bajo, según
+la clase de caracteres de palabra de Perl aplicable a la entrada. Los
+espacios, guiones, puntos y muchos otros signos de puntuación no son
+caracteres de palabra. El guion bajo no es un separador que pueda ignorarse
+libremente.
+
+Para una raíz alfabética típica, el límite inicial impide que la
+coincidencia comience en medio de una palabra existente. La ausencia de
+límite final permite que haya caracteres adicionales después de la raíz.
+
+Cada carácter literal especificado en una regla debe estar presente.
+Los caracteres repetidos en la regla son significativos: ASSHOLE requiere
+al menos dos posiciones S consecutivas, posiblemente con separadores
+permitidos entre ellas. ASHOLE no coincide con esa regla.
+
+El último carácter de la regla coincide una sola vez. No es necesario
+consumir los caracteres adicionales posteriores. Por tanto, el diagnóstico
+muestra el fragmento coincidente, no necesariamente toda la palabra ofensiva.
+
+4. EJEMPLOS DE COINCIDENCIAS
+------------------------------------------------------------------------------
+
+Los siguientes ejemplos presuponen que la regla legacy indicada está
+activa y que ninguna regla principal coincide antes con el texto.
+
+Regla: GILIPOLL
+
+    Entrada               Resultado  Motivo
+    --------------------  ---------  ---------------------------------------
+    GILIPOLL              Sí         Raíz literal
+    gilipollas            Sí         Minúsculas y sufijo
+    GILIPOLLECES          Sí         Sufijo distinto
+    GILI-POLLAS           Sí         Guion entre letras
+    GILI POLLAS           Sí         Espacio entre letras
+    G.I.L.I.P.O.L.L.A.S   Sí         Puntos entre letras
+    GGGILIPOLLAS          Sí         Primer carácter repetido
+    GILIPOLLLAS           Sí         Carácter repetido y sufijo
+    XGILIPOLLAS           No         Sin límite inicial de palabra
+    GILI_POLLAS           No         El guion bajo es carácter de palabra
+    G1LIPOLLAS            No         Sin sustitución numérica
+    GILIP0LLAS            No         Sin sustitución numérica
+
+Regla: MOTHERFUCK
+
+    Entrada               Resultado
+    --------------------  ---------
+    MOTHERFUCKER          Sí
+    MOTHERFUCKERS         Sí
+    MOTHER FUCKER         Sí
+    MOTHER-FUCKER         Sí
+    M0THERFUCKER          No
+
+Regla: HIJODEPUT
+
+    Entrada               Resultado
+    --------------------  ---------
+    HIJO DE PUTA          Sí
+    HIJODEPUTA            Sí
+    HIJO-DE-PUTA          Sí
+    HIIJO DE PUUTA        Sí
+    HIJOS DE PUTA         No
+
+El último ejemplo contiene un carácter de palabra adicional (S) dentro
+de la raíz. El motor legacy no omite automáticamente letras arbitrarias
+ni aplica reglas gramaticales, reducción a raíces o corrección ortográfica.
+
+5. NO SON EXPRESIONES REGULARES DEFINIDAS POR EL USUARIO
+------------------------------------------------------------------------------
+
+A pesar de su nombre histórico, badw_regex no es un fichero de expresiones
+regulares arbitrarias. Cada carácter de una entrada se trata literalmente.
+La flexibilidad de las coincidencias la proporciona el propio motor.
+
+Por ejemplo, NO utilices las siguientes entradas como sintaxis regex:
+
+    ^FUCK
+    .*FUCK.*
+    FUCK(ER|ING)
+    FUCK*
+    F[U0]CK
+
+El acento circunflejo, los puntos, asteriscos, paréntesis, la barra vertical
+y los corchetes no tienen significado de operador regex en estas entradas.
+Los signos de puntuación pasarían a formar parte de la secuencia literal
+exigida, sujetos al mismo algoritmo y a los mismos límites de palabra.
+
+Si las variantes deseadas son FUCKER y FUCKING, escribe raíces literales
+separadas, o elige una raíz común solo después de revisar el riesgo de
+falsos positivos. Las siguientes entradas son más selectivas que la raíz
+FUCK por sí sola:
+
+    FUCKER
+    FUCKING
+    FUCKOFF
+
+Como referencia, la implementación original de mojo equivalía a la
+siguiente construcción de un patrón Perl, donde $word es la entrada literal:
+
+    my $pattern = join '+[\s\W]*',
+        map { quotemeta $_ } split //, uc $word;
+    my $re = qr/\b($pattern)/;
+
+BadWords.pm 0.38 reproduce este comportamiento mediante una selección
+indexada de candidatos y coincidencias deterministas, en lugar de ejecutar
+esa expresión regular para cada regla. Los SYSOPs no necesitan escribir ni
+comprender las expresiones regulares de Perl para crear entradas.
+
+6. CÓMO ELEGIR BUENAS RAÍCES
+------------------------------------------------------------------------------
+
+Selecciona la raíz común más larga que resulte práctica para las variantes
+ofensivas que quieras detectar. Evita las raíces cortas o ambiguas. Una
+regla legacy puede coincidir con el principio de una palabra legítima más
+larga y puede abarcar palabras contiguas.
+
+    Evitar      Posible coincidencia no deseada  Alternativa más selectiva
+    ----------  -------------------------------  ---------------------------
+    ASS         ASSISTANCE, ASSOCIATION          ASSHOLE
+    COCK        COCKPIT                          COCKSUCK
+    PUT         PUTTING                          HIJODEPUT
+    CON         CONTEST, CONTACT                 CONNARD
+    DE          DELTA, DECODE                    Usar una expresión completa
+    KILL        KILLER, KILLING                  Revisar la política deseada
+
+Estas alternativas son ejemplos, no una garantía de ausencia de falsos
+positivos.
+
+El motor legacy no tiene una protección específica de indicativos. No
+sustituye números por letras, pero una regla literal puede coincidir con
+un indicativo válido u otro texto legítimo. Mantén raíces suficientemente
+específicas y evita reglas numéricas o alfanuméricas cortas salvo que
+exista un motivo operativo explícito para utilizarlas.
+
+No añadas grandes diccionarios indiscriminadamente. Revisa ejemplos reales
+de mensajes no deseados y tráfico legítimo de radioaficionados antes de
+activar nuevas raíces. Presta especial atención a los indicativos, las
+abreviaturas, los localizadores, los intercambios de concursos y las
+palabras corrientes en distintos idiomas.
+
+7. RELACIÓN CON EL MOTOR PRINCIPAL BADWORD
+------------------------------------------------------------------------------
+
+    Característica                   badword principal   badw_regex legacy
+    -------------------------------  ------------------  -----------------
+    Coincidencia literal             Sí                  Sí
+    Repeticiones y separadores       Con protecciones    Sí
+    Coincidencia por raíz/prefijo     No                  Sí
+    Sustitución de números por letras Con protecciones    No
+    Protección de indicativos         Sí                  No
+    Decodificación UTF-8/Latin-1      Sí                  No (entrada bruta)
+    Exige límite final de palabra    Normalmente sí      No
+
+Primero se comprueba el motor principal. Si encuentra una coincidencia,
+no se evalúa el motor legacy para ese mensaje. Si el motor principal no
+encuentra ninguna, se comprueba el motor legacy, siempre que tenga reglas
+activas.
+
+Una entrada puede estar presente en ambas familias. Cuenta como una única
+regla activa, conservando ambos modos de coincidencia. Por ejemplo, puede
+aparecer como normalized+legacy en el listado completo de reglas. Esto no
+significa que la búsqueda por prefijo legacy aplique también sustituciones
+numéricas.
+
+La protección de cadenas cortas similares a indicativos del motor
+principal no cambia. Por ejemplo, una regla principal KILL no detecta K1LL
+mediante normalización. Una regla legacy KILL tampoco sustituye 1 por I,
+pero sí detectaría KILLER y KILLERS. Añadir una regla literal K1LL en legacy
+haría que coincidiera ese indicativo y no es recomendable.
+
+8. AÑADIR Y ELIMINAR ENTRADAS
+------------------------------------------------------------------------------
+
+Los ficheros fuente legacy los gestiona directamente el SYSOP. BadWords
+los lee, pero no los reescribe. Las operaciones habituales de alta y baja
+de palabras vetadas no sirven para editar las fuentes legacy.
+
+Conserva una copia de seguridad antes de modificar cualquier lista
+existente. El siguiente ejemplo crea una lista local independiente sin
+sobrescribir un fichero existente. Ejecuta estos comandos en la shell de
+Linux como administrador autorizado:
+
+    cd /spider
+    ( set -o noclobber; printf '%s\n' 'GILIPOLL' 'HIJODEPUT' > \
+        local_data/badw_regex.local )
+
+Si el fichero ya existe, el comando se niega a sobrescribirlo. En ese caso,
+revisa y edita el fichero existente, conservando las demás entradas y
+asegurándote de que el nodo pueda leerlo. Evita añadir entradas duplicadas.
+
+Para eliminar una entrada, borra su línea de todas las fuentes legacy
+activas en las que aparezca. Si también existe en la familia principal,
+esa regla principal seguirá activa. Eliminar una entrada legacy no elimina
+las reglas principales.
+
+Para desactivar una lista local completa, renómbrala, por ejemplo:
+
+    cd /spider
+    mv -i local_data/badw_regex.local local_data/badw_regex.local.disabled
+
+Para volver a activarla:
+
+    mv -i local_data/badw_regex.local.disabled local_data/badw_regex.local
+
+El cargador excluye nombres de copia de seguridad y listas desactivadas
+que contienen los componentes de sufijo .bak, .backup, .old, .disabled,
+.orig o .save (sin distinguir mayúsculas de minúsculas), así como los
+nombres que contienen .badlist-backup- o terminan en ~.
+No utilices un sufijo arbitrario como .tmp para las copias de seguridad:
+podrían seguir tratándose como fuentes activas. Guarda preferiblemente
+las copias de seguridad fuera de local_data.
+
+9. ACTIVAR CAMBIOS Y VERIFICAR LA CARGA
+------------------------------------------------------------------------------
+
+Después de editar, añadir, eliminar o desactivar una fuente, introduce el
+siguiente comando en la consola de DXSpider:
+
+    load/badwords
+
+No es necesario reiniciar DXSpider. La carga se realiza por fases; la
+anterior generación activa sigue utilizándose hasta que la nueva está
+preparada y verificada. Solicitar una recarga no demuestra que las nuevas
+reglas estén ya activas.
+
+Consulta el estado administrativo:
+
+    sh/badword status
+
+Una recarga correcta debe mostrar READY, Phase: IDLE y Last result:
+COMPLETED. Comprueba que Generation ha avanzado y que Legacy rules y
+Sources reflejan los cambios deseados. Active rules cuenta entradas únicas;
+Primary rules y Legacy rules cuentan las entradas de cada familia, por lo
+que su suma puede superar Active rules si una entrada pertenece a ambas.
+
+Si una recarga falla por un registro no válido, una fuente ilegible o un
+límite administrativo, se conserva la generación válida anterior. Corrige
+la fuente problemática y solicita otra recarga. Si nunca se ha cargado una
+generación válida, no hay un filtro activo previo que conservar. Verifica
+el estado antes de dar por hecho que el filtrado está operativo.
+
+Los límites administrativos actuales se aplican al conjunto de todas las
+fuentes de palabras vetadas:
+
+    Fuentes con nombre:              64 (más posible fuente virtual por defecto)
+    Datos totales de las fuentes:    2 MiB (2.097.152 bytes)
+    Reglas activas únicas:          10.000
+    Registros físicos de reglas:    40.000 durante un escaneo
+    Longitud máxima de línea:        4.096 bytes
+
+Son límites de seguridad, no tamaños recomendados para las listas. Mantén
+la lista legacy pequeña y selectiva. Los conjuntos de reglas muy grandes
+o mal elegidos pueden aumentar el coste de comprobación y los falsos
+positivos.
+
+10. PROBAR REGLAS SIN TRANSMITIR MENSAJES
+------------------------------------------------------------------------------
+
+Utiliza la consola del SYSOP para examinar la lista activa:
+
+    sh/badword
+    sh/badword find GILIPOLL
+
+FIND realiza una búsqueda literal de subcadenas en los nombres de las
+reglas almacenadas, sin distinguir mayúsculas de minúsculas. No prueba el
+motor de coincidencias.
+
+Utiliza el comando de diagnóstico TEST para comprobar un mensaje de ejemplo:
+
+    sh/badword test GILIPOLLAS
+    sh/badword test GILI-POLLAS
+    sh/badword test XGILIPOLLAS
+    sh/badword test G1LIPOLLAS
+
+Para una coincidencia exclusivamente legacy, el diagnóstico puede mostrar:
+
+    BadWords text matching diagnostic
+    ----------------------------------------------------------------------------
+    Matching rules: 1
+    Rule                              Kind        Offsets
+    --------------------------------  ----------  ----------------
+    GILIPOLL                          legacy      0..8
+      Fragment: GILIPOLL
+
+Los offsets indican una posición inicial con base cero y una posición
+final excluida. En el ejemplo, 0..8 indica la raíz de ocho caracteres al
+principio de GILIPOLLAS. Para las coincidencias legacy, los offsets se
+refieren al escalar de entrada original (bytes si la entrada en bytes no
+está marcada como Unicode). No representan necesariamente posiciones de
+caracteres Unicode. Un resultado negativo se muestra como No matching rule.
+
+El comando sh/badword GILIPOLLAS, sin indicar FIND ni TEST, realiza tanto
+una búsqueda literal de nombres de reglas almacenadas como un diagnóstico
+de coincidencia del texto. Puede no mostrar entradas coincidentes en la
+búsqueda de la lista y, aun así, informar de una coincidencia legacy en el
+texto. Es normal: la regla almacenada es GILIPOLL, no GILIPOLLAS.
+
+Los SYSOPs disponen de diagnósticos administrativos adicionales:
+
+    sh/badword full      - Lista de reglas y sus modos de coincidencia.
+
+11. PRÁCTICA OPERATIVA RECOMENDADA
+------------------------------------------------------------------------------
+
+    1. Identifica una palabra o expresión realmente no deseada.
+    2. Decide si basta una regla principal de palabra completa.
+    3. Si necesitas coincidencias legacy, elige una raíz literal selectiva.
+    4. Comprueba posibles coincidencias con palabras e indicativos legítimos.
+    5. Añade la entrada a un fichero fuente legacy gestionado por el SYSOP.
+    6. Recarga y verifica que la nueva generación está activa.
+    7. Utiliza TEST para probar coincidencias y no coincidencias esperadas.
+    8. Revisa las estadísticas reales y los falsos positivos comunicados.
+    9. Elimina o refina las entradas problemáticas y recarga de nuevo.
+
+Utiliza badword para el vocabulario general y sus protecciones de
+normalización. Utiliza badw_regex para un conjunto limitado de raíces y
+expresiones ofensivas para las que se desee específicamente el
+comportamiento más amplio del motor legacy.
+
+Esta guía describe BadWords.pm 0.38 y la implementación correspondiente del
+comando show/badword. Las reglas de ejemplo ilustran la política de
+coincidencias; no se garantiza que ninguna lista esté libre de falsos
+positivos. Comprueba el comportamiento con las reglas locales y el tráfico
+real antes de ampliar una lista en producción.
+
+==============================================================================

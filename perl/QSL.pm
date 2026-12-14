@@ -15,7 +15,9 @@ use Prefix;
 use DXJSON;
 use DBI;
 use Fcntl qw(O_RDONLY);
-use Data::Structure::Util qw(unbless);
+use Digest::SHA;
+use File::Copy qw(copy);
+use File::Temp qw(tempfile);
 
 our $qslfn;
 our $dbh;
@@ -31,12 +33,51 @@ my $readonly;
 
 my ($get_sth, $put_sth);
 
-localdata_mv("$qslfn.v1j");
+# Do not move or overwrite the legacy source.  It is our recovery copy.
+sub _legacy_path
+{
+    my $local = "$main::local_data/$qslfn.v1j";
+    my $old = "$main::data/$qslfn.v1j";
+    if (-e $local || -l $local) {
+        dbg("QSL: using $local; additional legacy source $old left untouched")
+            if $old ne $local && (-e $old || -l $old);
+        return $local;
+    }
+    return $old;
+}
 
 sub _dsn
 {
     return $main::qsldsn if defined $main::qsldsn && $main::qsldsn;
-    return "dbi:SQLite:dbname=" . localdata("$qslfn.db");
+    my $path = "$main::local_data/$qslfn.db";
+    # Retain the old initial-copy behaviour, but never let localdata()
+    # replace an existing live SQLite database on the basis of mtime.
+    unless (-e $path || -l $path) {
+        my $old = "$main::data/$qslfn.db";
+        if ($old ne $path && (-e $old || -l $old)) {
+            die "QSL: SQLite database $old must be moved to $path offline before startup"
+                if -l $old || -e "$old-wal" || -e "$old-shm" || -e "$old-journal";
+            my ($fh, $tmp) = tempfile("$qslfn-copy-XXXXXX", DIR => $main::local_data, UNLINK => 0);
+            close $fh or die "QSL: cannot close $tmp: $!";
+            my $ok = eval {
+                copy($old, $tmp) or die "QSL: cannot copy $old: $!";
+                my $check = _connect("dbi:SQLite:dbname=$tmp", 1);
+                my ($table) = $check->selectrow_array(q{SELECT name FROM sqlite_master WHERE type='table' AND name='kv'});
+                my $valid = defined($table) && _integrity_ok($check);
+                $check->disconnect;
+                die "QSL: invalid SQLite source $old" unless $valid;
+                die "QSL: destination appeared during copy: $path" if -e $path || -l $path;
+                rename $tmp, $path or die "QSL: cannot rename $tmp to $path: $!";
+                1;
+            };
+            unless ($ok) {
+                my $err = $@;
+                unlink $tmp;
+                die $err;
+            }
+        }
+    }
+    return "dbi:SQLite:dbname=$path";
 }
 
 sub _sqlite_path
@@ -55,15 +96,6 @@ sub begin_work
 sub commit
 {
 	$dbh->commit;
-}
-
-sub _dsn_for_path
-{
-    my ($d, $path) = @_;
-    my $copy = $d;
-    $copy =~ s/(dbname=)[^;]+/$1$path/i
-        or die "QSL: cannot replace SQLite path in '$d'";
-    return $copy;
 }
 
 sub _connect
@@ -95,58 +127,148 @@ sub _integrity_ok
     return defined $r && lc($r) eq 'ok';
 }
 
+# QSL records are JSON arrays: [call, [[manager, count, last_time, reporter], ...]].
+# Validate before touching the destination.  A malformed record aborts the
+# complete import rather than silently discarding historical information.
+sub _migration_record
+{
+    my ($key, $value, $source) = @_;
+    my $r = eval { $json->decode($value, undef, 1) };
+    die "QSL: invalid record for '$key' in $source"
+        unless defined($key) && length($key) && ref($r) eq 'ARRAY'
+        && @$r == 2 && defined($r->[0]) && !ref($r->[0])
+        && $r->[0] eq $key && ref($r->[1]) eq 'ARRAY';
+    my %seen;
+    for my $e (@{$r->[1]}) {
+        die "QSL: invalid manager entry for '$key' in $source"
+            unless ref($e) eq 'ARRAY' && @$e == 4
+            && defined($e->[0]) && !ref($e->[0]) && length($e->[0])
+            && !$seen{$e->[0]}++
+            && defined($e->[1]) && !ref($e->[1]) && $e->[1] =~ /\A[0-9]+\z/
+            && defined($e->[2]) && !ref($e->[2]) && $e->[2] =~ /\A[0-9]+\z/
+            && !ref($e->[3]);
+    }
+    return $r;
+}
+
+sub _merge_legacy_record
+{
+    my ($current, $legacy) = @_;
+    my %manager = map { $_->[0] => $_ } @{$current->[1]};
+    for my $old (@{$legacy->[1]}) {
+        my $new = $manager{$old->[0]};
+        unless ($new) {
+            push @{$current->[1]}, [@$old];
+            next;
+        }
+        # The aggregates contain no event IDs.  Identical last observations
+        # may be from overlapping copies: retain the larger count.  Otherwise
+        # treat the old and newly collected observations as separate histories.
+        if ($new->[2] == $old->[2]
+                && ($new->[3] // '') eq ($old->[3] // '')) {
+            $new->[1] = 0 + $old->[1] if $old->[1] > $new->[1];
+        } else {
+            $new->[1] += $old->[1];
+        }
+        if ($old->[2] > $new->[2]) {
+            @$new[2,3] = @$old[2,3];
+        }
+    }
+    return $current;
+}
+
+sub _legacy_digest
+{
+    my $path = shift;
+    die "QSL: legacy source is not a regular file: $path" unless -f $path;
+    open my $fh, '<:raw', $path or die "QSL: cannot read $path: $!";
+    my $sha = Digest::SHA->new(256)->addfile($fh)->hexdigest;
+    close $fh or die "QSL: cannot close $path: $!";
+    return $sha;
+}
+
 sub _migrate_legacy
 {
-
-	
-    # my ($legacy, $dest_dsn) = @_;
-    # my $dest = _sqlite_path($dest_dsn);
-    # return 0 if -e $dest;
-    # return 0 unless -e $legacy;
-
-    # # DB_File is required only for the one-time migration. Normal SQLite
-    # # operation does not load or depend on Berkeley DB.
-    # eval { require DB_File; 1 }
-    #     or die "QSL: DB_File is required to migrate $legacy: $@";
-
-    # my $tmp = "$dest.new";
-    # unlink $tmp if -e $tmp;
-
-    # my $tdsn = _dsn_for_path($dest_dsn, $tmp);
-    # my $dbh = _connect($tdsn, 0);
-    # _create_schema($dbh);
-    # my $sth = $dbh->prepare(q{INSERT INTO kv (key,value) VALUES (?,?)});
-    # my $count = 0;
-
-    # my $ok = eval {
-    #     $dbh->begin_work;
-    #     while (my ($key, $value) = each %old) {
-    #         $sth->execute($key, $value);
-    #         ++$count;
-    #     }
-    #     $dbh->commit;
-    #     1;
-    # };
-    # unless ($ok) {
-    #     my $err = $@ || 'unknown migration error';
-    #     eval { $dbh->rollback };
-    #     $sth = undef;
-    #     $dbh->disconnect;
-    #     untie %old;
-    #     unlink $tmp;
-    #     die "QSL: migration failed: $err";
-    # }
-
-    # untie %old;
-    # my ($sql_count) = $dbh->selectrow_array('SELECT COUNT(*) FROM kv');
-    # die "QSL: migration count mismatch ($count != $sql_count)"
-    #     unless $count == $sql_count;
-    # die "QSL: SQLite integrity_check failed for $tmp" unless _integrity_ok($dbh);
-    # $sth = undef;
-    # $dbh->disconnect;
-
-    # rename $tmp, $dest or die "QSL: cannot rename $tmp to $dest: $!";
-    # return $count;
+    my ($legacy, $h) = @_;
+    return unless -e $legacy || -l $legacy;
+    my ($stats, $source_sha, $old_db);
+    my %old;
+    my $ok = eval {
+        # The marker and all KV changes are committed in the SAME transaction.
+        # DBD::SQLite uses an immediate write transaction for begin_work.
+        $h->{sqlite_use_immediate_transaction} = 1;
+        $h->begin_work;
+        $h->do(q{CREATE TABLE IF NOT EXISTS qsl_legacy_migration (
+            id INTEGER PRIMARY KEY CHECK(id=1), source_sha256 TEXT NOT NULL,
+            source_path TEXT NOT NULL, imported_at INTEGER NOT NULL,
+            legacy_keys INTEGER NOT NULL, inserted_keys INTEGER NOT NULL,
+            merged_keys INTEGER NOT NULL)});
+        my ($previous) = $h->selectrow_array(
+            'SELECT source_sha256 FROM qsl_legacy_migration WHERE id=1');
+        if (defined $previous) {
+            $source_sha = eval { _legacy_digest($legacy) };
+            dbg("QSL: legacy source unavailable or changed after migration; not reimporting $legacy")
+                if !defined($source_sha) || $previous ne $source_sha;
+        } else {
+            $source_sha = _legacy_digest($legacy);
+            die "QSL: SQLite integrity_check failed before legacy migration"
+                unless _integrity_ok($h);
+            eval { require DB_File; 1 }
+                or die "QSL: DB_File is required to migrate $legacy: $@";
+            $old_db = tie %old, 'DB_File', $legacy, O_RDONLY, 0, $DB_File::DB_BTREE
+                or die "QSL: cannot open legacy database $legacy: $!";
+            my ($before) = $h->selectrow_array('SELECT COUNT(*) FROM kv');
+            my ($count, $inserted, $merged) = (0,0,0);
+            my $get = $h->prepare('SELECT value FROM kv WHERE key=?');
+            my $put = $h->prepare('INSERT OR REPLACE INTO kv (key,value) VALUES (?,?)');
+            my ($key, $value);
+            my $status = $old_db->seq($key, $value, DB_File::R_FIRST());
+            while ($status == 0) {
+                my $r = _migration_record($key, $value, $legacy);
+                $get->execute($key);
+                my ($existing) = $get->fetchrow_array;
+                $get->finish;
+                if (defined $existing) {
+                    $r = _merge_legacy_record(_migration_record($key, $existing, 'SQLite'), $r);
+                    $value = $json->encode($r, 1);
+                    die "QSL: cannot encode merged record '$key'" unless defined $value;
+                    ++$merged;
+                } else {
+                    ++$inserted; # Preserve the original JSON bytes for old-only records.
+                }
+                $put->execute($key, $value);
+                ++$count;
+                $status = $old_db->seq($key, $value, DB_File::R_NEXT());
+            }
+            die "QSL: legacy database read failed ($status): $legacy" unless $status == 1;
+            undef $old_db;
+            untie %old;
+            die "QSL: legacy source changed during migration: $legacy"
+                unless _legacy_digest($legacy) eq $source_sha;
+            my ($after) = $h->selectrow_array('SELECT COUNT(*) FROM kv');
+            die "QSL: migration count mismatch" unless $count == $inserted + $merged
+                && $after == $before + $inserted;
+            die "QSL: SQLite integrity_check failed after legacy migration"
+                unless _integrity_ok($h);
+            $h->do(q{INSERT INTO qsl_legacy_migration
+                (id,source_sha256,source_path,imported_at,legacy_keys,inserted_keys,merged_keys)
+                VALUES (1,?,?,?,?,?,?)}, undef, $source_sha, $legacy, time,
+                $count, $inserted, $merged);
+            $stats = [$count, $inserted, $merged];
+        }
+        $h->commit;
+        1;
+    };
+    unless ($ok) {
+        my $err = $@ || 'unknown migration error';
+        undef $old_db;
+        untie %old if tied %old;
+        eval { $h->rollback unless $h->{AutoCommit} };
+        die "QSL: legacy migration failed (original retained): $err";
+    }
+    dbg("QSL: migrated $stats->[0] legacy keys ($stats->[1] inserted, $stats->[2] merged) from $legacy")
+        if $stats;
+    return $stats;
 }
 
 sub init
@@ -162,11 +284,10 @@ sub init
     die "QSL: only SQLite is supported by qsldsn" unless $dsn =~ /^dbi:SQLite:/i;
 
     my $path = _sqlite_path($dsn);
-    my $legacy = localdata("$qslfn.v1j");
-    my $migrated = _migrate_legacy($legacy, $dsn) unless -e $path;
-    dbg("QSL migrated $migrated records from $legacy to $path") if $migrated && isdbg('sql');
+    my $legacy = _legacy_path();
+    my $fresh = !-e $path || (-f $path && !-s $path);
 
-    unless (-e $path) {
+    if ($fresh) {
         # A fresh installation is valid even when QSL is opened read-only.
         # Create the empty schema once, then reopen it with the requested mode.
         my $dbh = _connect($dsn, 0);
@@ -176,12 +297,27 @@ sub init
         $dbh->disconnect;
     }
 
-    $dbh = _connect($dsn, $readonly);
-    my ($table) = $dbh->selectrow_array(
-        q{SELECT name FROM sqlite_master WHERE type='table' AND name='kv'}
-    );
-    die "QSL: missing kv table in $path" unless defined $table;
-    return $dbh;
+    # A writable init (normal node startup/reload) imports even when SQLite
+    # already contains new observations.  Preserve read-only semantics for an
+    # existing DB; a fresh read-only init may initialise it once as before.
+    my $h = _connect($dsn, $readonly && !$fresh);
+    my $ok = eval {
+        my ($table) = $h->selectrow_array(
+            q{SELECT name FROM sqlite_master WHERE type='table' AND name='kv'});
+        die "QSL: missing kv table in $path" unless defined $table;
+        _migrate_legacy($legacy, $h) unless $readonly && !$fresh;
+        1;
+    };
+    unless ($ok) {
+        my $err = $@;
+        eval { $h->disconnect };
+        die $err;
+    }
+    if ($readonly && $fresh) {
+        $h->disconnect;
+        $h = _connect($dsn, 1);
+    }
+    return $dbh = $h;
 }
 
 sub finish
@@ -211,6 +347,9 @@ sub update
     my $by = shift;
     my $changed;
     return unless length $line && $line =~ /\b(?:QSL|VIA)\b/i;
+    # A migrated union may already contain more than maxentries.  Do not
+    # discard that history on the first update; retain its existing capacity.
+    my $limit = @{$self->[1]} > $maxentries ? scalar @{$self->[1]} : $maxentries;
     foreach my $man (split /\b/, uc $line) {
         my $tok;
 
@@ -242,7 +381,7 @@ sub update
                 unshift @{$self->[1]}, $r;
                 $changed++;
             }
-            pop @{$self->[1]} while (@{$self->[1]} > $maxentries);
+            pop @{$self->[1]} while (@{$self->[1]} > $limit);
         }
     }
     $self->put if $changed;

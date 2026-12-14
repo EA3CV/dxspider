@@ -119,7 +119,15 @@ sub start
 	$self->{priv} = $user->priv || 0;
 	$self->{lang} = $user->lang || $main::lang || 'en';
 	my $pagelth = $user->pagelth;
-	$pagelth = $default_pagelth unless defined $pagelth;
+	# A console may suggest a session default, not override user preferences.
+	my ($console_page) = $line =~ /\s+page=(\d+)(?=\s|$)/;
+	$line =~ s/\s+page=\d+(?=\s|$)//g;
+	if (!defined $pagelth) {
+		$pagelth = $default_pagelth;
+		if ($self->conn->isa('IntMsg') && defined $console_page) {
+			$pagelth = $console_page < 10 && $console_page > 0 ? 10 : $console_page;
+		}
+	}
 	$self->{pagelth} = $pagelth;
 	($self->{width}) = $line =~ /\s*width=(\d+)/; $line =~ s/\s*width=\d+//;
 	$self->{enhanced} = $line =~ /\s+enhanced/; $line =~ s/\s*enhanced//;
@@ -309,6 +317,7 @@ sub normal
 		} else {
 			$self->send($self->msg('sorry'));
 		}
+		delete $self->{passwd};
 		$self->state('prompt');
 	} elsif ($self->{state} eq 'passwd') {
 		my $passwd = $self->{user}->passwd;
@@ -326,10 +335,15 @@ sub normal
 		$self->send($self->msg('pw2'));
 		$self->state('passwd2');
 	} elsif ($self->{state} eq 'passwd2') {
-		if ($cmdline eq $self->{passwd}) {
-			$self->{user}->passwd($cmdline);
-			$self->{user}->put();
-			$self->send($self->msg('pw3'));
+		my $confirmed = defined($self->{passwd}) && $cmdline eq $self->{passwd};
+		delete $self->{passwd};
+		if ($confirmed) {
+			my ($saved, $changed) = $self->{user}->change_password($cmdline);
+			if ($saved) {
+				$self->send($self->msg('pw3'));
+				Web::revoke_password_session($self->{user}->call, $self)
+					if $changed && defined &Web::revoke_password_session;
+			} else { $self->send('Password update failed'); }
 		} else {
 			$self->send($self->msg('pw4'));
 		}
@@ -431,7 +445,7 @@ sub normal
 					LogDbg('baduser', qq{User $self->{dcall} sent $self->{cmdcount} (>= $maxcmdcount) cmds in $cmdinterval seconds starting at } . atime($self->{cmdintstart}) . ", disconnected" );
 					$self->disconnect;
 				}
-				dbg("$self->{dcall} cmd: '$l' cmdcount = $self->{cmdcount} in $cmdinterval secs") if isdbg('cmdcount');
+				dbg("$self->{dcall} cmdcount = $self->{cmdcount} in $cmdinterval secs") if isdbg('cmdcount');
 			}
 			$self->send_ans(run_cmd($self, $l));
 		}
@@ -548,7 +562,7 @@ sub run_cmd
 		if ($acmd) {
 			($cmd, $args) = split /\s+/, "$acmd $args", 2;
 			$args = "" unless defined $args;
-			dbg("cmd: aliased $cmd $args") if isdbg('command');
+			dbg("cmd: aliased $cmd") if isdbg('command');
 		}
 
 		# first expand out the entry to a command
@@ -557,7 +571,14 @@ sub run_cmd
 		($path, $fcmd) = search_exact($main::cmd, $cmd, "pl") unless $path && $fcmd;
 		($path, $fcmd) = search($main::localcmd, $cmd, "pl") unless $path && $fcmd;
 		($path, $fcmd) = search($main::cmd, $cmd, "pl") unless $path && $fcmd;
-		dbg("cmd: search '$cmd '-> $fcmd (path: $path) $args") if isdbg('command');
+		my $sensitive_cmd = defined($fcmd) && $fcmd =~ m{\A(?:set|unset)/(?:password|passphrase)\z}i;
+        if ($self->{_web_command_capture} && !$self->{_web_command_display_set}++) {
+            $self->{_web_command_display} = $path && defined($fcmd)
+                ? ($sensitive_cmd ? "$fcmd [REDACTED]" : $cmdline) : '[REDACTED]';
+            $self->{_web_command_recall} = $path && defined($fcmd) && !$sensitive_cmd ? 1 : 0;
+        }
+        my $log_args = !defined($fcmd) || !$path || $sensitive_cmd ? '[REDACTED]' : $args;
+		dbg("cmd: search '$cmd '-> $fcmd (path: $path) $log_args") if isdbg('command');
 		
 		if ($path && $cmd) {
 			dbg("cmd: path $cmd cmd: $fcmd") if isdbg('command');
@@ -592,12 +613,13 @@ sub run_cmd
 				if ($@) {
 					# DXCSS: a handler exception is an unsuccessful committed command result.
 					$self->{_dxcss_last_cmd_ok} = 0;
+                    return ('Password command failed') if $sensitive_cmd;
 					DXDebug::dbgprintring(25);
 					return (DXDebug::shortmess($@));
 				}
 				if (isdbg('progress')) {
 					my $msecs = _diffms($t0);
-					my $s = "CMD: '$cmd $args' by $dcall ip: $self->{hostname} ${msecs}mS";
+					my $s = "CMD: '$cmd $log_args' by $dcall ip: $self->{hostname} ${msecs}mS";
 					dbg($s) if $cmd !~ /^(?:echo|blank)/ || isdbg('echo');     # cut down a bit on HRD and other clients' noise
 				}
 			} else {

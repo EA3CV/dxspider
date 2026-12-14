@@ -10,6 +10,7 @@ use warnings;
 use FindBin;
 use Cwd qw(abs_path);
 use File::Spec;
+use JSON::PP qw(decode_json);
 my $manager = $ENV{DXWEB_MENU_MANAGER}
   // File::Spec->catfile( $FindBin::Bin, 'dxweb-manager.pl' );
 die "Manager missing: $manager\n" unless -f $manager;
@@ -40,8 +41,34 @@ sub run_manager {
       "\n";
     system( $^X, $manager, @args );
     my $rc = $? == -1 ? 127 : ( $? & 127 ) ? 128 + ( $? & 127 ) : $? >> 8;
-    print "Manager exit status: $rc\n";
+    if ($rc) {
+        my $action = $args[1] // '';
+        print $action eq 'status'
+          ? "One or more services are not running (or status could not be checked). See details above.\n"
+          : "Operation failed (exit code $rc). Review the messages above before retrying.\n";
+    }
     return $rc;
+}
+
+sub pause_menu {
+    print "\nPress Enter to return to the menu...";
+    scalar <STDIN>;
+}
+
+sub deployment_defaults {
+    my ($component, $mode, $scheme) = @_;
+    open my $fh, '-|', $^X, $manager, '--action', 'defaults', '--root', $root,
+        '--components', $component, '--mode', $mode, '--scheme', $scheme
+        or do { print "Cannot read current configuration: $!\n"; return; };
+    my $json = do { local $/; <$fh> };
+    my $ok = close $fh;
+    my $data = $ok ? eval { decode_json($json // '') } : undef;
+    unless (ref($data) eq 'HASH' && ref($data->{ports}) eq 'HASH'
+        && ref($data->{identity}) eq 'HASH') {
+        print "Cannot determine current configuration. Review the manager messages above.\n";
+        return;
+    }
+    return $data;
 }
 
 sub safe_path {
@@ -62,7 +89,32 @@ sub deployment {
       choose( 'Scheme: 1 HTTP, 2 HTTPS', [qw(1 2)], '1' ) eq '1'
       ? 'http'
       : 'https';
+    my $defaults = deployment_defaults($component, $mode, $scheme);
+    return pause_menu() unless $defaults;
     my @extra;
+    for my $c ($component eq 'both' ? qw(dxweb admin) : ($component)) {
+        my $label = $c eq 'dxweb' ? 'DXWeb' : 'DXWeb Admin';
+        while (1) {
+            my $entry = $defaults->{ports}{$c};
+            unless (ref($entry) eq 'HASH' && defined($entry->{value})
+                && $entry->{value} =~ /\A[0-9]{1,5}\z/ && $entry->{value} >= 1 && $entry->{value} <= 65535) {
+                print "Cannot determine the proposed port for $label.\n";
+                return pause_menu();
+            }
+            my $default = $entry->{value};
+            my $port = ask("$label public port ($entry->{source})", $default);
+            if ($port =~ /\A[0-9]{1,5}\z/ && $port >= 1 && $port <= 65535) {
+                push @extra, ($c eq 'dxweb' ? '--web-port' : '--admin-port'), $port;
+                last;
+            }
+            print "Invalid port (1..65535).\n";
+        }
+    }
+    if ( $scheme eq 'http' && $mode eq 'nginx' ) {
+        my $hostname = ask('Public hostname');
+        unless ($hostname =~ /\A[a-zA-Z0-9][a-zA-Z0-9.-]*\z/) { print "Invalid hostname; cancelled.\n"; return; }
+        push @extra, '--hostname', $hostname;
+    }
     if ( $scheme eq 'https' ) {
         my $hostname = ask('Public hostname');
         my $cert     = ask('Absolute certificate path');
@@ -76,13 +128,35 @@ sub deployment {
             print "Invalid hostname/certificate/key; cancelled.\n";
             return;
         }
-        @extra = ( '--hostname', $hostname, '--cert', $cert, '--key', $key );
+        push @extra, ( '--hostname', $hostname, '--cert', $cert, '--key', $key );
     }
-    my $identity_choice = choose(
-        'Service user/group: 1 Preserve/detect, 2 Specify explicitly',
-        [qw(1 2)], '1'
-    );
-    if ( $identity_choice eq '2' ) {
+    my $identity = $defaults->{identity};
+    print "\nDetected service accounts:\n";
+    for my $c (qw(spider dxweb admin)) {
+        my $rec = $identity->{records}{$c} // {};
+        my $label = $c eq 'spider' ? 'DXSpider' : $c eq 'dxweb' ? 'DXWeb' : 'DXWeb Admin';
+        my $account = defined($rec->{user}) || defined($rec->{group})
+            ? ($rec->{user} // '?') . ':' . ($rec->{group} // '?') : ($rec->{source} // 'not detected');
+        printf "  %-14s %s\n", $label, $account;
+    }
+    my $identity_choice = '2';
+    if ($identity->{usable}) {
+        print "Proposed service account:\n";
+        print "  User:  $identity->{user} (from $identity->{user_source})\n";
+        print "  Group: $identity->{group} (from $identity->{group_source})\n";
+        print "1. Use proposed user/group ($identity->{user}:$identity->{group})\n";
+        print "2. Specify a different user/group\n";
+        $identity_choice = choose('Selection', [qw(1 2)], '1');
+    } else {
+        print $identity->{conflict}
+            ? "Selected services use different accounts. Choose one common account explicitly or configure each application separately.\n"
+            : "No valid service account could be determined automatically. Specify an existing user and group.\n";
+        return unless choose('Specify user/group? 1 Yes, 2 Cancel', [qw(1 2)], '2') eq '1';
+    }
+    if ($identity_choice eq '1') {
+        # Freeze the values the sysop actually accepted for plan and apply.
+        push @extra, '--user', $identity->{user}, '--group', $identity->{group};
+    } else {
         my $user  = ask('Service user');
         my $group = ask('Service group');
         for my $name ( $user, $group ) {
@@ -102,11 +176,12 @@ sub deployment {
         '--mode', $mode, '--scheme',     $scheme,
         @extra
     );
-    return if run_manager( '--action', 'plan', @base );
+    return pause_menu() if run_manager( '--action', 'plan', @base );
     return
       unless choose( 'Apply installation/update? 1 Yes, 2 No', [qw(1 2)], '2' )
       eq '1';
     run_manager( '--action', 'install', @base, '--apply' );
+    pause_menu();
 }
 sub rollback {
     my $backup = ask('Absolute backup transaction directory');
@@ -114,20 +189,22 @@ sub rollback {
         print "Invalid transaction directory.\n";
         return;
     }
-    return if run_manager( '--action', 'rollback', '--backup', $backup );
+    return pause_menu() if run_manager( '--action', 'rollback', '--backup', $backup );
     return
       unless choose( 'Apply rollback? 1 Yes, 2 No', [qw(1 2)], '2' ) eq '1';
     run_manager( '--action', 'rollback', '--backup', $backup, '--apply' );
+    pause_menu();
 }
 sub turnstile {
     my $tool =
       File::Spec->catfile( $FindBin::Bin, 'tools', 'turnstile-config.pl' );
     while (1) {
-        print "\nCloudflare Turnstile — DXWeb registration / DXWeb Admin login\n";
+        print "\nCloudflare Turnstile — DXWeb login and registration / DXWeb Admin login\n";
         print
-"1. Setup instructions\n2. Show configuration status\n3. Store / replace keys\n4. Enable Turnstile\n5. Disable Turnstile\n6. Back\n";
-        my $n = choose( 'Selection', [qw(1 2 3 4 5 6)], '6' );
+"1. Setup instructions\n2. Show configuration status\n3. Store / replace keys\n4. Enable Turnstile\n5. Disable Turnstile\n6. Back\n7. Repair configuration access (preserve keys and state)\n";
+        my $n = choose( 'Selection', [qw(1 2 3 4 5 6 7)], '6' );
         last if $n eq '6';
+        if ($n eq '7') { system($^X, $tool, '--repair-access'); next; }
         if ( $n eq '1' ) {
             print "1. Sign up: https://dash.cloudflare.com/sign-up\n";
             print
@@ -147,7 +224,7 @@ sub turnstile {
             system( $^X, $tool, '--' . $action );
             next;
         }
-        print "Keys will be stored with protection disabled.\n";
+        print "New configurations start disabled; replacing keys preserves the existing state.\n";
         next
           unless choose( 'Proceed with key storage? 1 Yes, 2 No', [qw(1 2)],
             '2' ) eq '1';
@@ -161,13 +238,15 @@ sub component_menu {
           "\n$label\n1. Service status\n2. Plan / install / update\n3. Back\n";
         my $n = choose( 'Selection', [qw(1 2 3)], '3' );
         last if $n eq '3';
-        run_manager( '--action', 'status', '--components', $component )
-          if $n eq '1';
+        if ($n eq '1') {
+            run_manager( '--action', 'status', '--components', $component );
+            pause_menu();
+        }
         deployment($component) if $n eq '2';
     }
 }
 print
-  "DXWeb interactive manager v0.09 (existing transactional engine preserved)\n";
+  "DXWeb interactive manager v0.12\n";
 while (1) {
     print
 "\n1. DXWeb\n2. DXWeb Admin\n3. Both applications\n4. Cloudflare Turnstile\n5. Rollback (dry-run first)\n6. Exit\n";

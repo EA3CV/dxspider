@@ -1,51 +1,16 @@
-#
-# show list of bad dx callsigns
-#
-# Copyright (c) 2023 - Dirk Koopman G1TLH
-#
-#
-#
-
+# Display the active BadWords rules and administrative diagnostics.
 my ($self, $line) = @_;
-return (1, $self->msg('e5')) if $self->remotecmd;
-# are we permitted?
-return (1, $self->msg('e5')) if $self->priv < 6;
-
-my @out;
-my @l;
-my $count = 0;
-my @words = BadWords::check($line);
-my $cand;
-my $w;
-
-push @out, "Words: " . join ',', @words; 
-
-if ($line =~ /^\s*full/i || @words) {
-	foreach $w (BadWords::list_regex(1)) {
-		++$count;
-		if ($line =~ /^\s*full/) {
-			push @out, $w; 
-		} elsif (@words) {
-		    ($cand) = split /\s+/, $w;
-			#push @out, "cand: $cand"; 
-			push @out, $w if grep {$cand eq $_} @words; 
-		}
-	}
-}
-else {
-	foreach my $w (BadWords::list_regex()) {
-		++$count;
-		if (@l >= 5) {
-			push @out, sprintf "%-12s %-12s %-12s %-12s %-12s", @l;
-			@l = ();
-		}
-		push @l, $w;
-	}
-	push @l, "" while @l < 5;
-	push @out, sprintf "%-12s %-12s %-12s %-12s %-12s", @l;
-}
-
-push @out, "$count BadWords";
-	
-return (1, @out);
-
+return (1, $self->msg('e5')) if $self->remotecmd || $self->priv < 6;
+$line //= '';
+$line =~ s/^\s+|\s+$//g;
+return (1, BadWords::status_display_lines()) if lc($line) eq 'status';
+return (1, BadWords::status_lines()) if $line =~ /\Astatus\s+raw\z/i;
+return (1, BadWords::stats_lines($1)) if $line =~ /\Astats(?:\s+([1-9][0-9]{0,3}))?\z/i;
+return (1, BadWords::display_list(0, '')) unless length $line;
+return (1, BadWords::display_list(lc($1) eq 'full', '', $2))
+    if $line =~ /\A(full|list)(?:\s+([1-9][0-9]{0,3}))?\z/i;
+return (1, BadWords::display_list(0, $1)) if $line =~ /\Afind\s+(.+)\z/i;
+return (1, BadWords::display_evidence($1)) if $line =~ /\Atest\s+(.+)\z/i;
+# Preserve the historical bare-text matching diagnostic alongside the
+# requested literal list search. Use FIND for only a literal search.
+return (1, BadWords::display_list(0, $line), BadWords::display_evidence($line));

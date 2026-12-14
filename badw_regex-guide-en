@@ -1,0 +1,395 @@
+DXSpider - The badw_regex file
+==============================================================================
+SYSOP guide to writing and maintaining legacy bad-word rules
+Applicable to BadWords.pm 0.38
+
+1. PURPOSE
+------------------------------------------------------------------------------
+
+DXSpider supports two families of bad-word rules. The primary badword
+family detects complete words and supported obfuscations, including certain
+digit-to-letter substitutions, subject to its false-positive safeguards.
+The badw_regex family provides compatibility with the original mojo
+matching behaviour: literal roots, repeated characters, intervening
+separators and matching without a trailing word boundary.
+
+Use badw_regex for carefully selected offensive roots and expressions
+whose variants cannot conveniently be covered by complete-word rules.
+It is not a replacement for the primary badword family.
+
+2. FILE LOCATION AND FORMAT
+------------------------------------------------------------------------------
+
+The main legacy file is:
+
+    /spider/local_data/badw_regex
+
+Additional lists may be kept in the same directory, for example:
+
+    badw_regex.en
+    badw_regex.es
+    badw_regex.de
+    badw_regex.fr
+    badw_regex.local
+
+These names are examples, not mandatory language-specific filenames.
+All active badw_regex and badw_regex.* files are combined into the legacy
+rule set. The files must be regular files, not symbolic links.
+
+Use plain text, preferably ASCII, with one literal entry per line.
+Uppercase is recommended for readability; lowercase entries are converted
+to uppercase by the loader. Empty lines and lines beginning with #,
+including indented comment lines, are ignored.
+
+Example file:
+
+    # English
+    ASSHOLE
+    MOTHERFUCK
+    FUCKOFF
+
+    # Spanish
+    GILIPOLL
+    HIJODEPUT
+
+    # Italian
+    VAFFANCUL
+
+The order of entries is not significant. Duplicate entries are combined.
+Spaces and tabs separate independent entries. Do not put comments after
+an entry: the words of the comment may themselves become active rules.
+
+For example, the following line is WRONG:
+
+    HIJO DE PUTA
+
+It creates three independent rules: HIJO, DE and PUTA. A rule such as DE
+could match many ordinary words. Write HIJODEPUT instead if the intention
+is to match the expression as a whole, including common suffixes.
+
+The legacy loader accepts literal tokens containing punctuation, but
+letters-only roots are generally easier to understand, test and maintain.
+Use ASCII where possible. Legacy matching does not fold accents or
+apply the primary engine's encoding and non-ASCII handling. Non-ASCII
+matching can depend on the byte or character representation of the input.
+
+3. HOW AN ENTRY MATCHES
+------------------------------------------------------------------------------
+
+An entry describes a sequence of literal characters. The legacy matcher
+reproduces the original mojo matching semantics:
+
+    a) Matching is case-insensitive through uppercase conversion.
+    b) A word boundary is required at the start of the match.
+    c) Every rule character except the last may occur one or more times.
+    d) Zero or more whitespace or non-word characters may occur between
+       successive rule characters.
+    e) No word boundary is required after the last rule character.
+
+A word character includes letters, digits and underscore (as defined by
+Perl's word-character class for the input). Spaces, hyphens, periods and
+many other punctuation marks are non-word characters. An underscore is
+not a freely ignored separator.
+
+For a typical alphabetic root, the initial boundary prevents a match
+starting in the middle of an existing word. The absence of a final
+boundary permits additional characters after the root.
+
+Each literal character specified in a rule must be present. Repeated
+characters in the rule are significant: ASSHOLE requires at least two
+consecutive S positions, possibly with permitted separators between them.
+ASHOLE does not match that rule.
+
+The last rule character is matched once. Extra characters after it need
+not be consumed. A diagnostic therefore reports the matched fragment,
+not necessarily the complete offensive word.
+
+4. MATCHING EXAMPLES
+------------------------------------------------------------------------------
+
+The following examples assume the indicated legacy rule is active and
+that no primary rule matches the input first.
+
+Rule: GILIPOLL
+
+    Input                 Result   Reason
+    --------------------  -------  -----------------------------------------
+    GILIPOLL              Match    Literal root
+    gilipollas            Match    Case and suffix
+    GILIPOLLECES          Match    Different suffix
+    GILI-POLLAS           Match    Hyphen between letters
+    GILI POLLAS           Match    Space between letters
+    G.I.L.I.P.O.L.L.A.S   Match    Periods between letters
+    GGGILIPOLLAS          Match    Repeated first character
+    GILIPOLLLAS           Match    Repeated character and suffix
+    XGILIPOLLAS           No       No initial word boundary
+    GILI_POLLAS           No       Underscore is a word character
+    G1LIPOLLAS            No       No digit substitution
+    GILIP0LLAS            No       No digit substitution
+
+Rule: MOTHERFUCK
+
+    Input                 Result
+    --------------------  -------
+    MOTHERFUCKER          Match
+    MOTHERFUCKERS         Match
+    MOTHER FUCKER         Match
+    MOTHER-FUCKER         Match
+    M0THERFUCKER          No
+
+Rule: HIJODEPUT
+
+    Input                 Result
+    --------------------  -------
+    HIJO DE PUTA          Match
+    HIJODEPUTA            Match
+    HIJO-DE-PUTA          Match
+    HIIJO DE PUUTA        Match
+    HIJOS DE PUTA         No
+
+The last example contains an additional word character (S) within the
+root. The legacy matcher does not automatically skip arbitrary letters
+or apply grammar, stemming or spelling correction.
+
+5. THESE ARE NOT USER-SUPPLIED REGULAR EXPRESSIONS
+------------------------------------------------------------------------------
+
+Despite its historical filename, badw_regex is not a file of arbitrary
+regular expressions. Every character in an entry is treated literally.
+The matching flexibility is supplied by the engine itself.
+
+For example, do NOT use the following as regex syntax:
+
+    ^FUCK
+    .*FUCK.*
+    FUCK(ER|ING)
+    FUCK*
+    F[U0]CK
+
+The caret, dots, asterisks, parentheses, vertical bar and brackets have
+no regex-operator meaning in these entries. Punctuation would become
+part of the required literal sequence, subject to the same matching
+algorithm and boundary rules.
+
+If the intended variants are FUCKER and FUCKING, write separate literal
+roots, or select a common root only after reviewing its false-positive
+risk. The entries below are more selective than the bare root FUCK:
+
+    FUCKER
+    FUCKING
+    FUCKOFF
+
+For reference, the original mojo implementation was equivalent to the
+following Perl pattern construction, where $word is the literal token:
+
+    my $pattern = join '+[\s\W]*',
+        map { quotemeta $_ } split //, uc $word;
+    my $re = qr/\b($pattern)/;
+
+BadWords.pm 0.38 reproduces this behaviour using indexed candidate
+selection and deterministic matching rather than running that regex
+for every rule. SYSOPs do not need to write or understand Perl regexes
+in order to create entries.
+
+6. CHOOSING GOOD ROOTS
+------------------------------------------------------------------------------
+
+Select the longest practical root common to the offensive variants you
+intend to detect. Avoid short, ambiguous roots. A legacy rule can match
+at the beginning of a legitimate longer word and can span adjacent words.
+
+    Avoid       Possible unwanted match       More selective alternative
+    ----------  ----------------------------  --------------------------
+    ASS         ASSISTANCE, ASSOCIATION       ASSHOLE
+    COCK        COCKPIT                       COCKSUCK
+    PUT         PUTTING                       HIJODEPUT
+    CON         CONTEST, CONTACT              CONNARD
+    DE          DELTA, DECODE                 Use a complete expression
+    KILL        KILLER, KILLING               Review the intended policy
+
+These alternatives are examples, not a guarantee of zero false positives.
+
+The legacy engine has no dedicated callsign protection. It does not
+perform digit-to-letter substitutions, but a literal rule can still
+match a valid callsign or other legitimate text. Keep roots sufficiently
+specific and avoid short numeric or alphanumeric rules unless there is
+an explicit operational reason for them.
+
+Do not add large dictionaries indiscriminately. Review real examples of
+unwanted messages and legitimate amateur-radio traffic before enabling
+new roots. Pay particular attention to callsigns, abbreviations, locator
+strings, contest exchanges and normal words in different languages.
+
+7. RELATIONSHIP WITH THE PRIMARY BADWORD ENGINE
+------------------------------------------------------------------------------
+
+    Capability                    Primary badword     Legacy badw_regex
+    ----------------------------  ------------------  -----------------
+    Literal matching              Yes                 Yes
+    Repeated letters/separators   With safeguards     Yes
+    Matching by root/prefix       No                  Yes
+    Digit-to-letter substitution  With safeguards     No
+    Specific callsign safeguards  Yes                 No
+    UTF-8/Latin-1 input decoding  Yes                 No (raw input)
+    Required trailing boundary    Normally yes        No
+
+The primary engine is checked first. If it finds a match, the legacy
+engine is not evaluated for that message. If the primary engine finds
+nothing, the legacy engine is checked, provided legacy rules are active.
+
+A token may be present in both families. It counts as one unique active
+rule, while retaining both matching modes. For example, a rule may be
+reported as normalized+legacy in the full rule listing. This does not
+mean that legacy prefix matching also performs digit substitutions.
+
+The protection of short callsign-like strings in the primary engine is
+unchanged. For example, a primary KILL rule does not detect K1LL through
+normalization. A legacy KILL rule likewise does not substitute 1 for I,
+but it would match KILLER and KILLERS. Adding a literal K1LL legacy rule
+would match that callsign and is not recommended.
+
+8. ADDING AND REMOVING ENTRIES
+------------------------------------------------------------------------------
+
+The legacy source files are managed directly by the SYSOP. BadWords
+reads them but does not rewrite them. The normal bad-word add/remove
+operations are not a way to edit legacy sources.
+
+Keep a backup before changing any existing list. The following example
+creates a separate local list, avoiding overwriting an existing file.
+Execute these commands in the Linux shell as an authorized administrator:
+
+    cd /spider
+    ( set -o noclobber; printf '%s\n' 'GILIPOLL' 'HIJODEPUT' > \
+        local_data/badw_regex.local )
+
+If the file already exists, the command refuses to overwrite it. Review
+and edit the existing file instead, preserving its other entries and
+ensuring that the node can read it. Avoid adding duplicate entries.
+
+To remove one entry, delete its line from every active legacy source
+where that token occurs. If it also exists in the primary family, that
+primary rule remains active. Removing a legacy entry does not remove
+primary rules.
+
+To disable a complete local list, rename it, for example:
+
+    cd /spider
+    mv -i local_data/badw_regex.local local_data/badw_regex.local.disabled
+
+To enable it again:
+
+    mv -i local_data/badw_regex.local.disabled local_data/badw_regex.local
+
+The loader excludes backup and disabled names containing the suffix
+components .bak, .backup, .old, .disabled, .orig or .save (case-insensitive),
+as well as names containing .badlist-backup- or ending in ~.
+Do not use an arbitrary suffix such as .tmp for backup copies: it may
+still be treated as an active source. Prefer backups outside local_data.
+
+9. ACTIVATING CHANGES AND VERIFYING THE LOAD
+------------------------------------------------------------------------------
+
+After editing, adding, removing or disabling a source, enter the following
+command at the DXSpider console:
+
+    load/badwords
+
+There is no need to restart DXSpider. Loading is staged; the old active
+generation remains in use until the new generation is ready and verified.
+A reload request is not proof that the new rules are already active.
+
+Check the administrative status:
+
+    sh/badword status
+
+A successful reload should report READY, Phase: IDLE and Last result:
+COMPLETED. Check that Generation has advanced and that Legacy rules and
+Sources reflect the intended changes. Active rules counts unique tokens;
+Primary rules and Legacy rules count membership in each family, so their
+sum can exceed Active rules when a token belongs to both.
+
+If a reload fails because of an invalid record, an unreadable source or
+an administrative limit, the previous valid generation is retained.
+Correct the offending source and request another reload. If no valid
+generation has ever been loaded, there is no previous active filter to
+retain; verify the status before assuming filtering is operational.
+
+The current administrative limits apply to all bad-word sources combined:
+
+    Named sources:                  64 (plus possible virtual default)
+    Total source data:              2 MiB (2,097,152 bytes)
+    Unique active rules:            10,000
+    Physical rule records:          40,000 during a scan
+    Maximum source line:            4,096 bytes
+
+These are safety limits, not recommended list sizes. Keep the legacy
+list small and selective. Very large or poorly chosen rule sets can
+increase matching cost and false positives.
+
+10. TESTING RULES WITHOUT TRANSMITTING A MESSAGE
+------------------------------------------------------------------------------
+
+Use the SYSOP console to inspect the active list:
+
+    sh/badword
+    sh/badword find GILIPOLL
+
+FIND performs a literal, case-insensitive substring search of the stored
+rule names. It does not test the matching engine.
+
+Use the diagnostic TEST command to check a sample message:
+
+    sh/badword test GILIPOLLAS
+    sh/badword test GILI-POLLAS
+    sh/badword test XGILIPOLLAS
+    sh/badword test G1LIPOLLAS
+
+For a legacy-only match, the diagnostic may report:
+
+    BadWords text matching diagnostic
+    ----------------------------------------------------------------------------
+    Matching rules: 1
+    Rule                              Kind        Offsets
+    --------------------------------  ----------  ----------------
+    GILIPOLL                          legacy      0..8
+      Fragment: GILIPOLL
+
+The offsets use a zero-based start and an exclusive end. In the example,
+0..8 denotes the eight-character root at the beginning of GILIPOLLAS.
+For legacy matching, offsets refer to the original input scalar (bytes
+for unflagged byte input). They are not necessarily Unicode character
+positions. A negative result is displayed as No matching rule.
+
+The bare command sh/badword GILIPOLLAS performs both a literal search of
+the stored rule names and a text-matching diagnostic. It may show no
+matching entries in the list search and still report a legacy text match.
+This is normal: the stored rule name is GILIPOLL, not GILIPOLLAS.
+
+Additional administrative diagnostics are available to SYSOPs:
+
+    sh/badword full      - List rules and their configured matching modes.
+
+11. RECOMMENDED OPERATING PRACTICE
+------------------------------------------------------------------------------
+
+    1. Identify a genuinely unwanted word or expression.
+    2. Decide whether a primary complete-word rule is sufficient.
+    3. If legacy matching is needed, choose a selective literal root.
+    4. Check for possible matches in legitimate words and callsigns.
+    5. Add the entry to a managed legacy source file.
+    6. Reload and verify that the new generation is active.
+    7. Test expected matches and expected non-matches using TEST.
+    8. Review actual match statistics and reported false positives.
+    9. Remove or refine problematic entries and reload again.
+
+Use badword for the general vocabulary and its normalization safeguards.
+Use badw_regex for a limited set of offensive roots and expressions for
+which the broader legacy matching behaviour is specifically wanted.
+
+This guide describes BadWords.pm 0.38 and the corresponding show/badword
+command implementation. The example rules illustrate the matching policy;
+no list is guaranteed to be free of false positives. Check the behaviour
+against actual local rules and traffic before widening a production list.
+
+==============================================================================

@@ -566,7 +566,7 @@ que interprete el planificador de DXSpider.
 10.2 HABILITAR REGISTRO PARA USUARIOS Y NODOS
 --------------------------------------------------------------------------------
 
-Leer README_DXReg para habilitar la funcionalidad y conocer sus
+Leer README_DXReg.es para habilitar la funcionalidad y conocer sus
 requisitos y opciones. No activar el registro sin revisarlo.
 
 
@@ -574,7 +574,7 @@ requisitos y opciones. No activar el registro sin revisarlo.
 10.3 HABILITAR DXWEB Y/O DXWEB-ADMIN
 --------------------------------------------------------------------------------
 
-Leer README_DXWeb e INSTALL_DXWEB para la instalacion y configuracion
+Leer README_DXWeb e INSTALL_DXWEB.es para la instalacion y configuracion
 correspondientes. Son funcionalidades opcionales.
 
 
@@ -605,7 +605,7 @@ la terminal Linux. Los privilegios indicados son minimos del codigo.
       establece registered=0 y desconecta sesiones afectadas.
 
   Las operaciones administrativas de DXReg no admiten ejecucion remota
-  ni desde scripts. Consultar README_DXReg para habilitacion y detalles.
+  ni desde scripts. Consultar README_DXReg.es para habilitacion y detalles.
 
 
 11.2 LISTAS DE BLOQUEO
@@ -928,7 +928,7 @@ Como sysop, desde /spider, comprobar primero los ficheros:
 15.2 VERIFICACION DE REQUISITOS
 
 Antes del arranque, leer los cambios y las instrucciones incluidas
-en la revision instalada, especialmente UPGRADE.mojo, README_DXReg,
+en la revision instalada, especialmente UPGRADE.mojo, README_DXReg.es,
 README_DXWeb.
 No asumir que una actualizacion de codigo nunca cambia requisitos.
 

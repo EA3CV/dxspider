@@ -167,17 +167,33 @@ sub _list_command
     die "$name: local_data not initialized" unless defined($main::local_data) && length($main::local_data);
     return (1, $dxchan->msg('e5')) unless $dxchan->priv >= $priv;
     my @calls = map { uc $_ } grep { length } split /\s+/, $line;
+    # GLOBAL is a reserved destination selector for SET only.
+    my $global = $op eq 'set' && @calls && $calls[0] eq 'GLOBAL';
+    shift @calls if $global;
     return (1, $noline) unless @calls;
+    return (1, "Usage: set/$name [global] <call> ...")
+        if $op eq 'set' && grep { $_ eq 'GLOBAL' } @calls;
+    my $local = "$main::local_data/$name." . ($global ? 'global' : 'local');
+    if ($global) {
+        return (1, "Operation failed: invalid global list entry")
+            if grep { !_badlist_token($_, 'call') } @calls;
+        return (1, "Operation failed: not a writable regular source $local")
+            if -l $local || (-e $local && !-f $local);
+    }
     my @paths = _list_files($name);
     my %data = map { $_ => _list_read($_) } @paths;
     my %before = map { $_ => { %{$data{$_}} } } @paths;
-    my $local = "$main::local_data/$name.local";
     my @out;
     my %changed;
     for my $call (@calls) {
         my @found = grep { exists $data{$_}{$call} } @paths;
         if ($op eq 'set') {
-            if (@found) { push @out, $dxchan->msg('hasha', $call, $name); next; }
+            # A global request must persist the entry in that source even
+            # if it is already present in another layer. Never move or
+            # remove the other entry. Ordinary SET retains its union check.
+            if ($global ? exists($data{$local}) && exists($data{$local}{$call}) : @found) {
+                push @out, $dxchan->msg('hasha', $call, $name); next;
+            }
             if (!exists $data{$local}) { $data{$local} = { name => $name }; push @paths, $local; }
             $data{$local}{$call} = $main::systime || time;
             $changed{$local} = 1;
@@ -190,7 +206,16 @@ sub _list_command
     }
     for my $path (sort keys %changed) {
         die "cannot modify symlink $path" if -l $path;
-        if ($path =~ /\.[^\/]+$/) {
+        if ($global) {
+            # Keep all existing bytes (including comments and formatting).
+            my $old = exists $before{$path} ? readfilestr($path) : '';
+            $old = '' if !defined($old) && -z $path;
+            die "cannot read $path" unless defined $old;
+            die "source appeared before write $path" if !exists($before{$path}) && (-e $path || -l $path);
+            my @added = sort grep { $_ ne 'name' && !exists($before{$path}{$_}) } keys %{$data{$path}};
+            $old .= "\n" if length($old) && $old !~ /\n\z/;
+            _list_write_text($path, $old . join('', map { "$_\n" } @added), 1);
+        } elsif ($path =~ /\.[^\/]+$/) {
             my $old = readfilestr($path);
             my $out;
             if (defined $old) {
@@ -224,9 +249,20 @@ sub _list_command
 
 sub _list_write_text
 {
-    my ($path,$out) = @_;
+    my ($path,$out,$preserve) = @_;
     my ($fh,$tmp) = tempfile('.badlist-new-XXXXXX', DIR=>$main::local_data, UNLINK=>0);
-    my $ok=eval { print {$fh} $out or die $!; close($fh) or die $!; rename($tmp,$path) or die $!; 1 };
+    my $ok=eval {
+        if ($preserve && -e $path) {
+            my @st = stat($path); my @ts = stat($tmp);
+            die "cannot stat $path" unless @st && @ts;
+            if ($st[4] != $ts[4] || $st[5] != $ts[5]) {
+                chown($st[4],$st[5],$tmp) or die "chown $tmp: $!";
+            }
+            chmod($st[2] & 07777,$tmp) or die "chmod $tmp: $!";
+        }
+        print {$fh} $out or die $!; close($fh) or die $!;
+        rename($tmp,$path) or die $!; 1
+    };
     if (!$ok) { my $err=$@; close($fh) if fileno($fh); unlink $tmp; die $err; }
 }
 
@@ -291,6 +327,52 @@ sub show
 		push @out, $dxchan->msg('hashe', $_, cldatetime($self->{$_}));
 	}
 	return (1, @out);
+}
+
+
+# Administrative display of the effective in-memory list. The legacy show()
+# interface and all mutation and matching paths remain unchanged.
+sub show_entries
+{
+    my ($self, $priv, $dxchan, $query) = @_;
+    return (1, $dxchan->msg('e5')) unless $dxchan->priv >= $priv;
+    $query //= '';
+    $query =~ s/^\s+|\s+$//g;
+    my $needle = uc $query;
+    my @all = sort grep { $_ ne 'name' } keys %$self;
+    my @rows = grep { index(uc($_), $needle) >= 0 } @all;
+    my $name = uc $self->{name};
+    my $search = length $needle;
+    my @out = $search ? ('Search: literal substring (case-insensitive)')
+        : ("$name - active entries", '-' x 76,
+           sprintf('Entries: %d of %d', scalar @rows, scalar @all));
+    return (1, @out, 'No matching entries.', ($search ? ('-' x 76) : ())) unless @rows;
+
+    # Keep the timestamps previously reported by show(). Use two pairs
+    # where possible; never truncate even an unusually long stored key.
+    my $width = 8;
+    for (@rows) { $width = length($_) if length($_) > $width; }
+    $width = 53 if $width > 53;
+    my $date_width = 17;
+    my $fmt = "%-${width}s  %-${date_width}s";
+    my $header = sprintf($fmt, 'Callsign', 'Timestamp (UTC)');
+    my $rule = ('-' x $width) . '  ' . ('-' x $date_width);
+    my $columns = 2 * length($header) + 3 <= 76 ? 2 : 1;
+    push @out, join('   ', ($header) x $columns), join('   ', ($rule) x $columns);
+    my @line;
+    for my $call (@rows) {
+        my $date = cldatetime($self->{$call});
+        if (length($call) > $width) {
+            push @out, join('   ', @line) if @line;
+            @line = ();
+            while (length($call) > $width) { push @out, substr($call, 0, $width, ''); }
+        }
+        push @line, sprintf($fmt, $call, $date);
+        if (@line == $columns) { push @out, join('   ', @line); @line = (); }
+    }
+    push @out, join('   ', @line) if @line;
+    push @out, '-' x 76 if $search;
+    return (1, @out);
 }
 
 

@@ -1,3 +1,114 @@
+09Dec26======================================================================
+1. Restored the global option in set/baddx, set/badspotter, set/badnode and 
+   set/badword.
+   The corresponding .global files are automatically created if necessary.
+2. Added support for cron step expressions (*/5, 10-30/5, etc.) in all five 
+   DXCron scheduling fields.
+3. Fixed month filtering and invalid minute range validation in DXCron.
+4. Updated html/cron.html and added comprehensive DXCron help (HELP CRON).
+5. DXWeb Admin: Fixed incorrect offline node entries in Connections
+   and Neighbours by validating connect script filenames using the native 
+   DXSpider callsign validator.
+6. Updated DXWeb Admin to 2.0.24.
+08Dec26======================================================================
+1. Fix console page length overriding user startup settings.
+2. Fix DXWeb and DXWeb Admin Turnstile configuration permissions based on the
+   actual systemd service identities. Preserve the enabled state when
+   replacing keys, prevent silent protection bypass on configuration access
+   errors, and add a menu option to repair existing configuration permissions
+   without losing keys or settings.
+3. Update and harmonise the English and Spanish DXWeb installation manuals,
+   README, configuration diagrams and DXSpider guides.
+4. Improved show/baddx, show/badspotter, show/badnode and show/badword.
+5. badw_regex support with full legacy matching semantics, preserving the
+   enhanced BadWords engine and callsign protection. Optimized matching
+   performance, extended statistics and diagnostics, and added English and
+   Spanish guides for SYSOPs.
+6. Improved BadWords normalization guards to avoid false positives when
+   joining callsign-like tokens and matching short numeric assignments.
+07Dec26======================================================================
+1. Added support for remote reverse proxies in DXWeb and DXWeb Admin through
+   the DXWEB_TRUSTED_PROXIES configuration variable.
+2. Added explicit IPv4 and IPv6 trusted proxy validation, preserving client
+   IP identification, Origin validation and per-IP security limits.
+3. Maintained backward compatibility with direct access and local Nginx
+   reverse proxy configurations.
+4. Updated English and Spanish installation documentation, including Nginx
+   configuration examples for remote reverse proxies.
+5. Added bilingual configuration diagrams illustrating direct access,
+   local reverse proxy and remote reverse proxy architectures, including
+   the required environment variables for each scenario.
+6. Updated DXWeb to 4.0.8 and DXWeb Admin to 2.0.23.
+05Dec26======================================================================
+1. Fixed automatic migration of legacy DXQSL Berkeley DB databases to SQLite.
+2. Added migration support for installations where both dxqsl.v1j and
+   dxqsl.db already exist, preserving historical and newly collected data.
+3. Made migration transactional and restart-safe, preventing repeated imports
+   and preserving the original legacy database.
+4. Updated dxqsl_import and dxqsl_export commands to use the SQLite backend.
+04Dec26======================================================================
+1. Update and expand the DXWeb and DXWeb Admin installation guides (EN/ES).
+2. Fix PC92 K handling to accept valid node metadata when the IP field is
+   invalid or missing. Log the protocol error.
+03Dec26======================================================================
+1. Improved the authenticated session replacement message to include both
+   the new and previous connection IP addresses
+02Dec26======================================================================
+1. Enhanced the DXWeb installer and interactive menu to support custom ports
+   for DXWeb and DXWeb Admin, preserving existing settings during updates.
+   Improved service account detection, port conflict validation, Nginx
+   configuration and post-installation checks.
+2. Improve download.pl to automatically retry over IPv4 when an IPv6 download
+   fails or returns invalid content.
+3. Fix a UTF-8 regression in historical spot output affecting DXWeb and
+   DXWeb Admin after the introduction of persistent Web::UserChannel sessions
+4. Fix false spot rejection responses in the WebCluster protocol introduced
+   by persistent Web::UserChannel sessions.
+5. Keep unsolicited distribution events out of persistent WebCluster command
+   responses, fixing false announce rejections while preserving direct
+   command output and genuine rejection messages.
+6. Bind asynchronous HTTP and raw TCP operations to the originating web
+   command generation and channel identity. Discard stale output and
+   callbacks without completing a subsequent command or replacement session.
+01Dec26======================================================================
+1. Exempted the configured SYSOP ($myalias, priv == 9) from TML when
+   connecting through a trusted local connection.
+2. Prevented multiple TML penalties caused by queued messages following a
+   rejected connection, as well as duplicate connection history updates.
+3. Eliminated spurious connection history entries when TML penalties expire.
+4. Improved console.pl to display connection rejection reasons and
+   communication errors instead of silently exiting.
+5. Redesigned BadWords with a considerably faster detection engine based on
+   native Perl hashes, indexed searches and bitmask-based algorithms.
+   Improved UTF-8 handling and suppression of redundant debug traces.
+6. Fixed DXWeb installer health checks and rollback recovery (v0.52).
+7. Fixed standalone DXWeb Admin version reporting (v2.0.22).
+30Nov26======================================================================
+1. Strengthened authentication, dynamic privilege enforcement and immediate
+   session revocation following password, privilege or registration changes.
+2. Improved credential persistence, Unicode support and protection of
+   sensitive information in debug logs and web command histories.
+3. Implemented transactional multi-SSID updates in DXReg, including recovery
+   from process interruptions and reconciliation of registration history with
+   SQLite.
+4. Hardened #WEB transport with bounded queues, backpressure, frame size
+   limits and optional HMAC-SHA256 authentication.
+5. Added concurrent connection limits and authentication rate limiting per
+   source IP address.
+6. Strengthened Origin validation and trusted proxy handling.
+7. Added HTTP security headers, CSP policies and Subresource Integrity (SRI)
+   verification for external JavaScript and CSS dependencies.
+8. Improved SSH terminal isolation, session lifecycle management and cleanup
+   of residual processes.
+9. Hardened maintenance operations with execution timeouts, cooperative
+   cancellation and concurrency control.
+10.Improved historical file deletion and compression safety, including
+   protection against symbolic links, hard links and operations on active periods.
+11.Fixed duplicate user login and logout notifications.
+12.Eliminated duplicate web user entries in Connections and Users.
+13.Excluded technical #WEB-n channels from the Online Users count in Overview.
+14.Validated slow-client isolation and transport saturation handling.
+   Updated DXWeb to version 4.0.7 and DXWeb Admin to version 2.0.20.
 27Nov26======================================================================
 1. Restrict session takeover to the local console and DXWeb Admin.
 2. Make duplicate login rejection logging optional via the duplogin debug.

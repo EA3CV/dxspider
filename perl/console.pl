@@ -82,6 +82,7 @@ our $kpos = 0;
 our $inbuf = "";
 our $idle = 0;
 our $inscroll = 0;
+my $operator_command_sent = 0;
 
 my $top;
 my $bot;
@@ -319,6 +320,7 @@ sub rec_stdin
 			addtotop(' ', $inbuf);
 		
 			# send it to the cluster
+			$operator_command_sent = 1 unless $inbuf =~ /^\s*(?:Y|YES|N|NO)\s*$/i;
 			$conn->send_later("I$call|$inbuf");
 			$inbuf = "";
 			$pos = $lth = 0;
@@ -481,12 +483,31 @@ sub addtotop
 	show_screen() unless $inscroll;
 }
 
+# Keep the last server message outside the Curses screen so a rejection
+# remains visible when the terminal is restored.
+my $last_server_line = '';
+sub report_disconnect
+{
+	my $err = shift;
+	my $message = "Console disconnected";
+	if (defined $err && length $err) {
+		$err =~ s/[\x00-\x1f\x7f-\x9f]/ /g;
+		$message .= ": $err";
+	}
+	unless ($operator_command_sent) {
+		$message .= length($last_server_line)
+			? "\nLast server message: $last_server_line"
+			: "\nNo server message received.";
+	}
+	cease(0, "$message\n");
+}
+
 # handle incoming messages
 sub rec_socket
 {
 	my ($con, $msg, $err) = @_;
 	if (defined $err && $err) {
-		cease(1);
+		report_disconnect($err);
 	}
 	if (defined $msg) {
 		my ($sort, $incall, $line) = $msg =~ /^(\w)([^\|]+)\|(.*)$/;
@@ -500,15 +521,16 @@ sub rec_socket
 		$call = $incall if $call ne $incall;
 		
 		$line =~ s/[\x00-\x06\x08\x0a-\x19\x1b-\x1f\x80-\x9f]/./g;         # immutable CSI sequence + control characters
+		$last_server_line = $line if defined $line && $line =~ /\S/;
 		if ($sort && $sort eq 'Z') { # end, disconnect, go, away .....
-			cease(0);
+			report_disconnect();
 		} else {
 			$line = " " unless length($line);
 			addtotop($sort, $line);
 		}
 
 	} else {
-		cease(0);
+		report_disconnect();
 	}
 	$top->refresh();
 	$lasttime = time; 
@@ -544,8 +566,7 @@ sub idle_loop
 sub on_connect
 {
 	my $conn = shift;
-	$conn->send_later("A$call|$connsort width=$cols enhanced");
-	$conn->send_later("I$call|set/page " . ($maxshist-5));
+	$conn->send_later("A$call|$connsort width=$cols enhanced page=" . ($maxshist-5));
 	$conn->send_later("I$call|set/nobeep");
 }
 
@@ -595,7 +616,8 @@ doresize();
 
 $SIG{__DIE__} = \&sig_term;
 
-$conn = IntMsg->connect($clusteraddr, $clusterport, rproc => \&rec_socket);
+$conn = IntMsg->connect($clusteraddr, $clusterport, rproc => \&rec_socket,
+	eproc => sub { report_disconnect($_[1]); });
 $conn->{on_connect} = \&on_connect;
 $conn->{on_disconnect} = \&on_disconnect;
 
@@ -615,4 +637,4 @@ Mojo::IOLoop->singleton->reactor->io(\*STDIN => sub {
 Mojo::IOLoop->start;
 
 
-cease(0);
+report_disconnect();

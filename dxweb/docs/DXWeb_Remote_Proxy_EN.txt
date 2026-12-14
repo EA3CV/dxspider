@@ -1,0 +1,171 @@
+DXWEB AND DXWEB ADMIN - TRUSTED REVERSE PROXIES
+=============================================
+Revision: 8 December 2026. Applies to code containing DXWEB_TRUSTED_PROXIES.
+Reference: INSTALL_DXWEB.en; see DXWeb_Proxy_Configuration_EN.png.
+
+1. SCOPE AND SECURITY
+--------------------
+DXWeb and DXWeb Admin remain independent applications. A reverse proxy
+must forward both HTTP requests and WebSocket upgrades to the appropriate
+application. The internal WebCluster TCP connection to DXSpider, usually
+127.0.0.1:27754, stays on the DXSpider host. Do not expose it through Nginx.
+Normal radio cluster/Telnet connections are separate from the web proxy.
+
+DXWEB_TRUSTED_PROXIES is an optional comma-separated list of exact IPv4
+or IPv6 addresses of additional, trusted IMMEDIATE TCP peers. An unset or
+empty value adds no proxy trust. IPv4-mapped IPv6 aliases are normalized.
+No hostnames, CIDR ranges, wildcards, or unspecified addresses are allowed.
+127.0.0.1 and ::1 are controlled separately by DXWEB_TRUST_LOOPBACK_PROXY
+(default 1 for compatibility; 0 disables loopback header trust).
+Invalid configuration prevents the affected web service from starting.
+Each service reads its own environment at startup; restart it to apply.
+
+For listed remote peers, X-Forwarded-Proto must be a single http or https
+value and X-Real-IP a single valid IP address. A missing or malformed value
+rejects the WebSocket with HTTP 403. The original Host (including any
+non-default public port) and browser Origin must agree. Neither the Origin
+check nor the per-IP connection/authentication limits are disabled.
+Headers sent directly by unlisted peers do not grant trust. X-Forwarded-For
+is not used for DXWeb admission. Nginx must replace client-supplied forwarding
+headers rather than append or pass through unverified values. If an existing
+Nginx real_ip configuration changes $remote_addr, audit that trust chain.
+
+2. VALUES FOR EACH DEPLOYMENT
+-----------------------------
+                                     Direct   Local Nginx  Remote Nginx
+ DXWEB_TRUST_LOOPBACK_PROXY           0        1            0
+ DXWEB_TRUSTED_PROXIES                (empty)  (empty)      192.0.2.10
+ MOJO_REVERSE_PROXY                   0        1*           0
+
+ * Existing manager-generated local Nginx deployment; application-level
+   trust is controlled by DXWEB_TRUST_LOOPBACK_PROXY and the explicit list,
+   not by MOJO_REVERSE_PROXY. Remote mode uses MOJO_REVERSE_PROXY=0 to avoid
+   enabling Mojolicious's general forwarded-header processing. The app uses
+   the original TCP peer and physical TLS state for its own validation.
+
+The above are recommended explicit settings. If no variables are changed,
+existing direct and local Nginx deployments keep their historical behavior.
+For both a local and an authorized remote proxy, use loopback=1 and the
+explicit remote IP list. Never enable broad trust for arbitrary clients.
+
+Example addresses (replace these documentation-only addresses):
+  192.0.2.10 = Nginx source IP as seen by the application TCP socket.
+  192.0.2.20 = private DXSpider host address reachable by Nginx.
+
+For direct access, explicitly set all three variables in each service:
+  Environment=MOJO_REVERSE_PROXY=0
+  Environment=DXWEB_TRUST_LOOPBACK_PROXY=0
+  Environment=DXWEB_TRUSTED_PROXIES=
+An empty allowlist does not disable loopback trust by itself. When changing
+architecture, inspect existing systemd drop-ins and reconcile conflicting
+values. If present, the local 90-dxweb-direct-no-proxy.conf override must
+be removed or adapted before enabling a proxy. Preserve unrelated overrides.
+
+3. REMOTE NGINX: MANUAL CONFIGURATION
+------------------------------------
+The interactive manager configures local Nginx only. Remote Nginx remains
+an explicitly managed deployment; the manager does not provision the
+remote machine, firewall, TLS certificates, or custom listener overrides.
+Use existing installed services (direct mode as a starting point), preserve
+their actual service identities, and back up existing configuration.
+If listener overrides are present, the manager may reject later changes;
+reconcile them manually first. Do not remove an unrelated Nginx site.
+
+On the DXSpider host, create or merge systemd drop-ins using the examples:
+  /spider/dxweb/examples/dxweb.service.remote-proxy.conf.example
+  /spider/dxweb/examples/dxweb-admin.service.remote-proxy.conf.example
+
+Use systemctl edit dxweb.service and/or systemctl edit dxweb-admin.service.
+Replace both IPs and any ports with actual values. The effective settings:
+
+  DXWeb:       HTTP_HOST=192.0.2.20, HTTP_PORT=7480
+  DXWeb Admin: DXWEB_HOST=192.0.2.20, DXWEB_PORT=7481
+  Both:        DXWEB_SCHEME=http, MOJO_REVERSE_PROXY=0
+               DXWEB_TRUST_LOOPBACK_PROXY=0
+               DXWEB_TRUSTED_PROXIES=192.0.2.10
+  Admin only:  DXWEB_CLIENT_HOST=192.0.2.20
+               DXWEB_CLIENT_PORT=7480, DXWEB_CLIENT_SCHEME=http
+
+The Admin-to-DXWeb version query must use the actual backend listener,
+not the public Nginx URL. Leave the existing DXS_HOST/DXS_PORT values alone
+if correct; DXWeb Admin's technical cluster connection remains local.
+Only configure the application(s) installed and used.
+
+Restrict TCP 7480/7481 at the DXSpider host to the exact proxy IP(s) and
+necessary local access (including Admin's local backend query). Do not
+expose these ports to the Internet. HTTPS is strongly recommended on the
+public side, especially for Admin. HTTP upstream carries credentials in
+clear text: use a trusted private network or encrypted tunnel, or configure
+validated HTTPS upstream with certificate verification. Do not send these
+credentials across an untrusted link. Keep TCP 27754 private.
+
+On the separate Nginx host, adapt the example:
+  /spider/dxweb/examples/dxweb-remote-proxy.conf.example
+It has two HTTPS virtual servers, public ports 7380/7381, upstream ports
+7480/7481. It must be included in the http context (map must not be placed
+inside a server or location). Replace example hostnames and certificate
+paths; choose real public ports (443 with distinct names also works).
+Nginx must preserve the original Host and Origin; do not rewrite Origin.
+For a private HTTP-only test, use non-SSL listen and remove the certificate
+lines. Public Admin authentication over HTTP is not recommended.
+
+Validate the existing Nginx configuration and back up the changed site.
+After adapting the example, use nginx -t and reload only if it passes.
+On the DXSpider host, run:
+  systemctl daemon-reload
+  systemctl restart dxweb.service        # if installed/configured
+  systemctl restart dxweb-admin.service  # if installed/configured
+No DXSpider restart is required for this feature.
+
+4. VERIFY AND TROUBLESHOOT
+-------------------------
+Check the effective services and listener addresses on the DXSpider host:
+  systemctl cat dxweb.service dxweb-admin.service
+  systemctl is-active dxweb.service dxweb-admin.service
+  ss -ltn
+  journalctl -u dxweb.service -u dxweb-admin.service -n 60 --no-pager
+Check the backend(s) from the Nginx host (replace IP/ports):
+  curl -fsS http://192.0.2.20:7480/healthz
+  curl -fsS http://192.0.2.20:7481/healthz
+HTTP 503 means the application's cluster transport is not ready.
+
+Check the PUBLIC URL for each application. In browser Developer Tools,
+Network > WS, /ws must return HTTP 101 (Switching Protocols). Verify login,
+logout, spots/commands as appropriate and Admin privilege checks. A 403
+indicates Origin or address validation; check the Host including port,
+public scheme, source IP seen by the backend, forwarded headers and logs.
+502/504 usually indicates upstream connectivity/listener issues. A regular
+200 login page does not prove that the WebSocket upgrade works.
+
+From an authorized client, the following performs a real Upgrade request
+without logging in (replace URL/Origin; use trusted certificate):
+  curl --http1.1 -i --max-time 3 \
+    -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+    -H 'Sec-WebSocket-Version: 13' \
+    -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+    -H 'Origin: https://dx.example.net:7380' \
+    https://dx.example.net:7380/ws
+A 101 is success for the handshake; curl may then time out because a
+WebSocket remains open. Repeat for Admin using its real hostname/port.
+Repeat with a deliberately different Origin: expect 403, not 101. Do not
+weaken Origin validation to make a misconfigured proxy work.
+Test separate browser IPs and confirm the per-IP limits are independent.
+If necessary, reload the browser without cache to see the revised message.
+
+5. VALIDATION STATUS
+--------------------
+Validation on docker-2, 8 December 2026 (DXWeb 4.0.8 / Admin 2.0.23
+at final verification):
+  92/92  Perl admission, proxy trust and per-IP security tests.
+  19/19  Nginx TLS/WebSocket tests with native Mojolicious 9.49 fixtures.
+  18/18  End-to-end tests against both running applications: HTTP 101,
+         ready status, direct access, unauthorized proxy and invalid
+         headers/Origin rejected with HTTP 403, restoration of settings.
+  129/129 automatic checks passed; browser connections to both applications
+         through the simulated remote proxy also confirmed by the SYSOP.
+Final direct mode: both health endpoints HTTP 200, no trusted proxies.
+The remote proxy was simulated using a distinct loopback source address
+(127.0.0.2) with an isolated Nginx instance and TLS, not two physical hosts.
+Each actual deployment still requires its own firewall, certificate,
+listener, browser login and WebSocket verification. These results do not
+certify every network topology or the Turnstile configuration of another host.

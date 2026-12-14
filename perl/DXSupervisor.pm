@@ -16,8 +16,9 @@ use Msg;
 use Spot;
 use Route::Node;
 use DXUser;
+use DXUtil ();
 
-our $VERSION = '0.6';
+our $VERSION = '0.9';
 our $SCHEMA_VERSION = 1;
 our $MAX_CONNECTIONS = 512;
 our $boot_id = join('-', time(), $$, int(rand(0x7fffffff)));
@@ -52,10 +53,19 @@ sub _dxspider_version {
     return sprintf('%.2f', $v - 53) if $v >= 53 && $v < 59;
     return "$raw";
 }
+sub _logical_web_channel {
+    my ($c) = @_;
+    return eval { $c->isa('Web::UserChannel') && !$c->{web_released} } ? 1 : 0;
+}
+sub _technical_web_channel {
+    my ($c) = @_;
+    return eval { $c->isa('Web') && !$c->isa('Web::UserChannel') && $c->is_web } ? 1 : 0;
+}
 sub _kind {
     my ($c) = @_;
     return 'rbn'  if eval { $c->is_rbn };
-    return 'web'  if eval { $c->is_web || ($c->isa('Web::UserChannel') && !$c->{web_released}) };
+    return 'web' if _logical_web_channel($c);
+    return 'web'  if eval { $c->is_web };
     return 'node' if eval { $c->is_node };
     return 'user' if eval { $c->is_user };
     return 'other';
@@ -101,11 +111,22 @@ sub status {
     for my $rn (@route_nodes) {
         my @ru = eval { $rn->users }; @ru = () if $@;
         $network_users += scalar @ru;
+
     }
     $o->{direct_nodes} = 0 + $k{node};
     $o->{network_nodes} = 0 + scalar(@route_nodes);
     $o->{network_users} = 0 + $network_users;
     $o->{local_users} = 0 + $k{user};
+    # A user count is not a channel count; never count a technical transport.
+    # Retain the historical route-membership gauge unchanged for compatibility.
+    my %local_calls;
+    for my $c (@all) {
+        next unless (_kind($c) eq 'user' || _logical_web_channel($c)) && $c->{call} && $c->{call} !~ /\A#WEB(?:-\d+)?\z/i;
+        next if $c->{call} eq ($main::mycall // '');
+        $local_calls{uc($c->{call})}=1;
+    }
+    $o->{online_users} = scalar keys %local_calls;
+    $o->{web_transports} = scalar grep { _technical_web_channel($_) } @all;
     $o->{network_nodes_source} = 'Route::Node::get_all';
     $o->{network_users_source} = 'Route::Node::users';
     $o->{pending_connects} = scalar(@main::outstanding_connects);
@@ -126,6 +147,7 @@ sub _configured_peers {
         my $path = "$dir/$name";
         next unless -f $path && !-l $path && -r $path;
         my $call = uc($name);
+        next unless DXUtil::is_callsign($call);
         my $login;
         if (open my $fh, '<', $path) {
             my $lines = 0;
@@ -177,11 +199,14 @@ sub connections {
         my $local_dxu = eval { DXUser::get($call) };
         my $rnode = $c ? eval { Route::Node::get($c->{call}) } : undef;
         my $kind = $c ? _kind($c) : ($h->{last_kind} || ($configured->{$call} ? 'node' : 'other'));
+        my $logical = $c && _logical_web_channel($c);
+        my $owner = $logical ? $c->{web_owner} : undef;
+        my $owned = $owner ? $owner->{web_users}{$call} : undef;
         push @rows, {
-            call => $call, kind => $kind, configured => $configured->{$call} ? 1 : 0, online => $c ? 1 : 0,
+            call => $call, kind => $logical ? 'web' : $kind, logical_web => $logical ? 1 : 0, web_channel => $owner ? $owner->{call} : undef, configured => $configured->{$call} ? 1 : 0, online => $c ? 1 : 0,
             sort => $c ? ($c->{sort} || '') : ($local_dxu ? ($local_dxu->{sort} || '') : ''), state => $c ? ($c->{state} || '') : 'offline',
             connected_since => $c ? _num($c->{startt}) : 0,
-            outbound => $c ? (defined $c->{outbound} ? _bool($c->{outbound}) : ($conn && defined $conn->{outgoing} ? _bool($conn->{outgoing}) : undef)) : ($h->{last_direction} eq 'out' ? 1 : $h->{last_direction} eq 'in' ? 0 : undef),
+            outbound => $c ? (defined $c->{outbound} ? _bool($c->{outbound}) : ($conn && defined $conn->{outgoing} ? _bool($conn->{outgoing}) : undef)) : (($h->{last_direction}//'') eq 'out' ? 1 : ($h->{last_direction}//'') eq 'in' ? 0 : undef),
             errors => $c ? _num($c->{errors}) : 0,
             ip => $c ? ($c->{hostname} || ($conn ? ($conn->{peerhost} || '') : '')) : ($h->{last_host} || ''),
             connect_count => _num($h->{connect_count}), disconnect_count => _num($h->{disconnect_count}),
@@ -221,6 +246,13 @@ sub connections {
                 && $c->{call} eq $main::mycall
             ) ? 1 : 0,
         };
+        if ($logical) {
+            my $r = $rows[-1];
+            $r->{state} = 'WEB'; $r->{outbound} = undef;
+            $r->{ip} = $owned->{ip} if $owned && defined $owned->{ip};
+            $r->{connected_since} = _num($owned->{startt}) if $owned;
+            $r->{$_} = undef for qw(cnum queue_depth errors bytes_in bytes_out lines_in lines_out);
+        }
     }
     # Offline logical Web users are retained separately from physical channels.
     # Do not show a stale OFFLINE row when the same CALL is currently present.
@@ -231,7 +263,7 @@ sub connections {
     }
     # Reuse the logical snapshot collected before generic history selection.
     for my $e (sort { ($b->{last_event} || 0) <=> ($a->{last_event} || 0) } @$logical_offline) {
-        next if $web_live{$e->{call}} || $live{$e->{call}};
+        next if $web_live{uc($e->{call})} || $live{uc($e->{call})};
         if (@rows >= $MAX_CONNECTIONS && @active <= $MAX_CONNECTIONS) {
             $truncated = 1;
             last;
@@ -252,7 +284,7 @@ sub connections {
         };
     }
     my $o=_base();
-    $o->{total}=scalar(@all_full); $o->{truncated}=$truncated; $o->{connections}=\@rows;
+    $o->{total}=scalar(@all_full); $o->{truncated}=$truncated; $o->{connections}=\@rows; $o->{logical_web_included}=1;
     $o->{connection_totals}=$hist->{totals}; $o->{connection_retained}=$hist->{retained};
     $o->{connection_retention_seconds}=$hist->{retention_seconds};
     $o->{incoming_login}=$hist->{incoming_login} if ref($hist->{incoming_login}) eq 'HASH';
@@ -301,7 +333,7 @@ sub traffic {
 sub web {
     my @rows;
     for my $c (DXChannel::get_all()) {
-        next unless eval { $c->is_web };
+        next unless _technical_web_channel($c);
         my $conn=$c->{conn};
         my ($waiting,$can_write)=(0,0);
         if ($conn) { $waiting=eval{$conn->bytes_waiting}||0 if $conn->can('bytes_waiting'); $can_write=eval{$conn->can_write}?1:0 if $conn->can('can_write'); }
