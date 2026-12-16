@@ -1,3 +1,33 @@
+16Dec26======================================================================
+1. Clarify PCPROT bad node debug messages by explicitly indicating that the
+   packet has been dropped. No changes to filtering logic. Thanks Mikel EA2CW
+2. Preserve valid PC92 A/C/D topology when a NODE OBJECT names the local
+   node; ignore that object for local routing without changing identity
+   checks or implicit RELAY deletion semantics. DXProtHandle.pm
+3. Fix an exception in cluster.pl when checking an existing channel whose
+   connection is not an object.
+4. Show unknown namespaced web command names including abbreviations and
+   nested commands without echoing arguments. DXCommandmode.pm
+5. Remove obsolete CVS update scripts, ignore files and documentation;
+   document Git updates.
+6. Separate stored badlist entries from derived base-call matching,
+   preserving matching behaviour and explicit source records.
+7. Preserve badlist timestamps across loading, merging and copyhash
+   conversions. Display unknown historical dates as Unknown.
+8. Improve badlist administrative output, prefix searches and
+   reporting of stored entries versus matching rules.
+9. Improve BadWords diagnostic and list display formatting.
+15Dec26======================================================================
+1. Preserve orphaned legacy QSL records with empty callsigns during SQLite
+   migration, and prevent new empty QSL records. QSL.pm
+2. Document USDB support for US states and Canadian provinces in show/usdb
+   and spot state filters.
+3. Allow empty USDB cities, skip and count invalid records, and refuse empty
+   rebuilds while preserving atomic replacement. USDB.pm, create_usdb.pl
+4. Fix the RBN inactivity time calculation, retaining the existing
+   60-second threshold. RBN.pm
+5. Add support for SDC Skimmer spot format and improve UTC timestamp
+   validation. RBN.pm . Thanks, Andy VA3CW.
 14Dec26======================================================================
 1. Fixed live traffic counter updates when historical metrics collection
    is disabled. dxweb-admin/admin.pl, admin.js
@@ -31,15 +61,15 @@
 1. Fixed exact callsign and SSID selection, group counting and default filter
    reporting.
 2. Improved geographical coordinate validation, Maidenhead locator conversion,
-   distance calculation and handling of zero coordinates. Also calendar 
+   distance calculation and handling of zero coordinates. Also calendar
    arithmetic, Julian date conversions, UTC date display and midnight rounding.
    Julian.pm, IsoTime.pm, Sun.pm, yesterday, show/date
 3. Fixed Bands.pm aliases, region definitions and deterministic band ordering.
 4. Improved astronomical queries, satellite tracking limits, MUF calculations
    and propagation documentation.
-5. Improved HTTP port handling and orbital data import validation and 
+5. Improved HTTP port handling and orbital data import validation and
    publication. AsyncMsg.pm, get/keps, importkeps.pl
-6. Improved message import recovery and preservation of source files when 
+6. Improved message import recovery and preservation of source files when
    processing fails. DXMsg.pm
 7. Fixed internal buffer handling, empty list counting, JSON error recovery
    and installation root handling.
@@ -48,8 +78,8 @@
    neighbours. DXSupervisor.pm
 9. Improved DXWeb and DXWeb Admin spot highlighting, geographical presentation
    and topology refresh.
-10.Improved historical Metrics queries, background preloading, snapshot 
-   publication, maintenance cache consistency and recovery from Metrics 
+10.Improved historical Metrics queries, background preloading, snapshot
+   publication, maintenance cache consistency and recovery from Metrics
    activation failures. DXWebHistory.pm, DXWebBurstSnapshot.pm
 11.Updated multilingual command help and repaired incomplete historical
    documentation pages. Commands_*.hlp
@@ -235,11 +265,11 @@
    could incorrectly trigger concurrent modification detection  >:(
 2. Extend public IP normalisation to cover routed private networks, including
    VLANs and private overlays, without requiring directly connected routes.
-3. Fix a regression in Web.pm affecting classic IntMsg #WEB clients. Only 
+3. Fix a regression in Web.pm affecting classic IntMsg #WEB clients. Only
    attempt JSON decoding for object-shaped input before protocol negotiation.
    Thanks to Daniel, DA6IT, for reporting.
 4. Reject HTML/XML documents when loading bad lists, preventing unintended
-   filtering of legitimate spots. Exclude backup and disabled files from 
+   filtering of legitimate spots. Exclude backup and disabled files from
    bad-list loading.
 25Nov26======================================================================
 1. Improved startup resilience against corrupt or malformed bad-list files.
@@ -258,14 +288,14 @@
    if the native CIDR engine fails.
 8. Added support for badip.vpn, including compatibility with load/badip.
 9. Added copyhash.pl to merge multiple hash and plain-text files.
-10.Enhanced the download command to support wildcard file selection and a 
+10.Enhanced the download command to support wildcard file selection and a
    secondary mirror for known DXSpider resources.
 24Nov26======================================================================
 1. Fixed a PC92 A/C/D regression where invalid callsigns listed in badspotter
    could cause an entire packet to be rejected and rolled back.
-2. Exclude badw_regex files, with or without extensions, from DXHash startup 
+2. Exclude badw_regex files, with or without extensions, from DXHash startup
    bad-list validation, preserving their original contents and format.
-3. DXWeb Admin: obtain live Overview snapshots independently of historical 
+3. DXWeb Admin: obtain live Overview snapshots independently of historical
    metrics collection.
 4. DXWeb Admin: improve Peers diagram layout for large numbers of direct neighbours.
    DXWeb to 4.0.6 and DXWeb Admin to 2.0.19.

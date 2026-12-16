@@ -125,11 +125,11 @@ Puedes usar cualquiera de las siguientes opciones en esta línea:
   call_dxcc <prefijos o números>    eg: 61,62 (datos de: sh/pre G)
   call_itu <prefijos o números>     or: G,GM,GW
   call_zone <prefijos o números>
-  call_state <estados>                ej: VA,NH,RI,ME 
+  call_state <estados/provincias>    MA,ON,QC,BC
   by_dxcc <prefijos o números>
   by_itu <prefijos o números>
   by_zone <prefijos o números>
-  by_state <estados>                ej: VA,NH,RI,ME 
+  by_state <estados/provincias>    MA,ON,QC,BC
   origin <prefijos>
   channel <prefijos>
 
@@ -148,15 +148,17 @@ Puedes usar el comodín 'all' para aceptar todo, ej:
 
   acc/spot 3 all
 
-Para usuarios de USA 
+Para estados de USA y provincias de Canadá en USDB
 
   acc/spots by_state VA,NH,RI,MA,ME
 
-sólo aceptará spots de estaciones USA que se encuentren en esos estados
+sólo aceptará spots de estaciones que se encuentren en esos estados
 y por ejemplo, rechazará un spot que ponga un usuario de Florida.
 
 Esto quizás para usuarios avanzados...
 
+Los códigos de estado/provincia son de dos letras de USDB (USA y Canadá), ej: MA,ON,QC,BC.
+El indicativo debe existir en USDB; no se deduce la provincia del prefijo.
 
 === 8^ACCEPT/SPOTS <indicativo> [input] [0-9] <pattern>^Filtro spots version sysop
 Este nivel afecta al sysop permitiéndole definir un filtro para un indicativo
@@ -1644,11 +1646,11 @@ Puedes usar cualquiera de las siguientes opciones en esta línea:
   call_dxcc <prefijos o números>    ej: 61,62 (datos de: sh/pre G)
   call_itu <prefijos o números>     o: G,GM,GW
   call_zone <prefijos o números>
-  call_state <estados>                ej: VA,NH,RI,ME
+  call_state <estados/provincias>    MA,ON,QC,BC
   by_dxcc <prefijos o números>
   by_itu <prefijos o números>
   by_zone <prefijos o números>
-  by_state <estados>                ej: VA,NH,RI,ME
+  by_state <estados/provincias>    MA,ON,QC,BC
   origin <prefijos>
   channel <prefijos>
 
@@ -1668,6 +1670,9 @@ Puedes usar el comodín 'all' para rechazar todo, ej:
   rej/spot 3 all
 
 Esto quizás para usuarios avanzados...
+
+Los códigos de estado/provincia son de dos letras de USDB (USA y Canadá), ej: MA,ON,QC,BC.
+El indicativo debe existir en USDB; no se deduce la provincia del prefijo.
 
 === 8^REJECT/ROUTE <indicativo> [0-9] <pattern>^Define un filtro que rechaza rutas
 Crea un filtro para "rechazar rutas en el protocolo PC".
@@ -3199,13 +3204,11 @@ Si se dan algunos prefijos, entonces veremos la hora UTC y la UTC más
 la diferencia horaria ( no incluye DST ) con respecto a esos países
 para los que hemos dado el prefijo o indicativo.
 
-=== 0^SHOW/USDB [indicativo ..]^Muestra información de la base de datos de la FCC
-Muestra la Ciudad y el Estado de un indicativo de la base de datos
-de la FCC. Para ello se habrá tenido que implementar dicha base de datos
-en nuestro cluster, ejemplo:-
+=== 0^SHOW/USDB [indicativo ..]^Muestra información de USDB (USA y Canadá)
+Muestra la ciudad y el estado o provincia de los indicativos de USDB.
+Los registros canadienses deben estar presentes en la base instalada.
 
-  sh/usdb k1xx
-
+  sh/usdb k1xx ve3cgr
 
 === 0^SHOW/VHFSTATS^Muestra las estadísticas de los últimos 31 días en VHF
 Muestra una lista día por día de los spots recibidos en los últimos

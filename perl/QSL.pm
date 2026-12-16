@@ -143,12 +143,13 @@ sub _integrity_ok
 # QSL records are JSON arrays: [call, [[manager, count, last_time, reporter], ...]].
 # Validate before touching the destination.  A malformed record aborts the
 # complete import rather than silently discarding historical information.
+# Only the quarantine path may validate a record with an empty key.
 sub _migration_record
 {
-    my ($key, $value, $source) = @_;
+    my ($key, $value, $source, $allow_empty) = @_;
     my $r = eval { $json->decode($value, undef, 1) };
     die "QSL: invalid record for '$key' in $source"
-        unless defined($key) && length($key) && ref($r) eq 'ARRAY'
+        unless defined($key) && (length($key) || $allow_empty) && ref($r) eq 'ARRAY'
         && @$r == 2 && defined($r->[0]) && !ref($r->[0])
         && $r->[0] eq $key && ref($r->[1]) eq 'ARRAY';
     my %seen;
@@ -231,25 +232,39 @@ sub _migrate_legacy
             $old_db = tie %old, 'DB_File', $legacy, O_RDONLY, 0, $DB_File::DB_BTREE
                 or die "QSL: cannot open legacy database $legacy: $!";
             my ($before) = $h->selectrow_array('SELECT COUNT(*) FROM kv');
-            my ($count, $inserted, $merged) = (0,0,0);
+            my ($count, $inserted, $merged, $quarantined) = (0,0,0,0);
             my $get = $h->prepare('SELECT value FROM kv WHERE key=?');
             my $put = $h->prepare('INSERT OR REPLACE INTO kv (key,value) VALUES (?,?)');
             my ($key, $value);
             my $status = $old_db->seq($key, $value, DB_File::R_FIRST());
             while ($status == 0) {
-                my $r = _migration_record($key, $value, $legacy);
-                $get->execute($key);
-                my ($existing) = $get->fetchrow_array;
-                $get->finish;
-                if (defined $existing) {
-                    $r = _merge_legacy_record(_migration_record($key, $existing, 'SQLite'), $r);
-                    $value = $json->encode($r, 1);
-                    die "QSL: cannot encode merged record '$key'" unless defined $value;
-                    ++$merged;
+                if (defined($key) && $key eq '') {
+                    # A legacy aggregate without a callsign cannot be assigned
+                    # to a station. Validate it and retain its exact bytes,
+                    # but never expose it as an ordinary QSL record.
+                    _migration_record($key, $value, $legacy, 1);
+                    $h->do(q{CREATE TABLE IF NOT EXISTS qsl_legacy_orphans (
+                        key TEXT PRIMARY KEY NOT NULL CHECK(key=''), value BLOB NOT NULL)});
+                    my $save = $h->prepare('INSERT INTO qsl_legacy_orphans (key,value) VALUES (?,?)');
+                    $save->bind_param(1, $key);
+                    $save->bind_param(2, $value, DBI::SQL_BLOB());
+                    $save->execute;
+                    ++$quarantined;
                 } else {
-                    ++$inserted; # Preserve the original JSON bytes for old-only records.
+                    my $r = _migration_record($key, $value, $legacy);
+                    $get->execute($key);
+                    my ($existing) = $get->fetchrow_array;
+                    $get->finish;
+                    if (defined $existing) {
+                        $r = _merge_legacy_record(_migration_record($key, $existing, 'SQLite'), $r);
+                        $value = $json->encode($r, 1);
+                        die "QSL: cannot encode merged record '$key'" unless defined $value;
+                        ++$merged;
+                    } else {
+                        ++$inserted; # Preserve the original JSON bytes for old-only records.
+                    }
+                    $put->execute($key, $value);
                 }
-                $put->execute($key, $value);
                 ++$count;
                 $status = $old_db->seq($key, $value, DB_File::R_NEXT());
             }
@@ -259,15 +274,17 @@ sub _migrate_legacy
             die "QSL: legacy source changed during migration: $legacy"
                 unless _legacy_digest($legacy) eq $source_sha;
             my ($after) = $h->selectrow_array('SELECT COUNT(*) FROM kv');
-            die "QSL: migration count mismatch" unless $count == $inserted + $merged
+            die "QSL: migration count mismatch" unless $count == $inserted + $merged + $quarantined
                 && $after == $before + $inserted;
             die "QSL: SQLite integrity_check failed after legacy migration"
                 unless _integrity_ok($h);
+            # legacy_keys includes quarantined records; inserted and merged
+            # count only ordinary KV records.
             $h->do(q{INSERT INTO qsl_legacy_migration
                 (id,source_sha256,source_path,imported_at,legacy_keys,inserted_keys,merged_keys)
                 VALUES (1,?,?,?,?,?,?)}, undef, $source_sha, $legacy, time,
                 $count, $inserted, $merged);
-            $stats = [$count, $inserted, $merged];
+            $stats = [$count, $inserted, $merged, $quarantined];
         }
         $h->commit;
         1;
@@ -279,7 +296,7 @@ sub _migrate_legacy
         eval { $h->rollback unless $h->{AutoCommit} };
         die "QSL: legacy migration failed (original retained): $err";
     }
-    dbg("QSL: migrated $stats->[0] legacy keys ($stats->[1] inserted, $stats->[2] merged) from $legacy")
+    dbg("QSL: processed $stats->[0] legacy keys ($stats->[1] inserted, $stats->[2] merged, $stats->[3] quarantined) from $legacy")
         if $stats;
     return $stats;
 }
@@ -349,7 +366,8 @@ sub finish
 sub new
 {
     my ($pkg, $call) = @_;
-    return bless [uc $call, []], $pkg;
+    # Callers expect an object even if an old spot has no callsign.
+    return bless [defined($call) ? uc($call) : '', []], $pkg;
 }
 
 # called $self->update(comment, time, spotter)
@@ -359,6 +377,7 @@ sub update
 {
     return unless $dbh && !$readonly;
     my $self = shift;
+    return unless defined($self->[0]) && length($self->[0]);
     my $line = shift;
     my $t = shift;
     my $by = shift;
@@ -407,7 +426,9 @@ sub update
 sub get
 {
     return undef unless $dbh;
-    my $key = uc shift;
+    my $call = shift;
+    return undef unless defined($call) && length($call);
+    my $key = uc $call;
     $get_sth ||= $dbh->prepare(q{SELECT value FROM kv WHERE key = ?});
     $get_sth->execute($key);
     my ($value) = $get_sth->fetchrow_array;
@@ -420,6 +441,7 @@ sub put
     return unless $dbh && !$readonly;
     my $self = shift;
     my $key = $self->[0];
+    return unless defined($key) && length($key);
     my $value = encode($self);
     $put_sth ||= $dbh->prepare(q{INSERT OR REPLACE INTO kv (key,value) VALUES (?,?)});
     return $put_sth->execute($key, $value);

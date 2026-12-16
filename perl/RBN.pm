@@ -267,6 +267,9 @@ sub normal
 	dbg "RBN:RAW,$line" if isdbg('rbnraw');
 	return unless $line=~/^DX\s+de/;
 
+	# SDC Skimmer inserts a source tag just before the UTC time.
+	$line =~ s/\s+SDC(?=\s+\d{4}Z$)//;
+
 	my (undef, undef, $origin, $qrg, $call, $mode, $s, $m, $spd, $u, $sort, $t, $tx) = split /[:\s]+/, $line;
 
 	# fix up "direct" (from a "skimmer server") connections
@@ -326,6 +329,7 @@ sub normal
 	++$self->{noraw};
 	++$self->{noraw10};
 	++$self->{norawhour};
+	$self->{lasttime} = $now;		# last input counted by the quiet-feed watchdog
 	
 	my $b;
 	
@@ -379,6 +383,10 @@ sub normal
 		my $sp = "$call|$nqrg";		  # hopefully the skimmers will be calibrated at least this well!
 
 		# deal with the unix time
+		unless (defined $t && is_ztime($t)) {
+			dbg "RBN:ERR invalid spot time,$line" if $dbgrbn;
+			return;
+		}
 		my ($hh,$mm) = $t =~ /(\d\d)(\d\d)Z$/;
 		my $utz = $hh*3600 + $mm*60 + $main::systime_daystart; # possible issue with late spot from previous day
 		$utz -= 86400 if $utz > $now+3600;					   # too far ahead, drag it back one day
@@ -862,7 +870,7 @@ sub per_minute
 	foreach my $dxchan (DXChannel::get_all()) {
 		next unless $dxchan->is_rbn;
 		dbg "RBN:STATS minute $dxchan->{call} raw: $dxchan->{noraw} retrieved spots: $dxchan->{norbn} delivered: $dxchan->{nospot} after filtering to users: " . scalar keys %{$dxchan->{nousers}} if isdbg('rbnstats');
-		if ($dxchan->{noraw} == 0 && $dxchan->{lasttime} > 60) {
+		if ($dxchan->{noraw} == 0 && $main::systime - $dxchan->{lasttime} >= 60) {
 			LogDbg('err', "RBN: no input from $dxchan->{call}, disconnecting");
 			$dxchan->disconnect;
 		}

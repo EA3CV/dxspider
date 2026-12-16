@@ -124,11 +124,11 @@ You can use any of the following things in this line:-
   call_dxcc <prefixes or numbers>    eg: 61,62 (from eg: sh/pre G)
   call_itu <prefixes or numbers>     or: G,GM,GW
   call_zone <prefixes or numbers>
-  call_state <states>                eg: VA,NH,RI,ME
+  call_state <states/provinces>    MA,ON,QC,BC
   by_dxcc <prefixes or numbers>
   by_itu <prefixes or numbers>
   by_zone <prefixes or numbers>
-  by_state <states>                eg: VA,NH,RI,ME
+  by_state <states/provinces>    MA,ON,QC,BC
   origin <prefixes>
   channel <prefixes>
 
@@ -149,12 +149,14 @@ You can use the tag 'all' to accept everything, eg:
 
   acc/spot 3 all
 
-for US states 
+for US states and Canadian provinces in USDB
 
   acc/spots by_state VA,NH,RI,MA,ME
 
 but this probably for advanced users...
 
+State/province codes are two letters from USDB (USA and Canada), e.g. MA,ON,QC,BC.
+The callsign must have a matching USDB record; no province is inferred from its prefix.
 
 === 8^ACCEPT/SPOTS <call> [input] [0-9] <pattern>^Spot filter sysop version
 This version allows a sysop to set a filter for a callsign as well as the
@@ -1900,11 +1902,11 @@ You can use any of the following things in this line:-
   call_dxcc <prefixes or numbers>    eg: 61,62 (from eg: sh/pre G)
   call_itu <prefixes or numbers>     or: G,GM,GW
   call_zone <prefixes or numbers>
-  call_state <states>                eg: VA,NH,RI,ME
+  call_state <states/provinces>    MA,ON,QC,BC
   by_dxcc <prefixes or numbers>
   by_itu <prefixes or numbers>
   by_zone <prefixes or numbers>
-  by_state <states>                eg: VA,NH,RI,ME
+  by_state <states/provinces>    MA,ON,QC,BC
   origin <prefixes>
   channel <prefixes>
 
@@ -1926,6 +1928,9 @@ You can use the tag 'all' to reject everything eg:
   rej/spot 3 all
 
 but this probably for advanced users...
+
+State/province codes are two letters from USDB (USA and Canada), e.g. MA,ON,QC,BC.
+The callsign must have a matching USDB record; no province is inferred from its prefix.
 
 === 8^REJECT/ROUTE <call> [0-9] <pattern>^Set an 'reject' filter line for routing
 Create an 'reject this routing PC Protocol' line for a filter. 
@@ -3605,11 +3610,11 @@ time and UTC as the computer has it right now. If you give some prefixes
 then it will show UTC and UTC + the local offset (not including DST) at
 the prefixes or callsigns that you specify.
 
-=== 0^SHOW/USDB [call ..]^Show information held on the FCC Call database
-Show the City and State of a Callsign held on the FCC database if
-his is being run on this system, eg:-
+=== 0^SHOW/USDB [call ..]^Show USDB callsign information (USA and Canada)
+Show the city and state or province for callsigns stored in USDB.
+Canadian records must be present in the installed database.
 
-  sh/usdb k1xx
+  sh/usdb k1xx ve3cgr
 
 === 0^SHOW/VHFSTATS [days] [date]^Show the VHF DX Statistics
 Show the VHF DX spots breakdown by band for the last 

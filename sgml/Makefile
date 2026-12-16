@@ -2,7 +2,7 @@
 # Makefile for Ian, 2.1.2001
 #
 
-all:	sgml ../html/adminmanual_en.html ../txt/adminmanual_en.txt ../html/installation_en.html ../txt/installation_en.txt ../html/spiderFAQ_en.html ../txt/spiderFAQ_en.txt ../html/usermanual_en.html ../txt/usermanual_en.txt ../html/spiderCVS_en.html ../txt/spiderCVS_en.txt ../html/filtering_en.html ../txt/filtering_en.txt
+all:	sgml ../html/adminmanual_en.html ../txt/adminmanual_en.txt ../html/installation_en.html ../txt/installation_en.txt ../html/spiderFAQ_en.html ../txt/spiderFAQ_en.txt ../html/usermanual_en.html ../txt/usermanual_en.txt ../html/filtering_en.html ../txt/filtering_en.txt
 
 sgml: ../cmd/Commands_en.hlp adminmanual.sgml usermanual.sgml
 	# Create the admin manual sgml file
@@ -36,12 +36,6 @@ sgml: ../cmd/Commands_en.hlp adminmanual.sgml usermanual.sgml
 
 #	../txt/usermanual_en.txt: usermanual_en.sgml
 	sgml2txt -f usermanual_en.sgml
-
-#	../html/spiderCVS_en.html: spiderCVS_en.sgml
-	sgml2html spiderCVS_en.sgml
-
-#	../txt/spiderCVS_en.txt: spiderCVS_en.sgml
-	sgml2txt -f spiderCVS_en.sgml
 
 #	../html/filtering_en.html: filtering_en.sgml
 	sgml2html filtering_en.sgml

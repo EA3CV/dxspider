@@ -103,9 +103,11 @@ Alle dieser Schluesselwoerter koennen verwendet werden:
   call_dxcc <prefixes oder nummern>    z.B.: 61,62 (von z.B.: sh/pre G)
   call_itu <prefixes oder nummern>     oder: G,GM,GW
   call_zone <prefixes oder nummern>
+  call_state <Staaten/Provinzen>    MA,ON,QC,BC
   by_dxcc <prefixes oder nummern>
   by_itu <prefixes oder nummern>
   by_zone <prefixes oder nummern>
+  by_state <Staaten/Provinzen>    MA,ON,QC,BC
   origin <prefixes>
   channel <prefixes>
 
@@ -125,7 +127,8 @@ Du kannst die Marke 'all' benutzen um ALLES zu akzeptieren z.B.:
 
   acc/spot 3 all
 
-
+Staaten-/Provinzcodes aus USDB (USA und Kanada) haben zwei Buchstaben, z.B. MA,ON,QC,BC.
+Das Rufzeichen muss in USDB stehen; die Provinz wird nicht aus dem Prefix abgeleitet.
 
 === 8^ACCEPT/SPOTS <rufzeichen> [input] [0-9] <Muster>^Spot Filter Sysop Version
 Diese Version erlaubt dem Sysop ein Filter fuer ein Rufzeichen als auch fuer
@@ -1408,9 +1411,11 @@ Folgende Schluesselwoerter koennen in einer Zeile angewendet werden:-
   call_dxcc <prefixes oder nummern>    z.B.: 61,62 (von z.B.: sh/pre G)
   call_itu <prefixes oder nummern>     oder: G,GM,GW
   call_zone <prefixes oder nummern>
+  call_state <Staaten/Provinzen>    MA,ON,QC,BC
   by_dxcc <prefixes oder nummern>
   by_itu <prefixes oder nummern>
   by_zone <prefixes oder nummern>
+  by_state <Staaten/Provinzen>    MA,ON,QC,BC
   origin <prefixes>
   channel <prefixes>
 
@@ -1433,6 +1438,9 @@ unterdruecken z.B.:-
   rej/spot 3 all
 
 das macht in einem Cluster dann aber wohl wenig Sinn ;-)
+
+Staaten-/Provinzcodes aus USDB (USA und Kanada) haben zwei Buchstaben, z.B. MA,ON,QC,BC.
+Das Rufzeichen muss in USDB stehen; die Provinz wird nicht aus dem Prefix abgeleitet.
 
 === 8^REJECT/ROUTE <rufzeichen> [0-9] <Muster>^Setzt eine 'reject' Filter Zeile fuer routing
 Erzeugt eine 'lehne dieses PC Protokoll' Zeile fuer ein Filter.
@@ -2398,6 +2406,12 @@ oder in drei Tagen:-
 Wenn kein Rufzeichen oder Prefix eingegeben wird, bekommt man
 als Ausgabe die lokale Rechnerzeit geliefert.
 Ansonsten erhaelt man die Zeit am Standort von <prefix> oder <callsign>.
+
+=== 0^SHOW/USDB [Rufzeichen ..]^Zeigt USDB-Daten (USA und Kanada)
+Zeigt Ort und Staat oder Provinz fuer Rufzeichen in USDB.
+Kanadische Rufzeichen muessen in der installierten Datenbank stehen.
+
+  sh/usdb k1xx ve3cgr
 
 === 0^SHOW/VHFSTATS^Zeigt eine VHF DX Statistik fuer die letzten 31 Tage
 Ausgabe erfolgt per Band.

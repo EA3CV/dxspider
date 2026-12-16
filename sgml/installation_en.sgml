@@ -1552,45 +1552,7 @@ do it that way because it suits me.
 <sect1>Getting Spider
 
 <P>
-Get the current version of the DX Spider distribution. This needs
-to be v1.50 or later. You've got two ways (currently) of getting
-this; either get a CVS update from sourceforge (if you don't know
-what this is, then it isn't for you) or get the latest "official"
-release from:
-
-<htmlurl url="http://www.dxcluster.org/download/index.html" name="http://www.dxcluster.org/download/index.html">
-
-or if you want the lastest snapshot of CVS version (which is produced 
-every night):-
-
-<htmlurl url="http://www.dxcluster.org/download/CVSlatest.tgz" name="http://www.dxcluster.org/download/CVSlatest.tgz">
-
-This is generally the best one to go for as it is completely up to
-date. However, there is always the very slight chance that it might
-unstable. Generally, there will be a note on the website if this is 
-the case. 
-
-
-The only difference between "CVSlatest.tgz" and the latest
-"official" release version is that it is more up to date. <bf>Do not confuse 
-the "CVSlatest.tgz" file with "Downloading from Sourceforge with CVS" - they
-are two quite different things.</bf>  "Downloading from Sourceforge with CVS" is
-explained in a section within the Admin manual.
-
-<p>
-If you go down the CVS route (ie installing WinCVS as explained in the Admin
-manual and downloaded from sourceforge), then everything will be nicely
-installed on your local disk. If you got the CVSlatest.tgz file, unzip 
-(<htmlurl url="http://www.winzip.com" name="winzip">) it to "C:\".  
-This is an important point since paths are included within the .tgz 
-file.  Make sure you unzip to the root directory of whichever drive you use...
-"C:\" or "D:\" or .., not "C:\spider."  If you double click on CVSlatest.tgz, 
-WinZip should open with a dialogue box that says the Archive contains a single
-file (CVSlatest.tar) and asks whether WinZip should decompress it to a 
-temporary fold and then open it.  Say "Yes" and then you will get the typical 
-Classical WinZip listing of files ready for extraction.  Remember, extract 
-them to your desired root directory ("C:\" or "D:\" or ...).  The following 
-examples assume that you put it on drive "C:\", for convenience.
+The current installation and update guides are Guide_DXS_EN (English) and Guia_DXS_ES (Spanish), distributed with DXSpider. They describe the supported Git-based Linux installation. This older Windows chapter is retained for historical reference; do not use it as a current installation procedure.
 
 <sect>Installing the software
 

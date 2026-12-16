@@ -524,15 +524,19 @@ sub send_ans
 # benefit of remote command execution
 #
 
-# Display only an unambiguous command-shaped token in an existing namespace.
-# Unknown free-form text may be a misplaced credential; never echo arguments
-# or enable recall for an unresolved command.
+# Display only a command-shaped token in a known command namespace.
+# Match the parser's namespace abbreviations (at least two letters) and
+# nested command names. Free-form text may be a misplaced credential;
+# never echo arguments or enable recall for an unresolved command.
 sub _web_unknown_command_display
 {
     my ($line) = @_;
     my ($name) = split /\s+/, ($line // ''), 2;
     return '[REDACTED]' unless defined $name &&
-        $name =~ m{\A(?:accept|clear|create|crontab|delete|disable|enable|forward|get|load|reject|remove|request|set|show|stat|unset)/[a-z][a-z0-9_]{0,47}\z}i;
+        $name =~ m{\A([a-z]{2,48})(?:/[a-z][a-z0-9_]{0,47}){1,2}(?:/\d{1,48})?\z}i;
+    my $namespace = lc $1;
+    return '[REDACTED]' unless grep { index($_, $namespace) == 0 }
+        qw(accept clear create crontab delete disable enable forward get load reject remove request set show stat unset);
     return $name;
 }
 

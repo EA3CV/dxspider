@@ -573,7 +573,7 @@ sub new_channel
 		$dxchan = DXChannel::get($call);
 		my $newcall = $call;
 		if ($dxchan) {
-			my $existing_host = $dxchan->conn->peerhost;
+			my $existing_host = (ref $dxchan->conn ? $dxchan->conn->peerhost : "") || "local";
 			my $new_host = $conn->peerhost;
 			if ($user && $user->is_node) {
 				already_conn($conn, $call, DXM::msg($lang, 'conother', $call, $main::mycall));

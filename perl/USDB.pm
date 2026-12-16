@@ -346,10 +346,77 @@ sub _each_line
     $cb->($pending) if length $pending;
 }
 
+# Invalid individual records are recoverable; reader and database errors are not.
+# Limit diagnostic detail across the entire import, not per input file.
+sub _read_records
+{
+    my ($input, $stats, $cb) = @_;
+    my $lineno = 0;
+    _each_line($input, sub {
+        ++$lineno;
+        ++$stats->{read};
+        my $line = shift;
+        $line =~ s/[\r\n]+$//;
+        unless ($line =~ /\S/) {
+            ++$stats->{blank};
+            return;
+        }
+        my @fields = split /\|/, $line, -1;
+        my $reason;
+        if (@fields != 3) {
+            $reason = 'invalid field count';
+        } elsif ($fields[0] !~ /\S/) {
+            $reason = 'empty callsign';
+        } elsif ($fields[2] !~ /\S/) {
+            $reason = 'empty state/province';
+        }
+        if (defined $reason) {
+            ++$stats->{rejected};
+            ++$stats->{reasons}{$reason};
+            push @{$stats->{examples}}, "$input->{name} line $lineno: $reason"
+                if @{$stats->{examples}} < 20;
+            return;
+        }
+        $cb->(@fields);          # Let storage failures propagate to load().
+        ++$stats->{accepted};
+        ++$stats->{empty_city} unless $fields[1] =~ /\S/;
+    });
+}
+
+my $last_load_stats;
+
+# Keep the historical load() return value ("N records" on success).
+# Report only the latest attempt; do not imply that staged rows were published.
+sub load_report
+{
+    return () unless $last_load_stats;
+    my $s = $last_load_stats;
+    my @out = (
+        'USDB import ' . ($s->{published} ? 'completed' : 'failed (not completed)'),
+        sprintf('  Lines read          : %d', $s->{read}),
+        sprintf('  Records %-11s: %d', $s->{published} ? 'imported' : 'staged', $s->{accepted}),
+        sprintf('  Empty city          : %d', $s->{empty_city}),
+        sprintf('  Records rejected    : %d', $s->{rejected}),
+        sprintf('  Empty lines         : %d', $s->{blank}),
+    );
+    push @out, '  SQLite integrity    : OK' if $s->{published};
+    for my $reason (sort keys %{$s->{reasons}}) {
+        push @out, sprintf('  Rejected (%s): %d', $reason, $s->{reasons}{$reason});
+    }
+    push @out, map { "  Skipped $_" } @{$s->{examples}};
+    my $more = $s->{rejected} - @{$s->{examples}};
+    push @out, "  $more additional rejected records (details omitted)" if $more > 0;
+    return @out;
+}
+
 # Rebuild the complete database from standard CALL|CITY|STATE files.
 # Input files are never removed by this implementation.
 sub load
 {
+    my $stats = $last_load_stats = {
+        read => 0, accepted => 0, empty_city => 0, rejected => 0, blank => 0,
+        reasons => {}, examples => [], published => 0,
+    };
     return "Need a filename" unless @_;
     my $target_dsn = _dsn();
     die "USDB: only SQLite is supported by usdbdsn" unless $target_dsn =~ /^dbi:SQLite:/i;
@@ -375,20 +442,13 @@ sub load
         for my $ofn (@files) {
             my ($input, $err) = _open_input($ofn);
             die "$err\n" if $err;
-            my $lineno = 0;
-            _each_line($input, sub {
-                ++$lineno;
-                my $line = shift;
-                $line =~ s/[\r\n]+$//;
-                my @fields = split /\|/, $line, -1;
-                die "USDB: incomplete or invalid field count in $ofn line $lineno\n"
-                    unless @fields == 3 && !grep { !/\S/ } @fields;
-                my ($call, $city, $state) = @fields;
-                _add($h, \$gst, \$pst, $call, $city, $state);
-                ++$count;
+            _read_records($input, $stats, sub {
+                _add($h, \$gst, \$pst, @_);
             });
         }
 
+        $count = $stats->{accepted};
+        die "USDB: no valid records in input\n" unless $count;
         $h->commit;
         die "USDB: SQLite integrity_check failed for $tmp" unless _integrity_ok($h);
         $gst = $pst = undef;
@@ -470,6 +530,7 @@ sub load
         return $err;
     }
 
+    $stats->{published} = 1;
     return "$count records";
 }
 

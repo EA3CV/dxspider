@@ -132,7 +132,7 @@ sub handle_10
 		DXHealth::operator_event('badlist', 'badnode', $self->{call}, $pc->[6], 'PC10');
 		dbg($line) if isdbg('nologchan');
 		$via ||= '*';
-		dbg("PCPROT: Bad Node $pc->[6]/$via, dropped");
+		dbg("PCPROT: Bad Node $pc->[6]/$via, packet dropped");
 		return;
 	}
 
@@ -219,7 +219,7 @@ sub handle_11
 	if ($badnode->in($pc->[7], $preserve_node_ssid)) {
 		DXHealth::operator_event('badlist', 'badnode', $self->{call}, $pc->[7], sprintf('PC%02d', $pcno));
 		dbg($line) if isdbg('nologchan');
-		dbg("PCPROT: Bad Node $pc->[7], dropped");
+		dbg("PCPROT: Bad Node $pc->[7], packet dropped");
 		return;
 	}
 
@@ -669,7 +669,7 @@ sub handle_12
 	if ($badnode->in($pc->[5], $preserve_node_ssid)) {
 		DXHealth::operator_event('badlist', 'badnode', $self->{call}, $pc->[5], 'PC12');
 		dbg($line) if isdbg('nologchan');
-		dbg("PCPROT: Bad Node $pc->[5], dropped");
+		dbg("PCPROT: Bad Node $pc->[5], packet dropped");
 		return;
 	}
 
@@ -2774,7 +2774,8 @@ sub _pc92_acd_user_checkpoint
     for my $entry (@$pc[5 .. $#$pc - 1]) {
         next if _pc92_acd_transit_only($entry);
         my ($call) = _decode_pc92_call($entry);
-        $calls{$call} = 1 if $call;
+        # A local NODE OBJECT is transit information, never a DXUser update.
+        $calls{$call} = 1 if $call && $call ne $main::mycall;
     }
     if (length($pc->[4] || '')) {
         my ($relay) = _decode_pc92_call($pc->[4]);
@@ -3001,7 +3002,9 @@ sub _pc92_acd_guarded
             _pc92_admission_trace($self, $pc, 'object_decode_failed');
             return;
         }
-        if ($call eq $main::mycall
+        # A NODE reference to this receiver is legitimate. Keep rejecting
+        # USER claims on the local callsign and all other identity conflicts.
+        if (($call eq $main::mycall && !($flag & 4))
             || ($call eq $main::myalias && ($flag & 4))
             || (!($flag & 4) && ($flag & 2))
             || (!($flag & 4) && _pc92_user_is_known_node($call, undef, $self, $pc->[3]))) {
@@ -3366,14 +3369,15 @@ sub _pc92_handle_92_original
 		}
 	}
 
-	# A/C/D: reject conflicting local OBJECTs before lastid or route changes.
+	# A/C/D: reject identity conflicts before lastid or route changes.
+	# A NODE reference to this receiver is valid but must not mutate it.
 	# The preflight-admitted transit-only exception is not a local identity.
 	if ($sort eq 'A' || $sort eq 'C' || $sort eq 'D') {
 		for my $i (5 .. $#$pc - 1) {
 			next if _pc92_acd_transit_only($pc->[$i]);
 			my ($flag, $call) = $pc->[$i] =~ /\A([0-7])([^:]+)/;
 			return unless defined $flag && defined $call;
-			if ($call eq $main::mycall ||
+			if (($call eq $main::mycall && !($flag & 4)) ||
 			    ($call eq $main::myalias && ($flag & 4)) ||
 			    (!($flag & 4) && ($flag & 2)) ||
 			    (!($flag & 4) && _pc92_user_is_known_node($call, undef, $self, $sort))) {
@@ -3610,6 +3614,9 @@ sub _pc92_handle_92_original
 			my $dxc;
 			next unless $_ && @$_;
 			if ($_->[0] eq $main::mycall) {
+				# Count this omission: a D containing only the local NODE
+				# must not become an implicit deletion of its RELAY.
+				++$pc92_acd_ignored;
 				dbg("PCPROT: $self->{call} : type $sort $_->[0] refers to me, ignored") if isdbg('route');
 				next;
 			}
@@ -3749,9 +3756,13 @@ sub _pc92_handle_92_original
 			}
 			# del users here
 			foreach my $r (@$dnodes) {
+				# Do not delete the local identity through C reconciliation
+				# if a pre-existing remote table already references it.
+				next if $r eq $main::mycall;
 				push @rdel,_del_thingy($parent, [$r, 1], $self);
 			}
 			foreach my $r (@$dusers) {
+				next if $r eq $main::mycall;
 				push @rdel,_del_thingy($parent, [$r, 0], $self);
 			}
 
@@ -3900,7 +3911,7 @@ sub handle_93
 	if ($badnode->in($onode, $preserve_node_ssid)) {
 		DXHealth::operator_event('badlist', 'badnode', $self->{call}, $onode, 'PC93');
 		dbg($line) if isdbg('nologchan');
-		dbg("PCPROT: Bad Node $onode, dropped");
+		dbg("PCPROT: Bad Node $onode, packet dropped");
 		return;
 	}
 

@@ -43,8 +43,8 @@ Prerequisites:
     http://www.noswearing.com/dictionary in case you run out of swear
     words.
 
-    An installed and known working git based installation. Mojo is not
-    supported under CVS or installation from a tarball.
+    An installed and known working Git-based installation. Mojo requires
+    a Git working tree; installation from a tarball is not supported.
 
     perl 5.10.1, preferably 5.14.1 or greater. This basically means
     running ubuntu 12.04 or later (or one of the other linux distros

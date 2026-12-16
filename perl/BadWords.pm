@@ -810,7 +810,7 @@ sub display_list {
     my $rows=$active->{ordered}||[];
     my @selected=grep {index($_,$needle)>=0} @$rows;
     my @out=length($needle) ? ('Search: literal substring (case-insensitive)')
-        : ('BADWORD - active rules', '-' x 76,
+        : ('BADWORD - active rules', '',
            sprintf('Filter: %s; generation: %d', $generation?'ACTIVE':'INACTIVE', $generation),
            sprintf('Entries: %d of %d', scalar @selected, scalar @$rows));
     if (defined $page) {
@@ -856,7 +856,7 @@ sub display_list {
 sub display_evidence {
     my ($text)=@_;
     my $matches=evidence($text);
-    my @out=('BadWords text matching diagnostic', '-' x 76);
+    my @out=('BadWords text matching diagnostic', '');
     return (@out,'No matching rule') unless @$matches;
     push @out,sprintf('Matching rules: %d',scalar @$matches),
         sprintf('%-32s  %-10s  %s','Rule','Kind','Offsets'),

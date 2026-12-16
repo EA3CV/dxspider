@@ -37,7 +37,7 @@ my $reading_path = "(enumerating sources)";
                     defined($call) && length($call) &&
                     defined($obj->{$call}) &&
                     $obj->{$call} =~ /\A[0-9]+\z/;
-                $values{$call} = $obj->{$call};
+                DXHash::_list_merge_stamp(\%values, $call, $obj->{$call});
             }
         }
         $merged = \%values;
@@ -62,14 +62,6 @@ if ($error) {
     return (1, "Operation failed");
 }
 
-# Build the complete replacement in isolation, including DXHash::add()
-# basecall fallback, before touching the live object.
-my $fresh = bless { name => $name }, 'DXHash';
-for my $call (sort keys %$merged) {
-    $fresh->add($call, $merged->{$call});
-}
-my (%old, %new);
-%old = map { $_ => $target->{$_} } grep { $_ ne 'name' } keys %$target;
-%new = map { $_ => $fresh->{$_} } grep { $_ ne 'name' } keys %$fresh;
-%$target = %$fresh;
+# Publish the effective hash and the explicit source inventory together.
+DXHash::_list_publish_merged($target,$merged);
 return (1, $self->msg('ok'));

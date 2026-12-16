@@ -132,11 +132,11 @@ Vous pouvez utiliser n'importe lesquels des paramètres ci-dessous :
   call_dxcc <préfixes ou numéros>    exemple: 61,62 (obtenu par: sh/pre G GD)
   call_itu <préfixes ou numéros>     ou: G,GD
   call_zone <préfixes ou numéros>
-  call_state <états_US>              exemple: VA,NH,RI,ME
+  call_state <etats/provinces>    MA,ON,QC,BC
   by_dxcc <préfixes ou numéros>
   by_itu <préfixes ou numéros>
   by_zone <préfixes ou numéros>
-  by_state <états_US>                exemple: VA,NH,RI,ME
+  by_state <etats/provinces>    MA,ON,QC,BC
   origin <préfixes>
   channel <préfixes>
 
@@ -155,12 +155,14 @@ Vous pouvez utiliser le mot clé 'all' pour tout accepter, par exemple :
 
   acc/spot 3 all
 
-pour les états américains :
+pour les états américains et les provinces canadiennes dans USDB :
 
   acc/spots by_state VA,NH,RI,MA,ME
 
 mais ceci n'intéressera probablement que les utilisateurs avancés...
 
+Les codes des états/provinces sont à deux lettres dans USDB (USA et Canada), ex: MA,ON,QC,BC.
+L'indicatif doit être présent dans USDB; la province ne se déduit pas du préfixe.
 
 === 8^ACCEPT/SPOTS <indicatif> [input] [0-9] <paramètres>^Filtre d'infos DX, version sysop
 Cette version permet à un sysop de définir un filtre pour un indicatif
@@ -1656,11 +1658,11 @@ Vous pouvez utiliser n'importe lesquels de ces paramètres dans cette ligne :
   call_dxcc <préfixes ou numéros>    ex: 61,62 (obtenu par: sh/pre G GD)
   call_itu <préfixes ou numéros>     ou: G,GD
   call_zone <préfixes ou numéros>
-  call_state <états_US>              ex: VA,NH,RI,ME
+  call_state <etats/provinces>    MA,ON,QC,BC
   by_dxcc <préfixes ou numéros>
   by_itu <préfixes ou numéros>
   by_zone <préfixes ou numéros>
-  by_state <états_US>                ex: VA,NH,RI,ME
+  by_state <etats/provinces>    MA,ON,QC,BC
   origin <préfixes>
   channel <préfixes>
 
@@ -1680,6 +1682,9 @@ Vous pouvez utiliser le mot clé 'all' pour tout rejeter :
   rej/spot 3 all
 
 mais ceci n'intéressera probablement que les utilisateurs avancés...
+
+Les codes des états/provinces sont à deux lettres dans USDB (USA et Canada), ex: MA,ON,QC,BC.
+L'indicatif doit être présent dans USDB; la province ne se déduit pas du préfixe.
 
 === 8^REJECT/ROUTE <indicatif> [0-9] <paramètres>^Définit un filtre de rejet pour le routage
 Crée une ligne 'rejeter ce protocole PC' pour un filtre. 
@@ -3076,12 +3081,11 @@ heures locale et UTC à partir de l'ordinateur. Dans le cas contraire,
 vous obtenez l'heure locale à l'endroit spécifié ainsi que son décalage
 par rapport à l'heure UTC (sans tenir compte de l'heure d'été).
 
-=== 0^SHOW/USDB [indicatif ..]^Affiche des informations de la base de données FCC (USA)
-Si la base de données des indicatifs de la FCC (administration radio
-américaine) est installée sur le serveur, cette commande affiche la
-ville et l'état de résidence de l'indicatif spécifié, par exemple :
+=== 0^SHOW/USDB [indicatif ..]^Affiche les informations USDB (USA et Canada)
+Affiche la ville et l'état ou la province des indicatifs présents dans USDB.
+Les indicatifs canadiens doivent figurer dans la base installée.
 
-  sh/usdb k1xx
+  sh/usdb k1xx ve3cgr
 
 === 0^SHOW/VHFSTATS [jours] [date]^Affiche les statistiques DX VHF
 Affiche le nombre d'informations DX par bande, en VHF et au-dessus, pour les
