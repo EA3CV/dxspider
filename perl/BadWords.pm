@@ -321,8 +321,8 @@ sub _compound_mask {
     $m{'1'} = ( $m{I} || 0 ) | ( $m{L} || 0 );
 
     # Precompute non-ambiguous substitutions, keeping @/$ optional at runtime.
-    my @from = split //, '034578@$';
-    my @to   = split //, 'OEASTBAS';
+    my @from = split //, q(034578@$);
+    my @to   = split //, q(OEASTBA);
     for my $i ( 0 .. $#from ) {
         $m{ $from[$i] } = $m{ $to[$i] } if exists $m{ $to[$i] };
     }
