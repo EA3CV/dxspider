@@ -121,13 +121,13 @@ Last modified: Mon Apr 23 01:00:44 BST 2001
   # on the same terminal as the cluster.pl program after substituting
   # the values for mycall and version
  
-  15,30 * * * spawn("echo $main::mycall is a DXSpider Version $main::version DX Cluster system")
+  15,30 * * * * spawn("echo $main::mycall is a DXSpider Version $main::version DX Cluster system")
 
   # then there is always the highly contentious one like this little jem which
   # checks every hour to see if a certain callsign is connected to another cluster
   # and silently disconnects him. This is an example only (of course...)
   
-  23 * * * * rcmd('rcmd/gb7dxm disc/noinform G9TLH') if present_on('G9TLH', 'GB7DXM')
+  23 * * * * rcmd('gb7dxm', 'disc/noinform G9TLH') if present_on('G9TLH', 'GB7DXM')
 
   # some people like to do an hourly announce to say who they are. There is a 
   # slight complication about this because of the announce duplicate checking

@@ -1,4 +1,4 @@
 #!/bin/sh
 # do a startard git commit
-/spider/perl/issue.pl
-git commit -a $@
+/spider/perl/issue.pl || exit 1
+git commit -a "$@"

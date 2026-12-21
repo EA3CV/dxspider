@@ -40,17 +40,35 @@ use DXUtil;
 use DXDebug;
 
 use POSIX qw(:math_h);
+use Storable ();
+use IO::Handle ();
 
-# reload the keps data
+# Reload the optional local Kepler data without changing the active table
+# until the complete source has been read and evaluated successfully.
 sub load
 {
-	my @out;
-	my $s = readfilestr("$main::root/local/Keps.pm");
-	if ($s) {
+	my $fn = "$main::root/local/Keps.pm";
+	return () unless -e $fn || -l $fn;
+	open my $fh, '<', $fn or return ("Cannot read $fn: $!");
+	my $s = do { local $/; <$fh> };
+	my $read_error = $fh->error;
+	my $read_reason = "$!";
+	my $closed = close $fh;
+	return ("Cannot read $fn: $read_reason") if $read_error;
+	return ("Cannot close $fn: $!") unless $closed;
+	return () unless $s;
+
+	my $candidate;
+	my $ok = eval {
+		local %keps = %{Storable::dclone(\%keps)};
 		eval $s;
-		push @out, $@ if $@;
-	}
-    return @out;
+		die $@ if $@;
+		$candidate = {%keps};
+		1;
+	};
+	return ($@) unless $ok;
+	%keps = %$candidate;
+	return ();
 }
 
 sub Julian_Day
@@ -59,11 +77,15 @@ sub Julian_Day
 	my $month = shift;
 	my $day = shift;
 	my $julianday;
+	# Match the Gregorian transition used by Calendar_date_and_time_from_JD.
+	my $gregorian = $year > 1582 || ($year == 1582 && ($month > 10 || ($month == 10 && $day >= 15)));
 
 	$year=$year-1 if( $month <= 2 );
 	$month=$month+12 if( $month <= 2);
 
-	$julianday = int(365.25*($year+4716)+int(30.6001*($month+1)))+$day-13-1524.5;
+	my $century = int($year/100);
+	my $correction = $gregorian ? 2-$century+int($century/4) : 0;
+	$julianday = int(365.25*($year+4716)+int(30.6001*($month+1)))+$day+$correction-1524.5;
 	return $julianday;
 }
 sub Julian_Date_of_Epoch
@@ -608,13 +630,13 @@ sub get_sun_alpha_delta
 #
 	my $tt = shift;
 
-	my $L0 = 280.46646+36000.76983*$tt+0.0003032*($tt^2);
+	my $L0 = 280.46646+36000.76983*$tt+0.0003032*($tt**2);
 	$L0=reduce_angle_to_360($L0);
 
-	my $M = 357.52911 + 35999.05029*$tt-0.0001537*($tt^2);
+	my $M = 357.52911 + 35999.05029*$tt-0.0001537*($tt**2);
 	$M=reduce_angle_to_360($M);
 
-	my $C = (1.914602 - 0.004817*$tt-0.000014*($tt^2))*sindeg($M) +
+	my $C = (1.914602 - 0.004817*$tt-0.000014*($tt**2))*sindeg($M) +
 		(0.019993 - 0.000101*$tt)*sindeg(2*$M) +
 	        0.000289*sindeg(3*$M);
 
@@ -931,25 +953,27 @@ sub Calendar_date_and_time_from_JD
 	$jd=$jd+0.5;
 	$z=int($jd);
 	$frac=$jd-$z;
-	$alpha = int( ($z-1867216.5)/36524.25 );
+	# Round before decoding the calendar date, carrying into the next day.
+	my $minutes = int($frac*1440+0.5);
+	if ($minutes == 1440) {
+		$z++;
+		$minutes = 0;
+	}
+	$alpha = int( ($z-1867216.25)/36524.25 );
 	$a=$z + 1 + $alpha - int($alpha/4);
 	$a=$z if( $z < 2299161 );
 	$b=$a+1524;
 	$c=int(($b-122.1)/365.25);
 	$d=int(365.25*$c);
 	$e=int(($b-$d)/30.6001);
-	$dom=$b-$d-int(30.6001*$e)+$frac;
+	$dom=$b-$d-int(30.6001*$e);
 	$day=int($dom);
 	$mon=$e-1 if( $e < 14 );
 	$mon=$e-13 if( $e == 14 || $e == 15 );
 	$yr = $c-4716 if( $mon > 2 );
 	$yr = $c-4715 if( $mon == 1 || $mon == 2 );
-	$hr = int($frac*24);
-	$min= int(($frac*24 - $hr)*60+0.5);
-	if ($min == 60) {   # this may well prove inadequate DJK
-		$hr += 1;
-		$min = 0;
-	}
+	$hr = int($minutes/60);
+	$min = $minutes % 60;
 	return ($yr,$mon,$day,$hr,$min);
 }
 	

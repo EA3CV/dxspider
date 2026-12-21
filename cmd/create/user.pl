@@ -21,11 +21,21 @@ foreach $call (@args) {
 	$call = uc $call;
 	$user = DXUser::get($call);
 	unless ($user) {
-		$user = DXUser->new($call);
-		$user->sort('U');
-		$user->homenode($main::mycall);
-		$user->put();
+		unless (DXUtil::is_callsign($call)) {
+			push @out, "Invalid callsign: $call";
+			next;
+		}
+		$user = eval { DXUser->new($call) };
+		if ($user) {
+			$user->sort('U');
+			$user->homenode($main::mycall);
+		}
+		unless ($user && eval { $user->put() }) {
+			push @out, $self->msg('e2', "Unable to create $call");
+			next;
+		}
 		push @out, $self->msg('creuser', $call);
+		Log('DXCommand', $self->msg('creuser', $call) . " (by " . $self->call . ")");
 	} else {
 		push @out, $self->msg('hasha', $call, 'Users');
 	}

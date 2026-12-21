@@ -35,12 +35,17 @@ foreach $call (@args) {
 		$create = !$user;
 		$user = DXUser->new($call) if $create;
 		if ($user) {
+			my %previous = %$user;
 			$user->sort('L');
 			$user->homenode($call);
 			$user->lockout(0);
 			$user->priv(1) unless $user->priv;
-			$user->put();
-			push @out, $self->msg($create ? 'nodecclc' : 'nodeccl', $call);
+			if (eval { $user->put() }) {
+				push @out, $self->msg($create ? 'nodecclc' : 'nodeccl', $call);
+			} else {
+				%$user = %previous;
+				push @out, $self->msg('e2', "Unable to save $call" . ($create ? '; new record was created without the requested changes' : ''));
+			}
 		} else {
 			push @out, $self->msg('e3', "Set CCCluster", $call);
 		}

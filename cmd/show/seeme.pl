@@ -19,7 +19,7 @@ sub handle
 
 	if ($line) {
 		$line =~ s/[^\w\-\/]+//g;
-		$line = uc "\Q$line";
+		$line = uc $line;
 	}
 
 	if ($self->{_nospawn} || $main::is_win == 1 || DXUser::using_database()) {
@@ -43,21 +43,22 @@ sub generate
 	my %call = ();
 	$call{$_} = 1 for split /\s+/, $line;
 	delete $call{'ALL'};
+	my $listing = !keys %call;	# the general list shows only those who have it on
 
 	my ($action, $count, $key, $data) = (0,0,0,0);
-	if (DXUser::using_database()) {
-		my $sth = $DXUser::dbh->prepare(q{select * from users where data not like '%"rbnseeme":"%'});
-		my $r;
-		$r = $sth->execute;
-		while ($r =$sth->fetch) {
-			my ($k, $d) =@$r;
-			if ($d =~ m{"rbnseeme":}) {
-				$call{$k} = 1;       # possible candidate
+	unless (keys %call) {
+		if (DXUser::using_database()) {
+			my $sth = $DXUser::dbh->prepare(q{select * from users where data not like '%"rbnseeme":"%'});
+			my $r;
+			$r = $sth->execute;
+			while ($r =$sth->fetch) {
+				my ($k, $d) =@$r;
+				if ($d =~ m{"rbnseeme":}) {
+					$call{$k} = 1;       # possible candidate
+				}
 			}
 		}
-	}
-	else {
-		unless (keys %call) {
+		else {
 			for ($action = DXUser::R_FIRST, $count = 0; !$DXUser::dbm->seq($key, $data, $action); $action = DXUser::R_NEXT) {
 				if ($data =~ m{rbnseeme}) {
 					$call{$key} = 1; # possible candidate
@@ -68,7 +69,8 @@ sub generate
 	
 	foreach $key (sort keys %call) {
 		my $u = DXUser::get_current($key);
-		if ($u && defined (my $r = $u->rbnseeme)) {
+		my $r = $u ? $u->rbnseeme : undef;
+		if (defined $r && ($r || !$listing)) {
 			my $o = DXChannel::get($key);
 			push @val, "${key}($r)" . ($o ? '+' : '');
 			++$count;

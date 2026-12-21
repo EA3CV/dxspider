@@ -55,7 +55,7 @@ sub text
 	$text =~ s/[\s\r\n]+$//g;
     print "$self->{state} text $text\n" if $self->{debug};	
 	if (length $text) {
-		if ($self->{state} eq 'pre' && $text =~ /$self->{call}/i ) {
+		if ($self->{state} eq 'pre' && $text =~ /\Q$self->{call}\E/i ) {
 			$self->state('t1');
 			$self->{addr} = "";
 			$self->{laddr} = 0;
@@ -104,8 +104,10 @@ sub amdate
 {
 	my $text = shift;
 	my ($m, $d, $y) = split m{/}, $text;
-	$y += 1900;
-	$y += 100 if $y < 1990;
+	if ($y < 1000) {			# leave a four digit year as it is
+		$y += 1900;
+		$y += 100 if $y < 1990;
+	}
 	return sprintf "%02d-%s-%d", $d, (qw(Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec))[$m-1], $y;
 }
 

@@ -13,7 +13,7 @@ use 5.005;
 use strict;
 use vars qw($VERSION);
 
-$VERSION = '1.05';
+$VERSION = '1.06';
 
 
 my %err = (
@@ -515,7 +515,7 @@ sub decode
 			push @chunk, $self->_chunk('RVR', $rw, $range, $var, $runit, $tend);
 
 		# weather
-		} elsif (not defined $self->{in_remark} && my ($deg, $w) = $t =~ /^(\+|\-)?([A-Z][A-Z]{1,6})$/) {
+		} elsif (!defined($self->{in_remark}) && (my ($deg, $w) = $t =~ /^(\+|\-)?([A-Z][A-Z]{1,6})$/)) {
 			push @chunk, $self->_chunk('WEATHER', $deg, $w =~ /([A-Z][A-Z])/g);
 		# cloud and stuff
 		# /// is the TCU column means that the automated system is unable to detect it
@@ -553,7 +553,7 @@ sub decode
 			push @chunk, $self->_chunk('SLP', $p, 'hPa');
 
 		# station type
-		} elsif (defined $self->{in_remark} && ($type) = $t =~ /^AO(1|2)$/) {
+		} elsif (defined($self->{in_remark}) && (($type) = $t =~ /^AO(1|2)$/)) {
 			$type = ($type == '1' ? '-' : '+').'PRECIP';
 			push @chunk, $self->_chunk('STATION_TYPE', $type);
 
@@ -568,7 +568,7 @@ sub decode
 		#
 		# KW22 011135Z AUTO 23016G23KT 10SM BKN029 OVC036 02/M02 A2988 RMK A02 P000
 		# ^^^ 0.0 inches in the last hour
-		} elsif (defined $self->{in_remark} && my ($precip_period, $precip) = $t =~ /^(3|6|7|P)(\d{3,4})$/) {
+		} elsif (defined($self->{in_remark}) && (my ($precip_period, $precip) = $t =~ /^(3|6|7|P)(\d{3,4})$/)) {
 			$precip_period = 24 if $precip_period eq '7';
 			$precip_period = 1 if $precip_period eq 'P';
 			push @chunk, $self->_chunk('PRECIP', $precip, $precip_period);

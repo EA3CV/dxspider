@@ -87,6 +87,11 @@ foreach $cmd (sort(keys %help)) {
     
 	# Need to change characters that SGML doesn't like at this point.
 	# Perhaps we should use a function for each of these variables?
+	# & first, or the entities made below would be escaped again
+	$help{$cmd}{command} =~ s/&/&amp;/g ;
+	$help{$cmd}{description} =~ s/&/&amp;/g ;
+	$help{$cmd}{comment} =~ s/&/&amp;/g if $help{$cmd}{comment} ;
+
 	# Deal with < and >
 	$help{$cmd}{command} =~ s/</&lt;/g ;
 	$help{$cmd}{command} =~ s/>/&gt;/g ;

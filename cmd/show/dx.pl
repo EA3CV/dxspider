@@ -64,7 +64,7 @@ sub handle
 	my $call = $self->call;
 	my $usesql = $main::dbh && $Spot::use_db_for_search;
 	my ($from, $to) = (0, 0);
-	my ($fromday, $today) = (0, 0);
+	my ($fromday, $today) = (0, undef);
 	my $exact = '';
 	my $real = '';
 	my $dofilter = '';
@@ -84,9 +84,13 @@ sub handle
 		dbg("sh/dx buildup: \$pre: '$pre' \$f: '$f' left: ". join(',', @list) . " created: " . join(',', @flist)) if isdbg('sh/dx');
 
 		if ($f && !$from && !$to) {
-			($from, $to) = $f =~ m|^(\d+)[-/](\d+)$| || (0,0); # is it a from -> to count?
-			dbg("sh/dx from: $from to: $to") if isdbg('sh/dx');
-			next if $from && $to > $from;
+			# Match in list context so both range endpoints are captured.
+			my ($first, $last) = $f =~ m|^(\d+)[-/](\d+)$|;
+			if (defined $first && $first && $last > $first) {
+				($from, $to) = ($first, $last);
+				dbg("sh/dx from: $from to: $to") if isdbg('sh/dx');
+				next;
+			}
 		}
 		if ($f && !$to) {
 			($to) = $f =~ /^(\d+)$/o if !$to; # is it a to count?
@@ -94,9 +98,9 @@ sub handle
 			dbg("sh/dx to: $to") if isdbg('sh/dx');
 			next if $to;
 		}
-		if (lc $f eq 'day' && $list[0]) {
+		if (lc $f eq 'day' && @list && length $list[0]) {
 			($fromday, $today) = split m|[-/]|, shift(@list);
-			dbg("sh/dx got day $fromday/$today") if isdbg('sh/dx');
+			dbg("sh/dx got day $fromday/" . ($today // '')) if isdbg('sh/dx');
 			next;
 		}
 		if (lc $f eq 'exact') {
@@ -235,7 +239,7 @@ sub handle
   
 	# now do the search
 
-	if (($self->{_nospawn} || $main::is_win == 1) || ($Spot::spotcachedays && !$expr && $from == 0 && $fromday == 0 && $today == 0)) {
+	if (($self->{_nospawn} || $main::is_win == 1) || ($Spot::spotcachedays && !$expr && $from == 0 && $fromday == 0 && !defined($today))) {
 		my @res = Spot::search($expr, $fromday, $today, $from, $to, $user, $dofilter, $self);
 		my $ref;
 		my @dx;

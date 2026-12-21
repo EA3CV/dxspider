@@ -48,12 +48,22 @@ if ($list[0] && $list[0] =~ /^NOD/) {
 	my $printall;
 	
 	$printall = 1 if @list && $list[0] =~ /^ALL/i;
-	
+
+	# the arguments are used as patterns: refuse one which cannot be compiled
+	my @re;
+	unless ($printall) {
+		for (@list) {
+			my $re = eval { qr/^$_/ };
+			return (1, $self->msg('e39', $_)) unless $re;
+			push @re, $re;
+		}
+	}
+
 	# build up the screen from the Node table
 	foreach $node (@nodes) {
 		unless ($printall) {
 			if (@list) {
-				next unless grep $node->call =~ /^$_/, @list;
+				next unless grep $node->call =~ $_, @re;
 			} else {
 				next unless grep $node->dxcc == $_, @main::my_cc;
 			}

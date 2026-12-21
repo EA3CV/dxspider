@@ -17,6 +17,9 @@ use Fcntl qw(:mode);
 # DXHash files contain a flat map of keys to non-negative integer timestamps.
 # The reserved name field is metadata, not a record.
 sub is_text { basename($_[0]) =~ /\./ }
+# Only dated callsign lists use comment metadata; leave other copyhash
+# formats and their historical timestamp defaults unchanged.
+sub is_dated_list { basename($_[0]) =~ /\A(?:badnode|baddx|badspotter)(?:\..+)?\z/ }
 sub read_file {
     my ($path) = @_;
     die "not a regular file: $path\n" if -l $path || !-f $path;
@@ -67,12 +70,21 @@ sub parse_hash {
     return \%map;
 }
 sub parse_text {
-    my ($s,$path)=@_; $s =~ s/\A\xEF\xBB\xBF//; my %map;
+    my ($s,$path,$dated)=@_; $s =~ s/\A\xEF\xBB\xBF//; my %map;
     for my $line (split /\n/,$s) {
-        $line =~ s/\r\z//; $line =~ s/^\s*#.*//; $line =~ s/[ \t]+#.*//;
+        $line =~ s/\r\z//;
+        my $stamp;
+        if ($dated && $line =~ /\A[ \t]*[^ \t#]+[ \t]+# dxhash-added: ([0-9]{1,18})[ \t]*\z/) {
+            $stamp=normalize_stamp($1);
+            $stamp=undef unless newer($stamp,'1');
+        }
+        $line =~ s/^\s*#.*//; $line =~ s/[ \t]+#.*//;
         die "invalid control character in $path\n" if $line =~ /[\x00-\x08\x0a-\x1f\x7f]/;
         die "hash syntax in text source $path\n" if $line =~ /(?:^\s*bless\s*\(|^\s*[{}]|=>)/;
-        $map{$_}=undef for grep { length } split /[ \t]+/,$line;
+        for my $key (grep { length } split /[ \t]+/,$line) {
+            $map{$key}=$stamp if !exists($map{$key}) ||
+                (defined($stamp) && (!defined($map{$key}) || newer($stamp,$map{$key})));
+        }
     }
     return \%map;
 }
@@ -94,9 +106,10 @@ sub merge_files {
         }
     }
     my %merged; my ($read,$dup)=(0,0); my $now=''.time;
+    my $dated = is_dated_list($dest);
     my $original= -e $dest ? read_file($dest) : undef;
     for my $p (@sources) {
-        my $s=read_file($p); my $map=is_text($p)?parse_text($s,$p):parse_hash($s,$p);
+        my $s=read_file($p); my $map=is_text($p)?parse_text($s,$p,$dated && is_dated_list($p)):parse_hash($s,$p);
         push @$output, "$p: ".scalar(keys %$map)." records";
         for my $k (keys %$map) {
             ++$read; ++$dup if exists $merged{$k};
@@ -107,10 +120,13 @@ sub merge_files {
     my $out;
     if (is_text($dest)) {
         for (keys %merged) { die "key cannot be represented in text format: $_\n" if /\s|^#/; }
-        $out=join('',map { "$_\n" } sort keys %merged);
+        $out=join('',map {
+            $dated && defined($merged{$_}) && newer($merged{$_},'1') && length($merged{$_}) <= 18
+                ? "$_ # dxhash-added: $merged{$_}\n" : "$_\n"
+        } sort keys %merged);
     } else {
         die "text record 'name' conflicts with reserved hash metadata\n" if exists $merged{name};
-        my %h=(name=>basename($dest), map { $_ => (defined($merged{$_}) ? $merged{$_} : $now) } keys %merged);
+        my %h=(name=>basename($dest), map { $_ => (defined($merged{$_}) ? $merged{$_} : ($dated ? 1 : $now)) } keys %merged);
         $out=Data::Dumper->new([bless(\%h,'DXHash')])->Terse(1)->Indent(1)->Sortkeys(1)->Quotekeys(0)->Dump;
         # Validate our own output before committing it.
         my $check=parse_hash($out,$dest); die "output verification failed\n" unless keys(%$check)==keys(%merged);

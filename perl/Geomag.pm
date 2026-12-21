@@ -62,32 +62,43 @@ $filterdef = bless ([
 sub init
 {
 	$fp = DXLog::new('wwv', 'dat', 'm');
-	do "$param" if -e "$param";
+	if (-e "$param") {
+		do "$param";
+		DXLog::LogDbg('err', "WWV: error in $param, using default values: $@") if $@;
+	}
 	# read in existing data
 	my $t0 = [gettimeofday];
 	@cache = readfile($main::systime);
 	shift @cache while @cache > $maxcache;	
-	dbg(sprintf "WWV read in last %d records into cache in %dmS", scalar @cache, _diffms($t0));	
-	confess $@ if $@;
+	dbg(sprintf "WWV read in last %d records into cache in %dmS", scalar @cache, _diffms($t0));
+}
+
+sub _literal
+{
+	my $v = shift // '';
+	return $v if $v =~ /\A-?[0-9]+(?:\.[0-9]+)?\z/;
+	$v =~ s/([\\'])/\\$1/g;
+	return "'$v'";
 }
 
 # write the current data away
 sub store
 {
-	my $fh = new IO::File;
-	open $fh, "> $param" or confess "can't open $param $!";
-	print $fh "# Geomagnetic data parameter file last mod:", scalar gmtime, "\n";
-	print $fh "\$date = $date;\n";
-	print $fh "\$sfi = $sfi;\n";
-	print $fh "\$a = $a;\n";
-	print $fh "\$k = $k;\n";
-	print $fh "\$r = $r;\n";
-	print $fh "\$from = '$from';\n";
-	print $fh "\$node = '$node';\n";
-	print $fh "\@denied = qw(", join(' ', @denied), ");\n" if @denied > 0;
-	print $fh "\@allowed = qw(", join(' ', @allowed), ");\n" if @allowed > 0;
-	close $fh;
-	
+	# This file is run with 'do' by init(), so every value is written as a
+	# plain number or an escaped string. It is replaced only when complete.
+	my $s = "# Geomagnetic data parameter file last mod:" . scalar(gmtime) . "\n";
+	$s .= "\$date = " . _literal($date) . ";\n";
+	$s .= "\$sfi = " . _literal($sfi) . ";\n";
+	$s .= "\$a = " . _literal($a) . ";\n";
+	$s .= "\$k = " . _literal($k) . ";\n";
+	$s .= "\$r = " . _literal($r) . ";\n";
+	$s .= "\$from = " . _literal($from) . ";\n";
+	$s .= "\$node = " . _literal($node) . ";\n";
+	$s .= "\@denied = (" . join(', ', map { _literal($_) } @denied) . ");\n" if @denied > 0;
+	$s .= "\@allowed = (" . join(', ', map { _literal($_) } @allowed) . ");\n" if @allowed > 0;
+	my $err = DXUtil::write_file_atomic($param, $s);
+	LogDbg('err', "Geomag::store: $err; $param not changed") if defined $err;
+
 	# log it
 	my $s ="$from^$date^$sfi^$a^$k^$forecast^$node^$r";
 	$fp->writeunix($date, $s);
@@ -133,7 +144,7 @@ sub allowed
 	} else {
 		my $c;
 		foreach $c (@_) {
-			@allowed = map {$_ ne uc $c} @allowed; 
+			@allowed = grep {$_ ne uc $c} @allowed;
 		} 
 	}
 	store();
@@ -148,7 +159,7 @@ sub denied
 	} else {
 		my $c;
 		foreach $c (@_) {
-			@denied = map {$_ ne uc $c} @denied; 
+			@denied = grep {$_ ne uc $c} @denied;
 		} 
 	}
 	store();
@@ -198,10 +209,11 @@ sub search
 	my $eval;
 	my $count;
 
-	if ($t == $main::systime && ($to <= $maxcache)) {
+	if ($t == $main::systime && ($to && $to <= @cache)) {
 		dbg("using wwv cache") if isdbg('wwv');
 		@out = reverse @cache;
 		pop @out while @out > $to;
+		splice @out, 0, $from - 1 if $from > 1;
 	} else {
 		dbg("using wwv file(s))") if isdbg('wwv');
 		$search = 1;

@@ -25,7 +25,7 @@ $numhours = 3 unless $numhours && $numhours =~ /^\d+$/;
 $numhours = 3 if $numhours < 0;
 $numhours = 24 if $numhours > 24;
 $step = 5 unless $step && $step =~ /^\d+$/;
-$step = 5 if $step < 0;
+$step = 5 if $step < 1;
 $step = 30 if $step > 30;
 
 # get nearest lat and long (I can see we will need the altitude here soon as well :-)
@@ -33,7 +33,7 @@ my $lat = $self->user->lat;
 my $lon = $self->user->long;
 my $alt = 0;
 my $call = $self->call;
-unless ($lon || $lat) {
+unless (defined($lat) && length($lat) && defined($lon) && length($lon)) {
 	$lat = $main::mylatitude;
 	$lon = $main::mylongitude;
 	$call = $main::mycall;
@@ -66,7 +66,7 @@ if ($satname && $Sun::keps{$satname}) {
 	my $numsteps=0;
 	$jtime=$jtime+$step/24/60;
 	my $disc = 0;             # discontinuity flag
-	while ( $numsteps < $numhours*60/$step ) # look $numhours  ahead for tracking table
+	while ( ($numsteps + 1) * $step <= $numhours * 60 ) # look $numhours  ahead for tracking table
 	{
 		my ($yr,$mon,$day,$hr,$min)=Sun::Calendar_date_and_time_from_JD($jtime);
 		my ($slat,$slon,$salt,$az,$el,$distance)=Sun::get_satellite_pos($jtime,$lat*$d2r,$lon*$d2r,$alt,$satname);

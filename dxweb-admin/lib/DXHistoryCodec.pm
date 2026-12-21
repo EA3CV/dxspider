@@ -31,7 +31,8 @@ sub unpack_bytes {
         $out.=$chunk;
         die 'limit_exceeded' if length($out)>$limit;
         if ($st==Compress::Zlib::Z_STREAM_END()) {
-            die 'trailing_bytes' if length($blob);
+            # inflate consumes its input in place, leaving any unused bytes.
+            die 'trailing_bytes' if length($part) || length($blob);
             return $out;
         }
     }

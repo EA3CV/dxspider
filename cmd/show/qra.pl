@@ -17,21 +17,28 @@ $line = uc $line;
 
 # convert a lat/long into a qra locator if we see a pattern looking like a lat/long
 if (is_latlong($line)) {
+	return (1, $self->msg('loce2', $line)) unless DXBearing::valid_latlong($line);
 	my ($llat, $llong) = DXBearing::stoll(uc $line);
 	return (1, "QRA $line = " . DXBearing::lltoqra($llat, $llong)); 
 }
 
-# get the user's lat/long else the cluster's (and whinge about it)
-my $lat = $self->user->lat;
-my $long = $self->user->long;
-if (!$long && !$lat) {
-	push @out, $self->msg('heade1');
-	$lat = $main::mylatitude;
-	$long = $main::mylongitude;
+# Only a single destination needs a local reference position.
+my ($lat, $long);
+if (@list == 1) {
+	my $qra = $self->user->qra;
+	if ($qra) {
+		unshift @list, $qra;
+	} else {
+		$lat = $self->user->lat;
+		$long = $self->user->long;
+		if (!(defined($lat) && length($lat) && defined($long) && length($long))) {
+			push @out, $self->msg('heade1');
+			$lat = $main::mylatitude;
+			$long = $main::mylongitude;
+		}
+		unshift @list, DXBearing::lltoqra($lat, $long);
+	}
 }
-
-unshift @list, $self->user->qra if @list == 1 && $self->user->qra;
-unshift @list, DXBearing::lltoqra($lat, $long) unless @list > 1;
 
 # check from qra
 my $f = uc $list[0];

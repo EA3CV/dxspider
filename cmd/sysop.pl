@@ -8,7 +8,8 @@
 my ($self, $line) = @_;
 my $user = DXUser::get_current($self->call);
 my $passwd = $user->passwd if $user;
-my $lth = length $passwd;
+# the positions count without white space, as the reply is checked
+my $lth = () = ($passwd // '') =~ /\S/g;
 $lth = 100 unless $lth;
 my ($i, $r);
 my @out;

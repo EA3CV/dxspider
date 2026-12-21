@@ -27,7 +27,9 @@ use USDB;
 
 die "no input (usdbraw?) files specified\n" unless @ARGV;
 
-print "\n", USDB::load(@ARGV), "\n";
-exit(0);
+my $result = USDB::load(@ARGV);
+print "\n", join("\n", USDB::load_report()), "\n";
+print "\n", $result, "\n";
+exit(defined($result) && $result =~ /\A[0-9]+ records\z/ ? 0 : 1);
 
 

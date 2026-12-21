@@ -1,7 +1,9 @@
 #!/bin/bash
 . ~/perl5/perlbrew/etc/bashrc
-cd /spider/perl
-git reset --hard
-git pull
+cd /spider/perl || exit 1		# never reset whatever directory we were in
+git reset --hard || exit 1
+# without the server the installed version is started, but not a half merged one
+git pull || echo "perlbrew-dxspider: git pull failed, continuing with the installed version" >&2
+[ -z "$(git ls-files -u)" ] || { echo "perlbrew-dxspider: unmerged files, not starting" >&2; exit 1; }
 ~/perl5/perlbrew/perls/perl-5.32.1/bin/perl -w cluster.pl > /dev/null
 

@@ -113,6 +113,8 @@ sub minimuf
 	$ftemp = -1 if ($ftemp < -1);
 	$ftemp = 1 if ($ftemp > 1);
 	$dist = acos($ftemp);
+	# coincident end points: there is no path (and sin($dist) would divide by zero)
+	return undef if $dist == 0;
 	$k6 = 1.59 * $dist;
 	$k6 = 1 if ($k6 < 1);
 	$p = sin($lat2);
@@ -324,6 +326,7 @@ sub pathloss
 	 
 	$level = $noise;
 	$j = 0;
+	my %usable;					# signals computed in this call
 	for ($h = $hop; $h < $hop + 3; $h++) {
 		$daynight->[$h] &= ~(4 | 8 | 16);
 		if ($freq < 0.85 * $mufF->[$h]) {
@@ -346,6 +349,7 @@ sub pathloss
 			 
 			$signal -= $h * $GLOSS;
 			$dB2->[$h] = $signal;
+			$usable{$h} = $signal;
 
 			# Paths where the signal is greater than the
 			# noise, but less than the receiver sensitivity
@@ -375,10 +379,13 @@ sub pathloss
 
 	$ftemp = 0;
 	for ($h = $hop; $h < $hop + 3; $h++) {
-		$ftemp += exp(2 / 10 * $dB2->[$h] * $LN10) if ($h != $j);
+		$ftemp += exp(2 / 10 * $usable{$h} * $LN10) if ($h != $j && exists $usable{$h});
 	}
-	$ftemp = 10 / 2 * log10($ftemp);
-	$daynight->[$j] |= 16 if ($level < $ftemp + $MPATH);
+	# no other usable path: there is no multipath to mark
+	if ($ftemp > 0) {
+		$ftemp = 10 / 2 * log10($ftemp);
+		$daynight->[$j] |= 16 if ($level < $ftemp + $MPATH);
+	}
 	
 	return $j;
 }

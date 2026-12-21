@@ -4,8 +4,8 @@
 # helpless ak1a user (helpless in the sense that they never
 # read nor understand help files)
 #
-# This file is automagically reloaded if its modification time is 
-# later than the one stored in CmdAlias.pm
+# This file is not reloaded automatically: after changing it use
+# the command load/aliases (or restart the node).
 #
 # PLEASE make this file consistant with reality! (the patterns MUST
 # match the filenames!)
@@ -121,7 +121,7 @@ package CmdAlias;
 				  '^set$', 'apropos set', 'apropos',
 				  '^sho?w?/u$', 'show/user', 'show/user',
 				  '^sho?w?/bul', 'show/files bulletins', 'show/files',
-				  '^sh?o?w?/co?n?\w*/a`', 'show/configuration all', 'show/configuration',
+				  '^sh?o?w?/co?n?\w*/a', 'show/configuration all', 'show/configuration',
 				  '^sh?o?w?/co?n?\w*/n', 'show/configuration nodes', 'show/configuration',
 				  '^sho?w?/c$', 'show/configuration', 'show/configuration',
 				  '^sho?w?/com', 'dbavail', 'dbavail',

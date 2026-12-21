@@ -26,10 +26,16 @@ if ($call) {
 	}
 	return (1, $self->msg('e29')) unless @args;
 	if ($ref = DXUser::get_current($call)) {
+		my %previous = %$ref;
 		$ref->passphrase($args[0]);
-		$ref->put();
-		push @out, $self->msg("passphrase", $call);
-		Log('DXCommand', $self->call . " changed passphrase for $call");
+		if (eval { $ref->put }) {
+			push @out, $self->msg("passphrase", $call);
+			Log('DXCommand', $self->call . " changed passphrase for $call");
+		} else {
+			%$ref = %previous;
+			push @out, $self->msg('e2', "Unable to save passphrase for $call");
+			Log('DXCommand', $self->call . " failed to change passphrase for $call");
+		}
 	} else {
 		push @out, $self->msg('e3', 'User record for', $call);
 	}

@@ -30,6 +30,9 @@ sub doit {
 	my $self = shift;
 	
 		my @chatlog = @_;
+		# DXLog::print returns diagnostics as text, not formatted chat rows.
+		return @chatlog if @chatlog && $chatlog[0] =~ m{\A(?:show/chat:|Log search error\z)};
+
 
 		my $g= {};
 		my @out;
@@ -64,7 +67,7 @@ sub doit {
 			else {
 				$found = 0;
 				foreach (@{ $g->{$group}->{calls} }) {
-					if (/$call/) {
+					if ($_ eq $call) {
 						$found = 1;
 						last;
 					}

@@ -72,14 +72,20 @@ close($h);
 
 my $html = "$main::root/html";
 my $in = new IO::File "$html/user_$lang\_t.html" or die "can't open $html/user_$lang\_t.html $!";
+# Validate the template before opening (and truncating) the output.
+my @template = <$in>;
+$in->close;
+my @markers;
+for my $i (0 .. $#template) {
+	push @markers, $i while $template[$i] =~ /<data>/ig;
+}
+die "expected one <data> marker in $html/user_$lang\_t.html\n" unless @markers == 1;
+my $marker = $markers[0];
 my $out = new IO::File ">$html/user_$lang.html" or die "can't open $html/user_$lang.html $!";
 chmod 0664, "$html/user_$lang.html";
 
-# copy until <data> is nigh
-while (<$in>) {
-	last if /<data>/i;
-	print $out $_;
-}
+# Copy the template before the marker, preserving the original line semantics.
+print $out @template[0 .. $marker - 1] if $marker > 0;
 
 my $c;
 my $count;
@@ -94,12 +100,9 @@ foreach $c (sort {$a->{cmd} cmp $b->{cmd}} values %c) {
 }
 
 # now copy the rest out
-while (<$in>) {
-	print $out $_;
-}
+print $out @template[$marker + 1 .. $#template] if $marker < $#template;
 
-$in->close;
-$out->close;
+$out->close or die "cannot close $html/user_$lang.html $!";
 
 exit(0);
 
@@ -133,5 +136,6 @@ sub printlines
 		}
 		$last = $_;
 	}
+	print $fh "</pre>\n" if $state;
 #    print $fh "<br>\n";
 }

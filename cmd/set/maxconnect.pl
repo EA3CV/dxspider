@@ -14,16 +14,21 @@ my $val = shift @args if @args;
 
 
 return (1, $self->msg('e5')) if $self->priv < 8;
-return (1, $self->msg('e14')) unless defined $val;
+return (1, $self->msg('e14')) unless defined $val && $val =~ /^\d+$/;
 return (1, $self->msg('e12')) unless @args;
 
 foreach $call (@args) {
 	$call = uc $call;
 	$user = DXUser::get_current($call);
 	if ($user) {
+		my %previous = %$user;
 		$user->maxconnect($val);
-		$user->put;
-		push @out, $self->msg('maxconnect', $call, $val);
+		if (eval { $user->put }) {
+			push @out, $self->msg('maxconnect', $call, $val);
+		} else {
+			%$user = %previous;
+			push @out, $self->msg('e2', "Unable to save $call");
+		}
 	} else {
 		push @out, $self->msg('e3', "set/maxconnect", $call);
 	}

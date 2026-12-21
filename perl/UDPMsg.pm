@@ -39,18 +39,18 @@ sub init
 	
 	$rproc = shift;
 	
-	foreach my $sock (@main::listen) {
-		dbg("UDP initialising and connecting to $_->[0]/$_->[1] ...");
-		$sock = IO::Socket::INET->new(LocalAddr => $_->[0], LocalPort => $_->[1], Proto=>'udp', Type => SOCK_DGRAM);
-		
+	foreach my $listen (@main::listen) {
+		dbg("UDP initialising and connecting to $listen->[0]/$listen->[1] ...");
+		my $sock = IO::Socket::INET->new(LocalAddr => $listen->[0], LocalPort => $listen->[1], Proto=>'udp', Type => SOCK_DGRAM);
+
 		unless ($sock) {
-			dbg("Cannot connect to UDP Engine at $_->[0]/$_->[1] $!");
+			dbg("Cannot connect to UDP Engine at $listen->[0]/$listen->[1] $!");
 			return;
 		}
-		Msg::blocking($sock, 0);
+		$sock->blocking(0);
 		Msg::set_event_handler($sock, read=>\&_rcv, error=>\&_error);
+		push @sock, $sock;    # kept open until finish()
 	}
-	finish();
 }
 
 my $finishing = 0;
@@ -183,7 +183,7 @@ sub _error
 #	dbg("error on UDP connection $addr/$port $!");
 #	Msg::set_event_handler($sock, read=>undef, write=>undef, error=>undef);
 #	$sock = undef;
-	for (%circuit) {
+	for (values %circuit) {
 		&{$_->{eproc}}() if $_->{eproc};
 		$_->disconnect;
 	}

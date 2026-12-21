@@ -217,6 +217,8 @@ sub web_command_begin
     # channel must enforce its own lifetime boundary.
     return if $self->{web_released} || $self->{web_disconnecting} || $self->{web_credential_revoked};
     return if $self->{_web_command_capture} || $self->{_async_pending};
+    # a timed out command whose process has not been collected yet
+    return if %{$self->{_web_subprocesses} || {}};
     $self->{_web_command_generation} = ($self->{_web_command_generation} || 0) + 1;
     $self->{_web_command_capture} = 1;
     $self->{_web_command_display} = '[REDACTED]';
@@ -255,8 +257,21 @@ sub web_command_watchdog
         $channel->{_web_command_generation}++;
         $channel->{_async_pending} = 0;
         $channel->web_command_end();
+        $channel->web_kill_subprocesses();
         $on_timeout->($channel);
     });
+}
+
+# Stop the processes of a command that is no longer wanted. KILL, not TERM:
+# the child inherits the node's shutdown handlers and must not run them.
+sub web_kill_subprocesses
+{
+    my ($self) = @_;
+    for my $fc (values %{$self->{_web_subprocesses} || {}}) {
+        my $pid = $fc->pid;
+        kill 'KILL', $pid if $pid;
+    }
+    return;
 }
 
 sub set_async_completion { $_[0]->{_async_completion} = $_[1]; return; }
@@ -289,6 +304,7 @@ sub web_release
     $self->{web_disconnecting} = 1;
     $self->{_web_command_generation} = ($self->{_web_command_generation} || 0) + 1;
     $self->{_async_pending} = 0;
+    $self->web_kill_subprocesses();
     # Invalidate in-flight command output and callbacks before dropping the
     # owner reference.  A subprocess may still finish after this release.
     delete @{$self}{qw(_web_command_capture _web_command_output
@@ -468,6 +484,8 @@ sub spawn_cmd
         ? ($self->{_web_command_generation} || 0) : undef;
 	$self->{_async_pending} = ($self->{_async_pending} || 0) + 1;
 	my $fc = DXSubprocess->new;
+	my $tracked = $self->isa('Web::UserChannel');
+	$self->{_web_subprocesses}{$fc} = $fc if $tracked;
 	$fc->run(
 		sub {
 			my $subpro = shift;
@@ -490,6 +508,7 @@ sub spawn_cmd
 		},
 		sub {
 			my ($fc, $err, @res) = @_;
+			delete $self->{_web_subprocesses}{$fc} if $tracked;
             # A stale subprocess must not write to a subsequent command's
             # capture buffer, decrement its pending count, or run its callback.
             if (defined $web_generation &&
@@ -787,13 +806,8 @@ sub dx_spot
 	if ($self->is_webcluster) {
 		return unless $self->{dx};
 		my @filter_args = @_ > 2 ? @_[2 .. $#_] : ();
-		my $targets = $self->_web_filter_targets('spots', @filter_args);
-		{
-			local $self->{_web_feed_targets} = [];
-			$self->SUPER::dx_spot(@_);
-		}
-		return unless @$targets;
-		local $self->{_web_feed_targets} = $targets;
+		# one frame, even with nobody to receive it: an empty list reaches no one
+		local $self->{_web_feed_targets} = $self->_web_filter_targets('spots', @filter_args);
 		return $self->SUPER::dx_spot(@_);
 	}
 	return $self->SUPER::dx_spot(@_);
@@ -821,7 +835,7 @@ sub wwv
 	my $self = shift;
 	if ($self->is_webcluster) {
 		return unless $self->{web_feed_wwv};
-		my @filter_args = @_ > 9 ? @_[9 .. $#_] : ();
+		my @filter_args = @_ > 8 ? @_[8 .. $#_] : ();
 		my $targets = $self->_web_filter_targets('wwv', @filter_args);
 		return unless @$targets;
 		local $self->{_web_feed_targets} = $targets;
@@ -1141,6 +1155,8 @@ sub _normalise_user_call
 	return $call;
 }
 
+# Same rule as telnet (main::new_channel): the call's own setting, or that of
+# the base call when the SSID has none.
 sub _locked_out
 {
 	my ($call, $user) = @_;
@@ -1149,10 +1165,8 @@ sub _locked_out
 	my $basecall = $call;
 	$basecall =~ s/-\d+$//;
 
-	if ($user) {
-		$lock = $user->lockout;
-	}
-	elsif ($basecall ne $call) {
+	$lock = $user->lockout if $user && exists $user->{lockout};
+	if ($basecall ne $call && !defined $lock) {
 		my $baseuser = DXUser::get_current($basecall);
 		$lock = $baseuser->lockout if $baseuser;
 	}
@@ -1204,8 +1218,9 @@ sub _auth_request
 	if (DXCIDR::find($ip)) { $self->_error($id, 'auth', 'bad_ip', {call => $call}); return; }
 
 	my $user = DXUser::get_current($call);
-	if (_locked_out($call, $user)) { $self->_error($id, 'auth', 'locked_out', {call => $call}); return; }
-	if ($user && !$user->is_user) { $self->_error($id, 'auth', 'not_user', {call => $call}); return; }
+	my $refused = _locked_out($call, $user);
+	my $stored = $user ? ($user->passwd // '') : '';
+	my $proven = length($stored) && defined($password) && $password eq $stored;
 
 	my $is_admin = ($self->{web_role} || '') eq 'dxweb-admin';
 	my $password_required;
@@ -1214,22 +1229,18 @@ sub _auth_request
 	# and later used by Web::Actor for normal command privilege enforcement.
 	my $dx_priv = $user ? 0 + ($user->priv || 0) : 0;
 
+	# The state of an account (locked, not a user, privilege) is only told once
+	# the password it has, or that is required, has been given.
 	if ($is_admin) {
 		# Administrative authority is granted only by DXSpider itself.  The
 		# technical dxweb-admin transport must already be local (checked during
 		# HELLO), the account must have privilege >= 9, and a non-empty DXUser
 		# password must match.  Browser/client supplied privilege is ignored.
-		unless ($user && $dx_priv >= 9) {
-			$self->_error($id, 'auth', 'admin_privilege_required', {call => $call});
-			return;
-		}
-		my $stored = $user->passwd || '';
-		unless (length $stored) {
-			$self->_error($id, 'auth', 'password_required', {call => $call, password_required => 1});
-			return;
-		}
-		unless (defined($password) && length($password) && $password eq $stored) {
-			$self->_error($id, 'auth', 'bad_password', {call => $call, password_required => 1});
+		unless ($proven) {
+			# a sysop account without a password is still told what it lacks
+			my $lacks = !$refused && $user && $user->is_user && $dx_priv >= 9 && !length($stored);
+			$self->_error($id, 'auth', $lacks ? 'password_required' : 'bad_password',
+				{call => $call, password_required => 1});
 			return;
 		}
 		$password_required = 1;
@@ -1237,12 +1248,17 @@ sub _auth_request
 		# Public dxweb keeps the normal DXSpider login/password semantics, but
 		# its effective actor privilege remains zero after authentication.
 		$password_required = $main::passwdreq || ($user && $user->passwd) ? 1 : 0;
-		if ($password_required) {
-			unless ($user && length($user->passwd || '') && defined($password) && $password eq $user->passwd) {
-				$self->_error($id, 'auth', 'bad_password', {call => $call, password_required => 1});
-				return;
-			}
+		if ($password_required && !$proven) {
+			$self->_error($id, 'auth', 'bad_password', {call => $call, password_required => 1});
+			return;
 		}
+	}
+
+	if ($refused) { $self->_error($id, 'auth', 'locked_out', {call => $call}); return; }
+	if ($user && !$user->is_user) { $self->_error($id, 'auth', 'not_user', {call => $call}); return; }
+	if ($is_admin && !($user && $dx_priv >= 9)) {
+		$self->_error($id, 'auth', 'admin_privilege_required', {call => $call});
+		return;
 	}
 
 	# Public DXWeb uses automatic replacement after normal login checks.
@@ -2025,6 +2041,9 @@ sub _profile_request
         # Validate the complete request before changing a single field.
         for my $key (keys %$fields) {
             my $value = $fields->{$key};
+            if ($key =~ /\A(?:name|qth|qra|email)\z/ && defined($value) && !ref($value) && $value eq '') {
+                $self->_error($id,'profile','clear_not_supported'); return;
+            }
             unless ($key =~ /\A(?:name|qth|qra|email)\z/ && defined($value) && !ref($value)
                     && length($value) && length($value) <= 120
                     && $value !~ /[\x00-\x1f\x7f]/) {
@@ -2050,6 +2069,13 @@ sub _profile_request
         unless ($actor->web_command_begin()) {
             $self->_error($id,'profile','command_busy'); return;
         }
+        # Each field is a command of its own: on a failure say what was saved.
+        my @saved;
+        my $partial = sub {
+            return unless @saved;
+            my $now = DXUser::get_current($call) or return { saved => [@saved] };
+            return { saved => [@saved], fields => _profile_fields($now) };
+        };
         for my $key (qw(name qth qra email)) {
             next unless exists $fields->{$key};
             my $value = $fields->{$key};
@@ -2062,15 +2088,16 @@ sub _profile_request
                 my $why = $@ || ($actor->async_pending ? 'unexpected asynchronous command' : 'command rejected');
                 LogDbg('err', "Profile $call set/$key failed: $why");
                 $actor->web_command_end();
-                $self->_error($id,'profile','update_failed'); return;
+                $self->_error($id,'profile','update_failed', scalar $partial->()); return;
             }
             $user = DXUser::get_current($call);
             my $after = _profile_fields($user);
             if ($after->{$key} ne $value) {
                 LogDbg('err', "Profile $call set/$key did not persist expected value");
                 $actor->web_command_end();
-                $self->_error($id,'profile','update_not_persisted'); return;
+                $self->_error($id,'profile','update_not_persisted', scalar $partial->()); return;
             }
+            push @saved, $key;
         }
         $actor->web_command_end();
     } elsif ($action eq 'password') {
@@ -2208,6 +2235,15 @@ sub _command_request
 
     my (@returned, $ok);
     $ok = eval { @returned = $channel->run_cmd($command); 1 };
+    # A web command is one request: a command which now waits for more input
+    # (sysop, send, talk without a text ...) can never be given it, and the
+    # state left behind would block later commands and hold back the feed.
+    if (($channel->state || 'prompt') ne 'prompt') {
+        delete @{$channel}{qw(loc passwd talklist pagedata)};
+        $channel->func(undef);
+        $channel->state('prompt');
+        push @returned, 'This command needs an interactive session: cancelled';
+    }
     unless ($ok) {
         LogDbg('err', "Web $self->{call}: command failed (details suppressed)");
         $channel->web_command_end();
@@ -2342,7 +2378,9 @@ sub _announce_request
 		return;
 	}
 
-	my $args = $scope eq 'local' ? $text : uc($scope) . " $text";
+	# the scope is always explicit, so that a text starting with FULL or SYSOP
+	# cannot change it
+	my $args = uc($scope) . " $text";
 	$self->_web_fixed_command($id, 'ann', $call, 'announce', $args, {scope => $scope});
 }
 

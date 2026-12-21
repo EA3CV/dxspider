@@ -12,6 +12,8 @@ use DXVars;
 use DXLog;
 use DXUtil;
 use DB_File;
+use Data::Dumper ();
+use Scalar::Util qw(blessed reftype);
 use DXDebug;
 
 use vars qw($opentime $dbbase %avail %valid $lastprocesstime $nextstream %stream);
@@ -53,9 +55,23 @@ $nextstream = 0;
 sub newstream
 {
 	my $call = uc shift;
+	my $node = shift;			# the node which is being asked
 	my $n = ++$nextstream;
 	$stream{$n} = { n=>$n, call=>$call, t=>$main::systime };
+	$stream{$n}->{node} = uc $node if $node;
 	return $n;
+}
+
+# does a reply for this stream say that it comes from the node which was asked?
+# This is the originating node in the frame, not the neighbour which carried
+# it, and it is a consistency check: it does not authenticate the sender.
+sub _from_asked_node
+{
+	my ($stream, $node) = @_;
+	return 1 unless $stream->{node};
+	return 1 if uc($node // '') eq $stream->{node};
+	dbg("DXDb: reply for stream $stream->{n} from $node, but $stream->{node} was asked, ignored") if isdbg('chanerr');
+	return 0;
 }
 
 # delete a stream
@@ -72,23 +88,60 @@ sub getstream
 	return $stream{$n};
 }
 
-# load all the database descriptors
-sub load
+# Preserve the historical uppercase descriptor filename preference.
+sub _descriptor_file
 {
-	my $s = readfilestr($dbbase, "dbs", "pl");
-	if ($s) {
-		my $a;
-		eval "\$a = $s";
-		confess $@ if $@;
-		%avail = ( %$a ) if ref $a;
-	}
+	return -e "$dbbase/DBS.pl" || -l "$dbbase/DBS.pl"
+		? "$dbbase/DBS.pl" : "$dbbase/dbs.pl";
 }
 
-# save all the database descriptors
+# Load the candidate before discarding the active descriptors.
+sub load
+{
+	my $fn = _descriptor_file();
+	unless (-e $fn || -l $fn) {
+		die "Missing database descriptor file $fn\n" if %avail;
+		return 1;
+	}
+	open my $fh, '<', $fn or die "Cannot read $fn: $!\n";
+	local $/;
+	my $s = <$fh>;
+	my $read_error = $fh->error;
+	my $closed = close $fh;
+	die "Cannot read complete database descriptor file $fn\n" if $read_error || !$closed;
+	die "Invalid empty database descriptor file $fn\n" unless defined $s && length $s;
+	my $a;
+	eval "\$a = $s";
+	die "Cannot load database descriptors $fn: $@" if $@;
+	die "Invalid database descriptor table $fn\n" unless ref($a) eq 'HASH';
+	for my $name (keys %$a) {
+		my $v = $a->{$name};
+		die "Invalid database descriptor $name in $fn\n"
+			unless blessed($v) && $v->isa('DXDb') && reftype($v) eq 'HASH'
+			&& defined $v->{name} && $v->{name} eq $name;
+	}
+	closeall();
+	%avail = %$a;
+	return 1;
+}
+
+# Persist a candidate descriptor map without serialising open DB handles.
 sub save
 {
+	my $candidate = shift || \%avail;
+	my %snapshot;
+	for my $name (keys %$candidate) {
+		my $desc = $candidate->{$name};
+		my %fields = %$desc;
+		delete $fields{db};
+		$snapshot{$name} = bless \%fields, ref($desc);
+	}
+	my $dd = Data::Dumper->new([\%snapshot]);
+	$dd->Indent(1)->Terse(1)->Quotekeys(0);
+	my $err = DXUtil::write_file_atomic(_descriptor_file(), $dd->Dumpxs);
+	die "Cannot save database descriptors: $err\n" if defined $err;
 	closeall();
-	writefilestr($dbbase, "dbs", "pl", \%avail);
+	return 1;
 }
 
 # get the descriptor of the database you want.
@@ -102,7 +155,7 @@ sub getdesc
 	# search for a partial if not found direct
 	unless ($r) {
 		for (sort { $a->{name} cmp $b->{name} }values %avail) {
-			if ($_->{name} =~ /^$name/) {
+			if ($_->{name} =~ /^\Q$name\E/) {
 				$r = $_;
 				last;
 			}
@@ -154,8 +207,8 @@ sub getkey
 	$key =~ s/[\@\$\&\%\*]+//g;
 	$key =~ s/^[\.\/]+//g;
 	
-	# make sure we are open
-	$self->open;
+	# make sure we are open (but do not let a lookup create a missing database file)
+	$self->open if $self->{localcmd} || -e "$dbbase/$self->{name}";
 	if ($self->{localcmd}) {
 		my $dxchan = $main::me;
 		$dxchan->{remotecmd} = 1; # for the benefit of any command that needs to know
@@ -179,6 +232,11 @@ sub putkey
 	my $key = uc shift;
 	my $value = shift;
 
+	# massage the key in the same way as getkey, otherwise the value could
+	# never be found again. Keys that getkey can find are not changed.
+	$key =~ s/[\@\$\&\%\*]+//g;
+	$key =~ s/^[\.\/]+//g;
+
 	# make sure we are open
 	$self->open;
 	if ($self->{db}) {
@@ -186,6 +244,15 @@ sub putkey
 		return $s ? undef : 1;
 	}
 	return undef;
+}
+
+# flush the records written by putkey to the database file.
+# DB_File::sync returns 0 on success and -1 (setting $!) on error
+sub sync
+{
+	my $self = shift;
+	return undef unless $self->{db};
+	return $self->{db}->sync == 0 ? 1 : undef;
 }
 
 # create a new database params: <name> [<remote node call>]
@@ -203,9 +270,12 @@ sub new
 	$self->{accesst} = $self->{createt} = $self->{lastt} = $main::systime;
 	$self->{localcmd} = lc $cmd if $cmd;
 	
-	$avail{$self->{name}} = $self;
-	mkdir $dbbase, 02775 unless -e $dbbase;
-	save();
+	unless (-d $dbbase) {
+		mkdir $dbbase, 02775 or die "Cannot create database directory $dbbase: $!\n";
+	}
+	my %candidate = (%avail, $self->{name} => $self);
+	save(\%candidate);
+	%avail = %candidate;
 	return $self;
 }
 
@@ -213,11 +283,26 @@ sub new
 sub delete
 {
 	my $self = shift;
+	my %candidate = %avail;
+	delete $candidate{$self->{name}};
+	# Publish the descriptor change first; a failed save must not delete data.
+	save(\%candidate);
 	$self->close;
-	unlink "$dbbase/$self->{name}";
-	delete $avail{$self->{name}};
-	save();
+	my $fn = "$dbbase/$self->{name}";
+	unless (unlink($fn) || $!{ENOENT}) {
+		my $err = "$!";
+		my $restored = eval { save(\%avail); 1 };
+		unless ($restored) {
+			my $rollback_error = $@;
+			%avail = %candidate;
+			die "Cannot remove database file $fn: $err; descriptor restoration failed: $rollback_error";
+		}
+		die "Cannot remove database file $fn: $err\n";
+	}
+	%avail = %candidate;
+	return 1;
 }
+
 
 #
 # process intermediate lines for an update
@@ -270,7 +355,7 @@ sub handle_45
 
 	# incoming DB Information
 	my $n = getstream($_[3]);
-	if ($n) {
+	if ($n && _from_asked_node($n, $_[2])) {
 		my $mchan = DXChannel::get($n->{call});
 		$mchan->send($_[2] . ":$_[4]") if $mchan;
 	}
@@ -281,7 +366,8 @@ sub handle_46
 	my $self = shift;
 
 	# incoming DB Complete
-	delstream($_[3]);
+	my $n = getstream($_[3]);
+	delstream($_[3]) if $n && _from_asked_node($n, $_[2]);
 }
 
 sub handle_47

@@ -34,9 +34,16 @@ if ($cmd =~ /^qu/i) {
 return (1, $self->msg('msgu')) unless $cmd && $msgno;
 $data = shift @f;
 
+# to, from and subject need something to set
+return (1, $self->msg('msgu')) if $cmd =~ /^(?:to|fr|su)/i && !(defined $data && $data =~ /\S/);
+
 # get me message
 my $ref = DXMsg::get($msgno);
 return (1, $self->msg('m13', $msgno)) unless $ref;
+
+# the body is stored back with the changes: do nothing if it cannot be read
+my $body = $ref->try_read_msg_body;
+return (1, "Msg $msgno: message file cannot be read, no changes made") unless $body;
 
 my $old;
 my $new;
@@ -108,7 +115,7 @@ if ($cmd =~ /^to/i) {
 }
 
 # store changes and return	
-$ref->store( [ $ref->read_msg_body() ] );
+$ref->store($body);
 return(1, $self->msg('msg3', $msgno, $m, $old, $new));
 
 

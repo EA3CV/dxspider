@@ -11,11 +11,18 @@ package DXHealth;
 
 use strict;
 
-our $VERSION = '0.9';
+our $VERSION = '1.0';
 # DXWeb Admin opt-in: no DXHealth telemetry work when collection is OFF.
 # Policy is shared by both native processes. No timer, subprocess or DB I/O.
 # At most one policy-file read per five seconds, even on busy protocol paths.
-our $METRICS_POLICY_FILE = '/spider/local_data/dxweb-metrics-policy.json';
+our $METRICS_POLICY_FILE;    # optional override of the path below
+sub _metrics_policy_file {
+    return $METRICS_POLICY_FILE if defined $METRICS_POLICY_FILE;
+    # Resolved when read: this module is loaded before main has set its paths.
+    my $dir = $main::local_data
+        || ($ENV{DXSPIDER_ROOT} || '/spider') . '/local_data';
+    return "$dir/dxweb-metrics-policy.json";
+}
 our $metrics_policy_next_check = 0;
 our $metrics_policy_enabled = 0;
 sub metrics_collection_enabled {
@@ -23,7 +30,7 @@ sub metrics_collection_enabled {
     return $metrics_policy_enabled if $now < $metrics_policy_next_check;
     $metrics_policy_next_check = $now + 5;
     $metrics_policy_enabled = 0; # Fail closed on missing/malformed policy.
-    if (open my $fh, '<', $METRICS_POLICY_FILE) {
+    if (open my $fh, '<', _metrics_policy_file()) {
         local $/;
         my $raw = <$fh>;
         close $fh;
@@ -47,6 +54,19 @@ our %protocol_logical;
 our %protocol_origin;
 our %protocol_reject;
 our %protocol_reject_peer;
+
+# The tables above that are keyed by callsign hold at most this many keys,
+# the same figure as for the connections. It is far above the number of nodes
+# of the network, so it only acts on a flood of odd callsigns. Nothing is
+# evicted or lost from the totals: further callsigns are counted together.
+our $MAX_PROTOCOL_KEYS = 4096;
+our $PROTOCOL_OVERFLOW_KEY = '_OTHER_';
+
+sub _bounded_key {
+    my ($table, $key) = @_;
+    return $key if exists $table->{$key} || keys(%$table) < $MAX_PROTOCOL_KEYS;
+    return $PROTOCOL_OVERFLOW_KEY;
+}
 
 # Operator-facing reject/filter telemetry.  These counters record only proven
 # decisions at the point where DXSpider actually drops, suppresses or marks
@@ -152,6 +172,7 @@ sub protocol_reject_unknown {
     $protocol_reject{unknown_protocol}{packets}++;
     $protocol_reject{unknown_protocol}{bytes} += $bytes;
     if (defined $peer && length $peer) {
+        $peer = _bounded_key(\%protocol_reject_peer, $peer);
         $protocol_reject_peer{$peer}{unknown_protocol}{packets}++;
         $protocol_reject_peer{$peer}{unknown_protocol}{bytes} += $bytes;
     }
@@ -170,6 +191,7 @@ sub protocol_reject_malformed {
     $protocol_reject{malformed}{by_pc}{$name}{bytes} += $bytes;
     $protocol_reject{malformed}{by_pc}{$name}{fields}{$field}++ if defined $field && $field =~ /^\d+$/;
     if (defined $peer && length $peer) {
+        $peer = _bounded_key(\%protocol_reject_peer, $peer);
         $protocol_reject_peer{$peer}{malformed}{packets}++;
         $protocol_reject_peer{$peer}{malformed}{bytes} += $bytes;
         $protocol_reject_peer{$peer}{malformed}{by_pc}{$name}{packets}++;
@@ -436,8 +458,9 @@ sub _protocol_inc {
     $protocol{$pc}{$dir}{packets}++;
     $protocol{$pc}{$dir}{bytes} += $bytes;
     if (defined $peer && length $peer) {
-        $protocol_peer{$peer}{$pc}{$dir}{packets}++;
-        $protocol_peer{$peer}{$pc}{$dir}{bytes} += $bytes;
+        my $key = _bounded_key(\%protocol_peer, $peer);
+        $protocol_peer{$key}{$pc}{$dir}{packets}++;
+        $protocol_peer{$key}{$pc}{$dir}{bytes} += $bytes;
     }
     return 1;
 }
@@ -447,7 +470,15 @@ sub protocol_physical_in_line {
     my ($peer, $line) = @_;
     my $pc = _pc_from_line($line);
     return 0 unless defined $pc;
-    return _protocol_inc('in', $peer, $pc, length($line));
+    my $bytes = length($line);
+    my $counted = _protocol_inc('in', $peer, $pc, $bytes);
+    # Account PC92 at the same validated input boundary, before hop changes
+    # or admission checks. Only A/C/D/K have dedicated counters.
+    if ($counted && $pc == 92 && defined $peer && length $peer
+        && $line =~ /^PC92\^[^^]*\^[^^]*\^([ADCK])(?:\^|\z)/) {
+        _inc(\$physical{in}{$peer}, $1, $bytes);
+    }
+    return $counted;
 }
 
 sub protocol_physical_out_line {
@@ -491,6 +522,7 @@ sub protocol_logical_origin_line {
     return 0 unless defined $origin && !ref($origin) && length($origin);
     return 0 unless protocol_logical_inc($pc, $kind, length($line));
     my $name = sprintf('PC%02d', $pc);
+    $origin = _bounded_key(\%protocol_origin, $origin);
     $protocol_origin{$origin}{$name}{$kind}{packets}++;
     $protocol_origin{$origin}{$name}{$kind}{bytes} += length($line);
     return 1;
@@ -504,6 +536,7 @@ sub protocol_origin_inc {
     return 0 unless defined $kind && $kind =~ /^(?:accepted|forwarded|generated|reply)$/;
     $bytes = 0 unless defined $bytes && $bytes >= 0;
     my $name = sprintf('PC%02d', $pc);
+    $origin = _bounded_key(\%protocol_origin, $origin);
     $protocol_origin{$origin}{$name}{$kind}{packets}++;
     $protocol_origin{$origin}{$name}{$kind}{bytes} += $bytes;
     return 1;

@@ -29,10 +29,8 @@ foreach my $msgno (@f) {
 		@ref = DXMsg::get_all();
 		last;
 	} elsif (my ($f, $t) = $msgno =~ /(\d+)-(\d+)/) {
-		while ($f <= $t) {
-			$ref = DXMsg::get($f++);
-			push @ref, $ref if $ref;
-		}
+		# look at the messages that exist, not at every number in the range
+		push @ref, grep {ref($_) && $_->{msgno} >= $f && $_->{msgno} <= $t} DXMsg::get_all();
 	} else {
 		$ref = DXMsg::get($msgno);
 		unless ($ref) {
@@ -46,8 +44,13 @@ foreach my $msgno (@f) {
 foreach $ref (@ref) {
 	next if $ref->{private};
 	unless (grep {$_ eq $call} @{$ref->{gotit}}) {
+		my $body = $ref->try_read_msg_body;
+		unless ($body) {
+			push @out, "Msg $ref->{msgno}: message file cannot be read, not changed";
+			next;
+		}
 		push @{$ref->{gotit}}, $call; # mark this up as being received
-		$ref->store( [ $ref->read_msg_body() ] );	# re- store the file
+		$ref->store($body);	# re- store the file
 		push @out, $self->msg('m14', $ref->{msgno}, $call);
 	}
 }

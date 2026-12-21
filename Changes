@@ -1,15 +1,385 @@
+21Dec26======================================================================
+1. Filters: the text of a filter is no longer evaluated as Perl code, also in
+   show/dx and for filters stored on disk. A rule which cannot be read is not
+   applied, stays on disk and is shown as NOT ACTIVE. An unusable filter file
+   is moved to a name.bad file instead of being deleted; one that cannot be
+   read is left alone and not overwritten.
+2. DXReg: refuse to remove or delete the family of the node callsign or of the
+   SYSOP alias. Accepting a request never e-mails an existing password and
+   does not change the data of an existing account.
+3. sysop: the characters of the password are matched literally and spaces do
+   not count.
+4. Login: a callsign given by a client or telnet connection without a password
+   no longer keeps privilege. console.pl on this host is not affected.
+   When a password is asked for, a record without one is no longer accepted
+   with an empty line. Set passwords before upgrading. Stop reading input
+   once a login has been rejected.
+5. Web login: check the password before telling the state of an account.
+   An SSID without its own setting inherits the lockout of the base call,
+   as with telnet.
+6. Web Admin terminal: SSH uses a password only. Any account may be chosen,
+   @terminal_allowed_users restricts them. The SSH server authenticates and
+   must require a non-empty password. Only port 22 is allowed, see
+   @terminal_allowed_ports. Clear the terminal when the session ends.
+7. Updated DXWeb to 4.0.17 and DXWeb Admin to 2.0.34. The Web Admin start
+   page is no longer used from the cache without revalidation.
+8. DXWeb: reconnect after increasing delays instead of every 2 seconds.
+   The node address and error text are only given to authenticated clients;
+   /healthz keeps its keys and status code.
+9. DXWeb and DXWeb Admin: a RECONNECT_SEC that is not a positive number
+   means 3.
+10.DXWeb Admin: show the 250 newest spots in any order. Run df in a
+   subprocess and use its last result, so that it does not block the event
+   loop. Retry a failed update check after 30 seconds and show the time
+   and error of the last check. Say that a profile field cannot be cleared.
+11.DXWeb history: remove a log only after its compressed copy has been
+   synchronised and compared with it.
+12.DXWeb Admin history: write the queued history during an orderly shutdown
+   (limit 4s). Remove temporary files left by an interrupted compression
+   and report stored samples which cannot be read.
+13.Web commands: a timed out command has its process killed, and no other
+   command starts until it has ended. Cancel a command which waits for
+   more input.
+14.Web profile: when only part is saved, say what is stored.
+15.Webcluster: generate each DX spot once, for the selected web users only.
+16.DXHealth: limit the callsigns kept in the protocol counters; any further
+   ones are counted together as _OTHER_.
+17.show/health: use the DXSpider root directory.
+18.Read the metrics policy from the local_data of the installation.
+19.dxweb-manager: keep the [Unit] directives added to an installed unit.
+20.README_DXWeb: DXWeb is started with dxweb/start.pl.
+20Dec26======================================================================
+1. PC92: a locked out user is no longer unlocked automatically. Do not
+   reject a time slightly ahead at the end of the UTC day. Ignore unknown
+   sorts before they change anything. Do not delete, or announce as logged
+   out, a user who is only known on other nodes.
+2. PC93 announcements: pass only the announce fields to the filters.
+   Convert every ':' of a relayed IPv6 address.
+3. PC61: a waiting PC11 is kept when the PC61 which would replace it has no
+   public address.
+4. PC41: a record of an unknown type is passed on as before but no longer
+   creates or changes a user.
+5. DXProt: $disable_set_external_ip set in Local or DXVars is no longer
+   overwritten. Really forget the PC16/17/19 of a disconnected neighbour.
+   Forget its outstanding pings and take the outgoing flag from its
+   connection.
+6. Hops from a filter apply to all forwarded lines and never increase them.
+7. Route cache: write it through a temporary file and ignore invalid lines
+   when reading it.
+8. iptocall: accept the PC92 serials of the following day.
+9. init: send the PC21 for the routes removed, and do not fail when the node
+   has no route.
+10.disconnect: a refused user no longer hides what was already disconnected.
+11.merge: a node without a channel is reported as unreachable.
+12.request/register: reject SSIDs above 99 before expanding a range.
+13.accept/register: update the open sessions of the accepted callsigns.
+14.show/registered: accept several callsigns.
+15.set/lockout, unset/lockout: report records that cannot be saved.
+   unset/lockout also restores the previous record.
+16.set/register, unset/register: report a user record that cannot be saved.
+17.create/user: only create valid callsigns, report failures and log who
+   created the user.
+18.delete/user: refuse mycall and myalias and log who asked for the deletion.
+19.set/priv: a public web session stays at privilege 0.
+20.set/startup, unset/startup: below privilege 9 only for callsigns which
+   are not higher.
+21.set/bbs, node, spider, clx, arcluster, ccluster, dxnet, user: restore the
+   record and report it if it cannot be saved. A record created by the
+   command remains, without the requested changes. set/user does not
+   change a user of higher privilege; the sysop call needs privilege 9.
+22.set/homenode, location, sys_location: save before sending PC41; if the
+   save fails, restore the record and send nothing. set/homenode accepts
+   only a callsign (or this node) as home node.
+23.set/qra: save before telling other nodes; report a failure to save.
+24.set/maxconnect, pinginterval, obscount, routepc19, sendpc16, wantpc16,
+   wantpc9x and their unset forms: do not confirm a change that was not
+   saved.
+25.set/buddy, unset/buddy, join, leave: keep the previous list if it cannot
+   be saved; an undefined list is treated as empty. join and leave take
+   effect at once in the open session.
+26.set/wantrbn, unset/wantrbn, seeme, set/seemee, enable and disable ftx and
+   autoftx: do not confirm a preference that was not saved.
+27.set/nextlogin, set/uservar: restore and report records that cannot be
+   saved.
+28.set/passphrase, unset/passphrase: report an error, not success, if the
+   record cannot be saved.
+29.set/rbn: report an error, not success, if the record cannot be saved.
+30.set/hops, unset/hops: a successful change is no longer counted as an
+   error.
+19Dec26======================================================================
+1. cluster.pl: keep the exit status of an abnormal end (confess, croak or
+   die) instead of exiting with 0. Ordered shutdowns still exit with 0.
+   Open the SQL spot database before initialising the spot system. Count
+   the delay of a too frequent login from the current time. A QSL database
+   that cannot be opened no longer stops the node.
+2. DXUser: close the SQL user database at the end of a program.
+   DXUser::recover changes the files only when the recovery has produced
+   users. List the users.v3j records which cannot be imported.
+3. DXUDP: use IO::Socket::IP instead of requiring IO::Socket::INET6. init
+   used the wrong variable and did not keep its sockets. _error only walks
+   the circuits. Reception is still not implemented.
+4. dbimport: require the full database name. Sync the database once after
+   storing records, including after a partial failure, and report an error
+   instead of success if the sync fails.
+5. dbexport: report success as such.
+6. dbremove: require the full database name.
+7. dbcreate: compare full names and check the characters of new ones.
+8. dbdelkey, dbupdate: say that they are not implemented.
+9. dbshow: keep the results found when a chained database is missing, and
+   say that they are partial. Accept PC45 and PC46 only from the node which
+   was asked.
+10.dxqsl_import: open the given name only as a file to read and report
+   success as such.
+11.dxqsl_export: keep the previous file if the export fails and report
+   success as such.
+12.export_users: the current export file stays in place if the new one
+   cannot be published. New export files are no longer accessible to other
+   users.
+13.set/usdb: refuse '|' and give the usage message when arguments are missing.
+14.Spots: QSL and VIA must be whole words to feed the QSL database.
+15.RBN: do not save the cache during the startup delay.
+16.badip: keep the active list if any source file cannot be read.
+17.set/badip: reload once, after all the addresses have been added.
+18.Bands: at start up use whichever copy of bands.pl is valid.
+19.spoof: check the privilege first and find sessions in any case.
+20.show/seeme: list only the users who have it enabled.
+21.show/station: do not repeat the node or date of the previous callsign.
+22.show/configuration: report an invalid pattern instead of failing.
+23.create_sysop: ask before replacing existing sysop records, also with SQL
+   or users.v3j user databases. Run without input, they are now kept.
+24.Help: show/log is available from level 6. Remove SHOW/STATION ALL, which
+   is not available. set/lockout does not accept '-0'. CLEAR/DUPEFILE clears
+   the duplicate cache held in memory. The node given to TALK is ignored.
+   The route filters use 'channel', not 'origin'. In the Spanish help,
+   SET/DXITU conflicts with SET/DXCQ, not with itself.
+25.Guide_DXS_EN: add the callsign to the SYSOP request/register example.
+26.create_prefix.pl: check the numbers and escape the texts written to
+   prefix_data.pl; stop without changing it if a record is invalid.
+27.K4UTE: do not add 1900 to a four digit year.
+28.Minimuf: compare only the paths computed for the same frequency and hour
+   when marking multipath.
+29.badw_regex guides: state that they predate BadWords.pm 0.41.
+30.RBN.mojo: the respot time is 3 minutes.
+18Dec26======================================================================
+1. Messages: keep the message directory in message number order. Replace
+   '^', CR and LF in the header fields when storing.
+2. Reloading forward.pl, badmsg.pl or swop.pl replaces its table, also when
+   the file is empty. A file that fails to load changes nothing.
+3. msg: to, from and subject require a value. Apply the badmsg rules to
+   locally sent, copied and imported messages when they are created.
+   Traffic between nodes is unchanged. Run $email_prog without a shell.
+   Addresses starting with '-' are ignored; shell syntax in $email_prog
+   is no longer interpreted.
+4. reply: apply the access rule of read to private messages. Only B, NOP...,
+   P and PRI... are options, as in send; other words beginning with B or P
+   are recipients again.
+5. send: use the DXSpider root directory for distribution lists. Expand
+   each distribution list only once, so that a list which includes itself
+   no longer loops. In send and message import, a destination containing
+   '/' is never looked up as a distribution list. send copy applies the
+   access rule of read to private messages and refuses recipients which
+   are not a callsign, a bulletin address or SYSOP, or which are in the
+   bad list.
+6. read: accept message numbers only and do not show deleted messages to
+   non-sysops.
+7. kill: process a repeated message number only once.
+8. uncatchup: fix the usage text.
+9. save: without a command leave the file alone; report write errors.
+10.A failing timer no longer stops the others; its error is logged.
+11.cron: always log the errors of a command.
+12.Scripts: a failing command no longer leaves the channel in script mode.
+13.cmd_import: keep a file that cannot be opened and report a file that
+   cannot be removed.
+14.callbot: keep accepting clients when a child ends; reap all children.
+15.load/keps: report that there is no keps file instead of "ok".
+16.show/425, show/ik3qar: escape the arguments in the URL; do not write the
+   password to the debug log.
+17.is_ipaddr: reject malformed IPv4 and IPv6 addresses.
+18.Check and write the lock file as one operation.
+19.download: keep the requested file name after a redirection; limit the
+   duration of a download.
+20.localdata: replace a local file only with a complete copy and keep the
+   previous one as name.bak.
+21.Received files replace the old one only when complete.
+22.sh/wwv data, sh/wcy data: replace the parameter files only when completely
+   written, with escaped values, and do not stop the node if they cannot
+   be written.
+23.WWV and WCY: an error in the parameter file is logged instead of stopping
+   the node.
+24.sh/wx: the spawn condition was inverted.
+25.sh/dup_*: answer an invalid regular expression with a message.
+26.Use the width saved by set/width when the client does not send one.
+27.Messages: show the variable name in the English "reginac" message.
+   Add the missing wspc16s and wspc16u texts (en, es, fr, pt). The HF
+   statistics headings show the number of days requested (fr, de, it).
+   db10 names the database (fr, es, de, it, cz, pt).
+28.filtering_en: reject/spot syntax in the reject section.
+29.installation_en: use set/user and set/logininfo.
+17Dec26======================================================================
+1. Reject DX spots whose DX callsign contains no letters. This check applies
+   to PC11, PC26, PC61 and locally submitted spots, including DXWeb.
+2. Keep the existing USDB database if any input record is rejected;
+   create_usdb.pl then reports the failure and exits with an error. USDB.pm
+16Dec26======================================================================
+1. Clarify PCPROT bad node debug messages by explicitly indicating that the
+   packet has been dropped. No changes to filtering logic. Thanks Mikel EA2CW
+2. Preserve valid PC92 A/C/D topology when a NODE OBJECT names the local
+   node; ignore that object for local routing without changing identity
+   checks or implicit RELAY deletion semantics. DXProtHandle.pm
+3. Fix an exception in cluster.pl when checking an existing channel whose
+   connection is not an object.
+4. Show unknown namespaced web command names including abbreviations and
+   nested commands without echoing arguments. DXCommandmode.pm
+5. Remove obsolete CVS update scripts, ignore files and documentation;
+   document Git updates.
+6. Separate stored badlist entries from derived base-call matching,
+   preserving matching behaviour and explicit source records.
+7. Preserve badlist timestamps across loading, merging and copyhash
+   conversions. Display unknown historical dates as Unknown.
+8. Improve badlist administrative output, prefix searches and
+   reporting of stored entries versus matching rules.
+9. Improve BadWords diagnostic and list display formatting.
+15Dec26======================================================================
+1. Preserve orphaned legacy QSL records with empty callsigns during SQLite
+   migration, and prevent new empty QSL records. QSL.pm
+2. Document USDB support for US states and Canadian provinces in show/usdb
+   and spot state filters.
+3. Allow empty USDB cities, skip and count invalid records, and refuse empty
+   rebuilds while preserving atomic replacement. USDB.pm, create_usdb.pl
+4. Fix the RBN inactivity time calculation, retaining the existing
+   60-second threshold. RBN.pm
+5. Add support for SDC Skimmer spot format and improve UTC timestamp
+   validation. RBN.pm . Thanks, Andy VA3CW.
+14Dec26======================================================================
+1. Fixed live traffic counter updates when historical metrics collection
+   is disabled. dxweb-admin/admin.pl, admin.js
+2. Improved node lockout handling when user records are automatically
+   reclassified as nodes.DXProtHandle.pm. Thanks, Tony K1AX.
+3. Display unknown command names in DXWeb and DXWeb Admin without
+   exposing sensitive command arguments. DXCommandmode.pm
+4. Improved WebSocket disconnection diagnostics, including close codes,
+   connection duration and authentication state.
+5. Corrected SET/MAXCONNECT documentation and default values in all
+   four supported languages.
+6. Updated DXWeb to 4.0.16 and DXWeb Admin to 2.0.33.
+7. Improved SQLite user database migration, export consistency, transaction
+   recovery and synchronisation with the legacy user cache. DXUser.pm
+8. Improved user preference persistence and session consistency when
+   database writes fail.
+   set/name, set/qth, set/language, set/address, set/width, set/unset prompt,
+   email, dxgrid, dxcq, dxitu and usstate
+9. Improved USDB import validation, atomic database replacement, recovery
+   and geographical cache consistency. USDB.pm, Prefix.pm
+10.Improved QSL and auxiliary database import/export error handling
+   and recovery documentation.
+   dxqsl_import.pl, dxqsl_export.pl, dbimport.pl, dbexport.pl, dbshow.pl
+11.Improved RBN quality calculation, cache persistence and SQL
+   compatibility of SHOW/RBN. RBN.pm
+12.Improved routing flag preservation and empty user cache handling.
+   Route/Node.pm, Route/User.pm
+13.Improved chronological spot selection, cache ordering and handling
+   of spots received out of chronological order. Spot.pm
+13Dec26======================================================================
+1. Fixed exact callsign and SSID selection, group counting and default filter
+   reporting.
+2. Improved geographical coordinate validation, Maidenhead locator conversion,
+   distance calculation and handling of zero coordinates. Also calendar
+   arithmetic, Julian date conversions, UTC date display and midnight rounding.
+   Julian.pm, IsoTime.pm, Sun.pm, yesterday, show/date
+3. Fixed Bands.pm aliases, region definitions and deterministic band ordering.
+4. Improved astronomical queries, satellite tracking limits, MUF calculations
+   and propagation documentation.
+5. Improved HTTP port handling and orbital data import validation and
+   publication. AsyncMsg.pm, get/keps, importkeps.pl
+6. Improved message import recovery and preservation of source files when
+   processing fails. DXMsg.pm
+7. Fixed internal buffer handling, empty list counting, JSON error recovery
+   and installation root handling.
+   RingBuf.pm, Chain.pm, DXJSON.pm, DXSPIDER_ROOT handling
+8. Improved topology node selection, prioritising the local node and its direct
+   neighbours. DXSupervisor.pm
+9. Improved DXWeb and DXWeb Admin spot highlighting, geographical presentation
+   and topology refresh.
+10.Improved historical Metrics queries, background preloading, snapshot
+   publication, maintenance cache consistency and recovery from Metrics
+   activation failures. DXWebHistory.pm, DXWebBurstSnapshot.pm
+11.Updated multilingual command help and repaired incomplete historical
+   documentation pages. Commands_*.hlp
+12.Updated DXWeb to 4.0.13, DXWeb Admin to 2.0.31,
+12Dec26======================================================================
+1. Fixed the DXWeb filter editor state and Web session handling.
+2. Improvements to dxweb-manager.pl.
+3. Improved JSON error serialisation in DXSubprocess.pm.
+4. Improved asynchronous command reply handling in DXCommandmode.pm and
+   DXProt.pm to prevent delivery to a replacement session.
+5. Corrected parent process state handling in DXCron.pm.
+6. Improved failed badip reload handling in DXCIDR.pm and the load/badip,
+   set/badip and unset/badip commands.
+7. Improved public IP discovery resource handling and recovery of blocked
+   asynchronous requests.
+8. Improved detection, synchronisation and publication of the node public IP
+   in DXPublicIP.pm and the external_ip commands.
+9. Improvements to SSID validation, Metrics, Timeline and topology map
+   refresh.
+10.Improved VERSION validation and temporary file cleanup in
+   dxweb/install.pl.
+11.Updated DXWeb to 4.0.9 and DXWeb Admin to 2.0.25.
+11Dec26======================================================================
+1. Improved USDB.pm rebuilds to reject corrupt or incomplete gzip files and
+   preserve the previous database on replacement failure.
+2. Improved QSL.pm connection recovery and SQLite schema validation.
+3. Fixed destructive QSL database rebuilds in create_dxqsl.pl and QSL.pm.
+4. Fixed obsolete Metrics snapshots and blocked refreshes in
+   DXWebBurstSnapshot.pm.
+5. Improvements to DXWebHistory.pm: asynchronous writer, queries, shared
+   cache handling, history limits and SQLite initialisation.
+6. Fixed DXWeb logout stalls and improved TCP framing, replay, connection
+   negotiation, write exceptions and obsolete connection handling.
+7. Improvements to admin.pl to prevent overlapping history sampling cycles
+   and blocked asynchronous maintenance operations.
+8. Fixed inconsistent shared session policies between DXWeb and DXWeb Admin
+   in DXWeb/Admission.pm.
+9. Improvements to compressed history validation, rankings, Live Debug, log
+   searches and the Git update status indicator.
+10Dec26======================================================================
+1. Improvements to DXLog.pm log writing, Spot.pm statistics generation,
+   Bands.pm and CmdAlias.pm.
+2. Improved startup script removal and storage in Script.pm and
+   unset/startup.
+3. Fixed partial updates to Kepler data and message tables during reloads in
+   Sun.pm and DXMsg.pm.
+4. Revised convkeps.pl for satellite data conversion and publication.
+5. Improvements to DXM.pm, dbimport, dbexport and Prefix.pm.
+6. Improved DXDb.pm to prevent data removal before database descriptors are
+   saved successfully.
+7. Improved Filter.pm to prevent corruption or loss of persistent filters on
+   write failures.
+8. Improved Filter.pm reloads for connected SSIDs inheriting base-call
+   filters.
+9. Improved duplicate handling in Spot.pm and DXXml.pm.
 09Dec26======================================================================
-1. Restored the global option in set/baddx, set/badspotter, set/badnode and 
+1. Restored the global option in set/baddx, set/badspotter, set/badnode and
    set/badword.
-   The corresponding .global files are automatically created if necessary.
-2. Added support for cron step expressions (*/5, 10-30/5, etc.) in all five 
-   DXCron scheduling fields.
-3. Fixed month filtering and invalid minute range validation in DXCron.
-4. Updated html/cron.html and added comprehensive DXCron help (HELP CRON).
-5. DXWeb Admin: Fixed incorrect offline node entries in Connections
-   and Neighbours by validating connect script filenames using the native 
-   DXSpider callsign validator.
-6. Updated DXWeb Admin to 2.0.24.
+2. Added support for cron step expressions and updated cron documentation.
+3. Fixed month filtering, minute range validation and crontab reloads in
+   DXCron.pm.
+4. DXWeb Admin: Fixed incorrect offline node entries in Connections and
+   Neighbours.
+5. Improved DXUser.pm synchronisation between persistent records and active
+   sessions, safe record replacement and verification of persistent user
+   deletion.
+6. Improved multi-source bad-list updates and rollback in DXHash.pm.
+7. Improved DXTimer.pm to prevent repeated one-shot execution and skipped
+   timers.
+8. Improved SQL synchronisation in DXUser.pm.
+9. Improved Spot.pm and DXSql.pm to prevent SQL mirror failures from
+   interrupting native spot processing.
+10.Improved PC92 A/C/D rollback to restore shared user state in
+   DXProtHandle.pm.
+11.Updated create_sysop.pl and update_sysop.pl.
+12.Improvements to bad lists, spot searches, user group management and PC92
+   telemetry.
+13.Removed the obsolete SQLHash.pm prototype.
 08Dec26======================================================================
 1. Fix console page length overriding user startup settings.
 2. Fix DXWeb and DXWeb Admin Turnstile configuration permissions based on the
@@ -117,11 +487,11 @@
    could incorrectly trigger concurrent modification detection  >:(
 2. Extend public IP normalisation to cover routed private networks, including
    VLANs and private overlays, without requiring directly connected routes.
-3. Fix a regression in Web.pm affecting classic IntMsg #WEB clients. Only 
+3. Fix a regression in Web.pm affecting classic IntMsg #WEB clients. Only
    attempt JSON decoding for object-shaped input before protocol negotiation.
    Thanks to Daniel, DA6IT, for reporting.
 4. Reject HTML/XML documents when loading bad lists, preventing unintended
-   filtering of legitimate spots. Exclude backup and disabled files from 
+   filtering of legitimate spots. Exclude backup and disabled files from
    bad-list loading.
 25Nov26======================================================================
 1. Improved startup resilience against corrupt or malformed bad-list files.
@@ -140,14 +510,14 @@
    if the native CIDR engine fails.
 8. Added support for badip.vpn, including compatibility with load/badip.
 9. Added copyhash.pl to merge multiple hash and plain-text files.
-10.Enhanced the download command to support wildcard file selection and a 
+10.Enhanced the download command to support wildcard file selection and a
    secondary mirror for known DXSpider resources.
 24Nov26======================================================================
 1. Fixed a PC92 A/C/D regression where invalid callsigns listed in badspotter
    could cause an entire packet to be rejected and rolled back.
-2. Exclude badw_regex files, with or without extensions, from DXHash startup 
+2. Exclude badw_regex files, with or without extensions, from DXHash startup
    bad-list validation, preserving their original contents and format.
-3. DXWeb Admin: obtain live Overview snapshots independently of historical 
+3. DXWeb Admin: obtain live Overview snapshots independently of historical
    metrics collection.
 4. DXWeb Admin: improve Peers diagram layout for large numbers of direct neighbours.
    DXWeb to 4.0.6 and DXWeb Admin to 2.0.19.

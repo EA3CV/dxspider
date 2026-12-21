@@ -35,7 +35,7 @@ my ($rise, $set, $az, $dec, $loss, $ifrac);
     }
 } @l;
 
-while ($f = shift @f) {
+while (defined($f = shift @f)) {
     if (!defined $n_offset) {
         ($n_offset) = $f =~ /^([-+]?\d+)$/;
         next if defined $n_offset;
@@ -43,7 +43,7 @@ while ($f = shift @f) {
     push @list, $f;
 }
 
-$n_offset = 0 unless defined $n_offset;
+$n_offset = defined($n_offset) ? 0 + $n_offset : 0;
 $n_offset = 0 if $n_offset > 365;
 $n_offset = 0 if $n_offset < -365;
 
@@ -68,8 +68,7 @@ sub _moon_prefix_offset
     my $off = $a->utcoff();
     return 0 unless defined $off;
 
-    my $frac = $off - int $off;
-    $off = (int $off) + (($frac * 100) / 60);
+    # Prefix offsets are decimal hours, not hours.minutes.
     return $off;
 }
 
@@ -105,7 +104,8 @@ my @in;
 if (@list) {
     foreach $l (@list) {
         my $user = DXUser::get_current(uc $l);
-        if ($user && $user->lat && $user->long) {
+        if ($user && defined($user->lat) && length($user->lat)
+            && defined($user->long) && length($user->long)) {
             push @in, [
                 $user->qth,
                 $user->lat,
@@ -122,20 +122,15 @@ if (@list) {
                 $lat = $a->{lat};
                 $lon = -$a->{long};
 
-                my $off = $a->utcoff();
-                if (defined $off) {
-                    my $frac = $off - int $off;
-                    $off = (int $off) + (($frac * 100) / 60);
-                } else {
-                    $off = 0;
-                }
+                my $off = $a->utcoff() // 0;
 
                 push @in, [ $a->name, $lat, $lon, $pre, $off ];
             }
         }
     }
 } else {
-    if ($self->user->lat && $self->user->long) {
+    if (defined($self->user->lat) && length($self->user->lat)
+            && defined($self->user->long) && length($self->user->long)) {
         push @in, [
             $self->user->qth,
             $self->user->lat,

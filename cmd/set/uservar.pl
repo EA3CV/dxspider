@@ -26,12 +26,16 @@ my @out;
 
 if ($self->priv < 9 || $self->remotecmd || $self->inscript) {
 	Log('DXCommand', $self->call . " attempted to set user var $field=$value on $call remotely");
-	push @out, $self->msg('sorry');
+	return (1, $self->msg('sorry'));
 }
 
 my $oldvalue = $ref->{$field};
+my %previous = %$ref;
 $ref->{$field} = $value;
-$ref->put();
+unless (eval { $ref->put() }) {
+	%$ref = %previous;
+	return (1, $self->msg('e2', "Unable to save $call"));
+}
 
 push @out, $self->msg('suser3', $field, $oldvalue, $value);
 push  @out, print_all_fields($self, $ref, "User Information $call");

@@ -14,14 +14,14 @@ use Minimuf;
 my ($self, $line) = @_;
 my @f = split /\s+/, $line;
 
-my $prefix = uc shift @f;
+my $prefix = uc(shift(@f) // "");
 return (1, $self->msg('e4')) unless $prefix;
 my $lp;
 my $hr2;
 
 while (@f) {
 	my $f = shift @f;
-	$lp++ if $f =~ /^l/;
+	$lp++ if $f =~ /^l/i;
 	$hr2 = $f if $f =~ /^\d+$/;
 }
 
@@ -32,6 +32,7 @@ my @out;
 
 # get prefix data
 my ($pre, $a) = Prefix::extract($prefix);
+return (1, $self->msg('e3', 'show/muf', $prefix)) unless $a;
 
 # calc bearings and distance
 my ($d, $b1, $b2);				# distance, bearing from TX and from RX
@@ -40,7 +41,7 @@ my $lat1 = $self->user->lat;
 my $lon1 = $self->user->long;
 my $loc1 = $self->user->qth || "unknown";
 
-if (!$lon1 && !$lat1) {
+if (!(defined($lat1) && length($lat1) && defined($lon1) && length($lon1))) {
 	push @out, $self->msg('heade1');
 	$lat1 = $main::mylatitude;
 	$lon1 = $main::mylongitude;
@@ -49,6 +50,9 @@ if (!$lon1 && !$lat1) {
 $lat2 = $a->{lat};
 $lon2 = $a->{long};
 ($b1, $d) = DXBearing::bdist($lat1, $lon1, $lat2, $lon2);	
+# Coincident endpoints have no defined propagation path or bearing.
+return (1, @out, "Cannot predict MUF: origin and destination have the same location.")
+	if $d == 0 || ($lat1 == $lat2 && (abs($lat1) == 90 || abs($lon1 - $lon2) == 360));
 ($b2, undef) = DXBearing::bdist($lat2, $lon2, $lat1, $lon1);
 
 # convert stuff into radians
@@ -70,7 +74,8 @@ if ($lp) {
 }
 
 
-my ($hr1, $day, $month) = (gmtime($main::systime))[2,3,4];
+my $forecast_start = $main::systime;
+my ($hr1, $day, $month) = (gmtime($forecast_start))[2,3,4];
 $month++;
 my $flux = Geomag::sfi;
 my $ssn = Minimuf::spots($flux);
@@ -81,7 +86,7 @@ $theta=$theta+2.*$pi if( $theta <= -$pi);
 $theta=$theta-2.*$pi if( $theta >= $pi);
 
 my ($lats, $lons);				# subsolar coordinates (rad) 
-my $dB1 = 26;					# transmitter output power (dBW) 
+my $dB1 = 20;					# transmitter output power (dBW)
 
 my $delay;						# path delay (ms) 
 my $psi;						# sun zenith angle (rad) 
@@ -142,19 +147,19 @@ my $hour;
 
 $offset = int ($lon2 * 24. / $pi2);
 for ($hour = $hr1; $hour < $hr2+$hr1; $hour++) {
-    my $dh = $hour;
-	while ($dh >= 24) {
-		$dh -= 24;
-	};
+	# Each hourly forecast uses its own UTC calendar date.
+	my ($dh, $forecast_day, $forecast_month) =
+		(gmtime($forecast_start + ($hour - $hr1) * 3600))[2,3,4];
+	++$forecast_month;
 	$time = $dh - $offset;
 	$time += 24 if ($time < 0);
 	$time -= 24 if ($time >= 24);
 	my $out = sprintf("%2.0f %2.0f", $dh, $time);
-	$ftemp = Minimuf::minimuf($flux, $month, $day, $dh, $lat1, $lon1, $lat2, $lon2);
+	$ftemp = Minimuf::minimuf($flux, $forecast_month, $forecast_day, $dh, $lat1, $lon1, $lat2, $lon2);
 	$fcF = $ftemp * cos($phiF);
 	
 	# Calculate subsolar coordinates.
-	$ftemp = ($month - 1) * 365.25 / 12. + $day - 80.;
+	$ftemp = ($forecast_month - 1) * 365.25 / 12. + $forecast_day - 80.;
 	$lats = 23.5 * $d2r * sin($ftemp / 365.25 * $pi2);
 	$lons = ($dh * 15. - 180.) * $d2r;
 	
@@ -170,7 +175,7 @@ for ($hour = $hr1; $hour < $hr2+$hr1; $hour++) {
 		# at the midpoint of the path.
 		$height = $hF;
 		$psi = Minimuf::zenith($d / 2, $lat1, $lon1, $b1, $theta, $lats, $lons);
-		if ($psi < 0) {
+		if ($psi > $halfpi) {
 			$height -= 70.;
 		} else {
 			$height += 30;
@@ -182,10 +187,10 @@ for ($hour = $hr1; $hour < $hr2+$hr1; $hour++) {
 	}
 	
 	# Display one line for this hour.
-	$out .= sprintf("%5.1f%4.0f ", $mufF[$hop], 90 - $psi * $r2d);
+	$out .= sprintf("%5.1f%4.0f ", $mufF[$hop], $psi * $r2d);
 	$ftemp = $noise;
 	for ($i = 0; $i < $nfreq; $i++) {
-		$n = Minimuf::pathloss($hop, $freq[$i], 20, $rsens, 0,  \@daynight, \@beta, \@path, \@mufF, \@mufE, \@absorp, \@dB2);
+		$n = Minimuf::pathloss($hop, $freq[$i], $dB1, $rsens, 0,  \@daynight, \@beta, \@path, \@mufF, \@mufE, \@absorp, \@dB2);
 		my $s = Minimuf::ds($n, $rsens, \@dB2, \@daynight);
 		$out .= " $s"; 
 	}

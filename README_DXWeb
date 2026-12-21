@@ -9,7 +9,7 @@ individual traditional DXSpider network connections.
 
 APPLICATIONS
 ------------
-DXWeb: dxweb/app.pl; direct HTTP port 7380.
+DXWeb: dxweb/start.pl; direct HTTP port 7380.
 DXWeb Admin: dxweb-admin/admin.pl; direct HTTP port 7381.
 Both connect through independent technical #WEB-n connections to the DXSpider
 IntMsg listener, normally 127.0.0.1:27754 (TCP). The technical transport
@@ -61,6 +61,17 @@ root:spider, directory 0750 and file 0640. The services need read access,
 not ownership. On upgrading legacy permissions, select Repair configuration
 access (option 7) and restart the updated web processes. See the manuals
 for checks, existing identities and key rotation.
+
+Browser access with Turnstile enabled must use an authorized hostname.
+For a lab widget authorizing localhost, use http://localhost:7380/ and
+http://localhost:7381/ (or localhost:17380 and localhost:17381 through
+an SSH tunnel with those local ports). Do not substitute 127.0.0.1 in
+the browser: it is a distinct hostname for Turnstile. Error 110200
+means Domain not authorized. Check the URL before changing any code or
+configuration. HTTP 200 from curl does not verify CAPTCHA. Keep the
+TCP loopback addresses in backend/proxy/tunnel settings unchanged.
+Cloudflare recommends keeping local domains out of production sitekeys.
+See INSTALL_DXWEB.en and INSTALL_DXWEB.es, sections 5.1, 5.3 and 6.2.
 
 The two applications can be installed independently. The Nginx examples
 are optional and must be adapted to the actual deployment.

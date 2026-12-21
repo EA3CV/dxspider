@@ -125,11 +125,11 @@ Puedes usar cualquiera de las siguientes opciones en esta línea:
   call_dxcc <prefijos o números>    eg: 61,62 (datos de: sh/pre G)
   call_itu <prefijos o números>     or: G,GM,GW
   call_zone <prefijos o números>
-  call_state <estados>                ej: VA,NH,RI,ME 
+  call_state <estados/provincias>    MA,ON,QC,BC
   by_dxcc <prefijos o números>
   by_itu <prefijos o números>
   by_zone <prefijos o números>
-  by_state <estados>                ej: VA,NH,RI,ME 
+  by_state <estados/provincias>    MA,ON,QC,BC
   origin <prefijos>
   channel <prefijos>
 
@@ -148,15 +148,17 @@ Puedes usar el comodín 'all' para aceptar todo, ej:
 
   acc/spot 3 all
 
-Para usuarios de USA 
+Para estados de USA y provincias de Canadá en USDB
 
   acc/spots by_state VA,NH,RI,MA,ME
 
-sólo aceptará spots de estaciones USA que se encuentren en esos estados
+sólo aceptará spots de estaciones que se encuentren en esos estados
 y por ejemplo, rechazará un spot que ponga un usuario de Florida.
 
 Esto quizás para usuarios avanzados...
 
+Los códigos de estado/provincia son de dos letras de USDB (USA y Canadá), ej: MA,ON,QC,BC.
+El indicativo debe existir en USDB; no se deduce la provincia del prefijo.
 
 === 8^ACCEPT/SPOTS <indicativo> [input] [0-9] <pattern>^Filtro spots version sysop
 Este nivel afecta al sysop permitiéndole definir un filtro para un indicativo
@@ -958,6 +960,9 @@ ejecutado desde una consola y con el máximo nivel de privilegio para
 un usuario. El fichero que se genere estará en un formato listo
 para ser importado de nuevo al cluster poniéndolo en el directorio
 import (/spider/msg/import).
+Los ficheros conservados en directorios ocultos .import-* tras una
+importación incompleta requieren revisión antes de reintentar: algunos
+destinatarios pueden haber recibido ya el mensaje. El log indica el fichero.
 
 Este comando no puede sobrescribir un fichero que ya exista. Con esto
 aplicamos algunas medidas de seguridad. Cualquier fichero escrito tendrá
@@ -1641,11 +1646,11 @@ Puedes usar cualquiera de las siguientes opciones en esta línea:
   call_dxcc <prefijos o números>    ej: 61,62 (datos de: sh/pre G)
   call_itu <prefijos o números>     o: G,GM,GW
   call_zone <prefijos o números>
-  call_state <estados>                ej: VA,NH,RI,ME
+  call_state <estados/provincias>    MA,ON,QC,BC
   by_dxcc <prefijos o números>
   by_itu <prefijos o números>
   by_zone <prefijos o números>
-  by_state <estados>                ej: VA,NH,RI,ME
+  by_state <estados/provincias>    MA,ON,QC,BC
   origin <prefijos>
   channel <prefijos>
 
@@ -1665,6 +1670,9 @@ Puedes usar el comodín 'all' para rechazar todo, ej:
   rej/spot 3 all
 
 Esto quizás para usuarios avanzados...
+
+Los códigos de estado/provincia son de dos letras de USDB (USA y Canadá), ej: MA,ON,QC,BC.
+El indicativo debe existir en USDB; no se deduce la provincia del prefijo.
 
 === 8^REJECT/ROUTE <indicativo> [0-9] <pattern>^Define un filtro que rechaza rutas
 Crea un filtro para "rechazar rutas en el protocolo PC".
@@ -2147,7 +2155,7 @@ Hay algunos programas de usuario que no soportan esta información.
 La zona ITU de la estación que pone el spot aparece a la derecha de la
 hora del spot, la zona ITU de la estación DX aparece a la izquierda.
 
-Conflictos con: SET/DXGRID, SET/DXITU, SHOW/USSTATE
+Conflictos con: SET/DXGRID, SET/DXCQ, SHOW/USSTATE
 
 Pide la información con el comando STAT/USER para ver qué tienes
 activado si tienes duda.
@@ -2253,6 +2261,9 @@ Actualmente los idiomas disponibles son:
  Holandés:  set/language nl
  Español :  set/language es
  Italiano:  set/language it
+ Checo:     set/language cz
+ Portugués: set/language pt
+ Francés:   set/language fr
 
 === 5^SET/LOCAL_NODE^Añade un nodo al grupo de nodos locales.
 === 5^UNSET/LOCAL_NODE^Elimina un nodo del grupo de nodos locales.
@@ -2282,8 +2293,9 @@ el mismo en ambos lados de la red.
 === 9^SET/SYS_LOCATION <lat & long>^Define latitud y longitud del cluster
 Para tener una información exacta de rumbos y otras consultas al cluster
 debes decirle al programa cual es su latitud y su longitud.
-Si aun no lo has hecho con SET/QRA , este comando definirá esos datos
-por ti. Por ejemplo:
+SET/LOCATION también recalcula tu locator QRA y sustituye el valor
+anterior si es distinto. SET/SYS_LOCATION define las coordenadas del
+nodo y calcula su locator solo si no está configurado. Por ejemplo:
 
   SET/LOCATION 52 22 N 0 57 E
 
@@ -2292,6 +2304,14 @@ por ti. Por ejemplo:
 
 === 9^SET/LOCKOUT <indicativo>^Prohibe la conexión de una estación al cluster
 === 9^UNSET/LOCKOUT <indicativo>^Vuelve a aceptar la conexión de una estación
+
+=== 8^SET/MAXCONNECT <valor> <indicativo> [<indicativo> ..]^Define el límite de conexiones entrantes
+Guarda el límite individual de conexiones de cada usuario o nodo indicado.
+Los valores predeterminados del núcleo son 12 para usuarios y 0 para nodos;
+la configuración local puede cambiarlos. No garantiza la admisión: siguen
+vigentes las demás políticas de conexión, routing y reconexión.
+No se ha verificado aún la equivalencia entre conexiones nativas y web.
+El límite de conexiones y la frecuencia de reconexión son distintos.
 
 === 0^SET/NAME <tu nombre>^Define tu nombre
 Le dice al sistema cual es tu nombre ej:
@@ -2458,9 +2478,9 @@ y de ese modo se le aplique el nuevo protocolo DX.
 
 === 9^SET/SYS_QRA <locator>^Define el QRA locator del sistema
 === 0^SET/QRA <locator>^Define tu QRA locator
-Informa al sistema cual es tu QRA locator. Si no has definido nada con
-el comando SET/LOCATION entonces tu latitud y longitud serán tomadas
-más o menos correctamente ( asumiendo que tu locator sea el correcto ;-))
+Informa al sistema de cuál es tu locator QRA. También recalcula tu
+latitud y longitud aproximadas a partir del locator, sustituyendo las
+coordenadas anteriores si son distintas.
 
 Por ejemplo:
 
@@ -2530,8 +2550,10 @@ Spot, es conocido, será mostrado al final de la línea de spot de DX.
 
 El estado de la estación que pone el spot aparecerá a la derecha de la
 hora (como con SET/DXGRID) y el estado de la estación dx aparecerá a la
-izquierda del campo de la hora. Cualquier información encontrada anulará
-la salida de datos de locator que tenemos con SET/DXGRID.
+izquierda del campo de la hora. Si SET/DXGRID está habilitado y hay
+un locator disponible, este tiene prioridad. La selección se realiza
+por separado para cada estación; sin locator seleccionado, puede
+mostrarse el estado de EE. UU.
 
 Algunos programas no soportan esta posibilidad. Puedes usar este
 comando para deshabilitar (o habilitar) esta característica.
@@ -2899,7 +2921,7 @@ ninguna, nos mostrará todas.
 === 9^SHOW/LOCKOUT <prefijo>|ALL^Nos dará la lista de indicativos excluidos
 Muestra la lista de estaciones no autorizadas a conectar en nuestro cluster.
 
-=== 8^SHOW/LOG [<indicativo>]^Muestra un extracto del log del sistema
+=== 6^SHOW/LOG [<indicativo>]^Muestra un extracto del log del sistema
 Este comando nos da una parte del log del sistema. Por si sólo mostrará
 parte del log general del nodo. Con la opción de añadir un indicativo
 nos mostrará entonces parte del log asociado a ese indicativo.
@@ -2941,7 +2963,7 @@ contactes una estación en el país del cual hayas especificado un prefijo
 se encuentran mejor.
 
 La potencia de salida asume un modesto valor de 20dBW y un receptor con
-una sensibilidad de -123dBm (unos 0.15muV/10dB SINAD)
+una sensibilidad de -128dBm.
 
 El resultado predice con aproximación las frecuencias operativas y
 la señal para altas frecuencias (onda corta) y los circuitos de 
@@ -2980,7 +3002,7 @@ el número de horas que deseas después del prefijo. Por ejemplo:
 
   SH/MUF W
 
-produce:
+produjo este ejemplo anterior (con otra sensibilidad del receptor):
 
   RxSens: -123 dBM SFI: 159   R: 193   Month: 10   Day: 21
   Power :   20 dBW    Distance:  6283 km    Delay: 22.4 ms
@@ -3101,7 +3123,7 @@ Puedes ver tú mismo los spots que han generado esa salida con:-
 
 Esto te da además alguna información que puedas considerar relevante.
 
-=== 9^SHOW/REGISTERED [<prefijo>]^Muestra los usuarios registrados
+=== 9^SHOW/REGISTERED [ALL|<indicativo>]^Muestra los usuarios registrados
 
 === 0^SHOW/ROUTE <indicativo> ...^Muestra la ruta para un indicativo
 Este comando permite ver a qué nodo está conectado el indicativo que
@@ -3137,7 +3159,6 @@ SH/SAT FENGYUN1 12 2
 Con este comando puedes ver el contenido del fichero de inicio de
 conexión creado con SET/STARTUP.
 
-=== 6^SHOW/STATION ALL [<regex>]^Muestra la lista de usuarios en el sistema
 === 0^SHOW/STATION [<indicativo> ..]^Muestra información sobre una estación
 Muestra la información de que se disponga sobre un indicativo y si 
 (y donde) ese indicativo está conectado en la red.
@@ -3182,13 +3203,11 @@ Si se dan algunos prefijos, entonces veremos la hora UTC y la UTC más
 la diferencia horaria ( no incluye DST ) con respecto a esos países
 para los que hemos dado el prefijo o indicativo.
 
-=== 0^SHOW/USDB [indicativo ..]^Muestra información de la base de datos de la FCC
-Muestra la Ciudad y el Estado de un indicativo de la base de datos
-de la FCC. Para ello se habrá tenido que implementar dicha base de datos
-en nuestro cluster, ejemplo:-
+=== 0^SHOW/USDB [indicativo ..]^Muestra información de USDB (USA y Canadá)
+Muestra la ciudad y el estado o provincia de los indicativos de USDB.
+Los registros canadienses deben estar presentes en la base instalada.
 
-  sh/usdb k1xx
-
+  sh/usdb k1xx ve3cgr
 
 === 0^SHOW/VHFSTATS^Muestra las estadísticas de los últimos 31 días en VHF
 Muestra una lista día por día de los spots recibidos en los últimos

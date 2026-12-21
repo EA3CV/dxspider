@@ -31,8 +31,9 @@ sub write
 
 	$self->[5]->[$self->[2]++] = shift;
 	$self->[2] = 0 if $self->[2] >= $self->[0];
-	$self->[1]++ if $self->[1] < $self->[0];
-	if ($self->[1] == $self->[0] && $self->[2] == $self->[3]) {
+	# One slot is reserved to distinguish an empty ring from a full ring.
+	$self->[1]++ if $self->[1] < $self->[0]-1;
+	if ($self->[2] == $self->[3]) {
 		$self->[3] = $self->[2]+1;
 		$self->[3] = 0 if $self->[3] >= $self->[0]; 
 	}
@@ -69,8 +70,8 @@ sub readall
 	my @out;
 	
 	$self->rewind;
-	while (my $r = $self->read) {
-		push @out, $r;
+	while ($self->[4] != $self->[2]) {
+		push @out, scalar $self->read;
 	}
 	return @out;
 }

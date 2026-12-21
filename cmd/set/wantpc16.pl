@@ -18,9 +18,14 @@ foreach $call (@args) {
 
 	my $user = DXUser::get_current($call);
 	if ($user) {
+		my %previous = %$user;
 		$user->wantpc16(1);
-		$user->put;
-		push @out, $self->msg('wpc16s', $call);
+		if (eval { $user->put }) {
+			push @out, $self->msg('wpc16s', $call);
+		} else {
+			%$user = %previous;
+			push @out, $self->msg('e2', "Unable to save $call");
+		}
 	} else {
 		push @out, $self->msg('e3', "set/wantpc16", $call);
 	}

@@ -44,7 +44,7 @@ for (@file) {
 	} else {
 		$size = $d[7]
 	}
-	$slot[$flag] = sprintf("%-10.10s %7.7s %s", $_, $size, cldatetime($d[9]));
+	$slot[$flag] = sprintf("%-10.10s %7s %s", $_, $size, cldatetime($d[9]));
 	$flag ^= 1;
 	if ($flag == 0 && @slot >= 2) {
 		push @out, "$slot[0] $slot[1]";

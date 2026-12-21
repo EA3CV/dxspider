@@ -49,7 +49,13 @@ sub _raw {
    ? q{SELECT payload,codec FROM samples WHERE kind='spot_ranks' AND collected_at>=? AND collected_at<?}
    : q{SELECT payload_json FROM samples WHERE kind='spot_ranks' AND collected_at>=? AND collected_at<?},undef,$from,$to);
  if ($version == 2) {
-   my @decoded=map { [unpack_bytes($_->[1],$_->[0])] } @$rows;
+   # Match the ordinary metrics reader: a damaged payload is not a
+   # reason to discard the other samples or strand the dirty-day queue.
+   my @decoded;
+   for my $r (@$rows) {
+     my $raw=eval { unpack_bytes($r->[1],$r->[0]) };
+     push @decoded,[$raw] if defined $raw;
+   }
    my $aggregate=_aggregate(\@decoded);
    return ($aggregate,scalar @$rows);
  }
@@ -76,6 +82,23 @@ sub rebuild {
  return $n;
 }
 sub query {
+ my ($db,$from,$to)=@_;
+ return (_empty(),0,0,0) if $to <= $from;
+ # Dirty flags, daily rollups and raw fallbacks must come from the same
+ # SQLite snapshot. Respect an existing transaction (e.g. compare()).
+ return _query($db,$from,$to) unless $db->{AutoCommit};
+ local $db->{sqlite_use_immediate_transaction}=0;
+ $db->begin_work;
+ my @result;
+ my $ok=eval { @result=_query($db,$from,$to); $db->commit; 1 };
+ unless ($ok) {
+   my $err=$@;
+   eval {$db->rollback};
+   die $err;
+ }
+ return wantarray ? @result : $result[-1];
+}
+sub _query {
  my ($db,$from,$to)=@_;
  my $out=_empty(); my $used=0; my $fallback=0; my $empty=0;
  return ($out,0,0,0) if $to <= $from;
@@ -116,6 +139,7 @@ sub _canon {
 sub compare {
  my ($db,$from,$to)=@_;
  # Snapshot protects comparison against concurrent writes on live WAL databases.
+ local $db->{sqlite_use_immediate_transaction}=0;
  $db->begin_work;
  my ($ok,$detail);
  eval {

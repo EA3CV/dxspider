@@ -18,6 +18,8 @@ use CmdAlias;
 
 use Carp;
 
+CmdAlias::init();
+
 while (<>) {
   chomp;
   last if /^q$/;

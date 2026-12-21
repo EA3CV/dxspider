@@ -4,7 +4,9 @@ After=network.target
 
 [Service]
 EnvironmentFile=-/etc/default/dxspider
-ExecStart=/spider/perl/cluster.pl > /dev/null
+ExecStart=/spider/perl/cluster.pl
+StandardOutput=null
+StandardError=journal
 ExecReload=/bin/kill $MAINPID
 KillMode=process
 Restart=always

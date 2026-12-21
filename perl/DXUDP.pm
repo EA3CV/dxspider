@@ -39,7 +39,7 @@ A simple Mojo compatible UDP thingy
 use Mojo::Base 'Mojo::EventEmitter';
 use Mojo::IOLoop;
 use Scalar::Util qw(weaken);
-use IO::Socket::INET6;
+use IO::Socket::IP;
 
 our $VERSION = '0.04';
 
@@ -135,6 +135,7 @@ sub _incoming {
 
     if(!defined $read) {
         $self->emit(error => "Read: $!");
+        return;
     }
 
 	$self->emit(read => $datagram);

@@ -16,3 +16,9 @@ Revision history for Perl extension Geo::TAF.
 
 1.04  Mon Feb  3 17:40:00 2003
 	- fix typo in scgi_weather.pl
+
+1.06  2026-12-13 (DXSpider audit L05)
+	- Clarify three conditional list assignments for Perl compatibility.
+	- Process a pending report at EOF in both command-line examples.
+	- Synchronise README version.
+	- Previous source version was 1.05; its historical changes are not documented here.

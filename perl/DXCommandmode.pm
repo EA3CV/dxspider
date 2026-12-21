@@ -121,6 +121,9 @@ sub start
 	my $pagelth = $user->pagelth;
 	# A console may suggest a session default, not override user preferences.
 	my ($console_page) = $line =~ /\s+page=(\d+)(?=\s|$)/;
+	# console.pl sends "local ... page=N"; the client program only its
+	# connection type, which is "local" when none is given
+	my $console = $line =~ /\Alocal\s(?:.*\s)?page=-?\d+(?:\s|\z)/;
 	$line =~ s/\s+page=\d+(?=\s|$)//g;
 	if (!defined $pagelth) {
 		$pagelth = $default_pagelth;
@@ -140,6 +143,8 @@ sub start
 		}
 		$self->{hostname} = $h if $h;
 	}
+	# without a width from the client use the one saved by set/width
+	$self->{width} = $user->width unless $self->{width};
 	$self->{width} = 80 unless $self->{width} && $self->{width} > 80;
 	$self->{consort} = $line;	# save the connection type
 
@@ -184,7 +189,10 @@ sub start
 
 	# sort out privilege reduction
 	# Client-supplied host= and PROXY metadata cannot authorize local privilege.
-	$self->{priv} = 0 unless ExtMsg::_direct_local($self->conn) || $self->conn->{usedpasswd};
+	# Nor can a callsign alone (telnet, ax25): a password must have been
+	# checked, or this is console.pl on the internal port of this host.
+	$self->{priv} = 0 unless $self->conn->{usedpasswd}
+		|| ($console && $self->conn->isa('IntMsg') && ExtMsg::_direct_local($self->conn));
 
 	
 	Filter::load_dxchan($self, 'spots', 0);
@@ -239,7 +247,7 @@ sub start
 	$self->send($self->msg('namee1')) if !$user->name;
 	$self->send($self->msg('qthe1')) if !$user->qth;
 	$self->send($self->msg('qll')) if !$user->qra || (!$user->lat && !$user->long);
-	$self->send($self->msg('hnodee1')) if !$user->qth;
+	$self->send($self->msg('hnodee1')) if !$user->homenode;
 	$self->send($self->msg('m9')) if DXMsg::for_me($call);
 
 	# send out any buddy messages for other people that are online
@@ -308,8 +316,9 @@ sub normal
 		if ($passwd) {
 			my @pw = grep {$_ !~ /\s/} split //, $passwd;
 			my @l = @{$self->{passwd}};
-			my $str = "$pw[$l[0]].*$pw[$l[1]].*$pw[$l[2]].*$pw[$l[3]].*$pw[$l[4]]";
-			if ($cmdline =~ /$str/) {
+			# the characters are literal; filler between them is allowed
+			my $str = join '.*', map { quotemeta($pw[$_] // '') } @l;
+			if (@pw && $cmdline =~ /$str/) {
 				$self->{priv} = $self->{user}->priv;
 			} else {
 				$self->send($self->msg('sorry'));
@@ -444,6 +453,7 @@ sub normal
 				if (++$self->{cmdcount} > $maxcmdcount) {
 					LogDbg('baduser', qq{User $self->{dcall} sent $self->{cmdcount} (>= $maxcmdcount) cmds in $cmdinterval seconds starting at } . atime($self->{cmdintstart}) . ", disconnected" );
 					$self->disconnect;
+					return;		# do not run the rest of the commands on a closed channel
 				}
 				dbg("$self->{dcall} cmdcount = $self->{cmdcount} in $cmdinterval secs") if isdbg('cmdcount');
 			}
@@ -524,6 +534,22 @@ sub send_ans
 # benefit of remote command execution
 #
 
+# Display only a command-shaped token in a known command namespace.
+# Match the parser's namespace abbreviations (at least two letters) and
+# nested command names. Free-form text may be a misplaced credential;
+# never echo arguments or enable recall for an unresolved command.
+sub _web_unknown_command_display
+{
+    my ($line) = @_;
+    my ($name) = split /\s+/, ($line // ''), 2;
+    return '[REDACTED]' unless defined $name &&
+        $name =~ m{\A([a-z]{2,48})(?:/[a-z][a-z0-9_]{0,47}){1,2}(?:/\d{1,48})?\z}i;
+    my $namespace = lc $1;
+    return '[REDACTED]' unless grep { index($_, $namespace) == 0 }
+        qw(accept clear create crontab delete disable enable forward get load reject remove request set show stat unset);
+    return $name;
+}
+
 sub run_cmd
 {
 	my $self = shift;
@@ -538,6 +564,9 @@ sub run_cmd
 	my @ans;
 	
 	return () if length $cmdline == 0;
+
+	# leading white space must not make the command name empty
+	$cmdline =~ s/^\s+(?=\S)//;
 	
 	# split the command line up into parts, the first part is the command
 	my ($cmd, $args) = split /\s+/, $cmdline, 2;
@@ -574,7 +603,7 @@ sub run_cmd
 		my $sensitive_cmd = defined($fcmd) && $fcmd =~ m{\A(?:set|unset)/(?:password|passphrase)\z}i;
         if ($self->{_web_command_capture} && !$self->{_web_command_display_set}++) {
             $self->{_web_command_display} = $path && defined($fcmd)
-                ? ($sensitive_cmd ? "$fcmd [REDACTED]" : $cmdline) : '[REDACTED]';
+                ? ($sensitive_cmd ? "$fcmd [REDACTED]" : $cmdline) : _web_unknown_command_display($cmdline);
             $self->{_web_command_recall} = $path && defined($fcmd) && !$sensitive_cmd ? 1 : 0;
         }
         my $log_args = !defined($fcmd) || !$path || $sensitive_cmd ? '[REDACTED]' : $args;
@@ -583,6 +612,7 @@ sub run_cmd
 		if ($path && $cmd) {
 			dbg("cmd: path $cmd cmd: $fcmd") if isdbg('command');
 			
+			$@ = '';	# a cached command does no eval: do not return an earlier error
 			my $package = find_cmd_name($path, $fcmd);
 			return ($@) if $@;
 				
@@ -934,7 +964,7 @@ sub find_cmd_name {
 	# return if we can't find it
 	$errstr = undef;
 	unless (defined $mtime) {
-		$errstr = DXM::msg('e1');
+		$errstr = DXM::msg($main::lang || 'en', 'e1');
 		return undef;
 	}
 	
@@ -1260,7 +1290,7 @@ sub wwv
 	return unless $self->{wwv};
 	
 	if ($self->{wwvfilter}) {
-		($filter, $hops) = $self->{wwvfilter}->it(@_[7..$#_] );
+		($filter, $hops) = $self->{wwvfilter}->it(@_[6..$#_] );
 		return unless $filter;
 	}
 
@@ -1300,10 +1330,17 @@ sub wcy
 }
 
 # broadcast debug stuff to all interested parties
+our $in_broadcast_debug;		# re-entrancy guard: dbg -> callback -> send_later -> dbg
+
 sub broadcast_debug
 {
 	my $s = shift;				# the line to be rebroadcast
-	
+
+	# lines logged while rebroadcasting are not rebroadcast again;
+	# local releases the guard even if send_later dies
+	return if $in_broadcast_debug;
+	local $in_broadcast_debug = 1;
+
 	foreach my $dxchan (DXChannel::get_all_users) {
 		next unless $dxchan->{enhanced} && $dxchan->{senddbg};
 		if ($dxchan->{gtk}) {
@@ -1423,13 +1460,15 @@ sub import_cmd
 					}
 				}
 			}
-			$s->erase;
+			unless ($s->erase) {
+				LogDbg('err', "Cannot remove $cmdimportdir/$name, its commands will run again: $!");
+			}
 			for (@out) {
 				LogDbg('DXCommand', "Import cmd $name/$call}: $_");
 			}
 		} else {
+			# keep the file: it may hold commands that have not been run
 			LogDbg('err', "Failed to open $cmdimportdir/$name $!");
-			unlink "$cmdimportdir/$name";
 		}
 	}
 }
@@ -1528,7 +1567,7 @@ sub spawn_cmd
 			 sub {
 				 my ($fc, $err, @res) = @_; 
 				 my $dxchan = DXChannel::get($call);
-				 return unless $dxchan;
+				 return unless $dxchan && $dxchan == $self;
 
 				 if ($err) {
 					 my $s = "DXProt::spawn_cmd: call $self->{dcall} error $err";

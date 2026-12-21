@@ -1,7 +1,8 @@
 DXSpider - The badw_regex file
 ==============================================================================
 SYSOP guide to writing and maintaining legacy bad-word rules
-Applicable to BadWords.pm 0.38
+Written for BadWords.pm 0.38 (the current module is 0.41; this guide has not
+been revised against it)
 
 1. PURPOSE
 ------------------------------------------------------------------------------

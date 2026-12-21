@@ -115,8 +115,11 @@ sub listdups
 
 	dbg("DXDupe::listdups generated regex='$regex'") if isdbg('dxdupe');
 
+	my $re = eval { qr{$regex}i };
+	return ('Invalid regular expression') unless defined $re;
+
 	my @out;
-	for (grep { m{$regex}i } keys %d) {
+	for (grep { $_ =~ $re } keys %d) {
 		my ($dum, $key) = unpack "a1a*", $_;
 		my $left = $d{$_}-$main::systime;
 		$left = 0 if $left < 0;

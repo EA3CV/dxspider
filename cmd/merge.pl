@@ -15,14 +15,11 @@ return (1, $self->msg('e12')) if !$f[0];
 
 my $call = uc $f[0];
 return (1, $self->msg('e11', $call)) if $call eq $main::mycall;
-	if ($call eq $main::mycall) {
-		push @out, $self->msg('e11', $call);
-		next;
-	}
 
 my $ref = Route::Node::get($call);
-my $dxchan = $ref->dxchan if $ref;
 return (1, $self->msg('e10', $call)) unless $ref;
+my $dxchan = $ref->dxchan;
+return (1, $self->msg('e10', $call)) unless $dxchan;
 
 
 my ($spots, $wwv) = $f[1] =~ m{(\d+)/(\d+)} if $f[1];

@@ -25,6 +25,8 @@ $pi = 3.14159265358979;
 sub qratoll
 {
 	my $qra = uc shift;
+	# Use the same short-locator convention as show/qra.
+	$qra .= "MM" if length $qra == 4;
 	my ($p1, $p2, $p3, $p4, $p5, $p6) = unpack 'AAAAAA', $qra;
 	($p1, $p2, $p3, $p4, $p5, $p6) = (ord($p1)-ord('A'), ord($p2)-ord('A'), ord($p3)-ord('0'), ord($p4)-ord('0'), ord($p5)-ord('A'), ord($p6)-ord('A') );
 	
@@ -42,22 +44,26 @@ sub lltoqra
 	my $v;
 	my ($p1, $p2, $p3, $p4, $p5, $p6);
 	
+	# +180 and -180 are the same meridian. The north pole belongs
+	# to the last representable latitude row. Adding 180 can round a
+	# longitude just below +180 up to 360; keep it in the last column.
+	$long = -180 if $long == 180;
 	$lat += 90;
 	$long += 180;
-	$v = int($long / 20); 
+	$v = $long == 360 ? 17 : int($long / 20);
 	$long -= ($v * 20);
 	$p1 = chr(ord('A') + $v);
-	$v = int($lat / 10);			   
+	$v = $lat == 180 ? 17 : int($lat / 10);			   
 	$lat -= ($v * 10);
 	$p2 = chr(ord('A') + $v);
-	$p3 = int($long/2);
-	$p4 = int($lat);
+	$p3 = $long == 20 ? 9 : int($long/2);
+	$p4 = $lat == 10 ? 9 : int($lat);
 	$long -= $p3*2;
 	$lat -= $p4;
 	$p3 = chr(ord('0')+$p3);
 	$p4 = chr(ord('0')+$p4);
-	$p5 = int((12 * $long) );
-	$p6 = int((24 * $lat) );
+	$p5 = $long == 2 ? 23 : int(12 * $long);
+	$p6 = $lat == 1 ? 23 : int((24 * $lat) );
 	$p5 = chr(ord('A')+$p5);
 	$p6 = chr(ord('A')+$p6);
 
@@ -78,41 +84,52 @@ sub dr
 	return ($n / 180) * $pi;
 }
 
-# calc bearing and distance, with arguments in DEGREES
-# home lat/long -> lat/long
-# returns bearing (in DEGREES) & distance in KM
+# Great-circle angle and initial bearing components, with arguments in DEGREES.
+# atan2 remains accurate for nearby points and for bearings on the equator.
+sub _greatcircle
+{
+	my ($hn, $he, $n, $e) = map { dr($_) } @_;
+	my $delta = $e - $he;
+	my $x = cos($hn)*sin($n) - sin($hn)*cos($n)*cos($delta);
+	my $y = cos($n)*sin($delta);
+	my $dot = sin($hn)*sin($n) + cos($hn)*cos($n)*cos($delta);
+	my $angle = atan2(sqrt($x*$x + $y*$y), $dot);
+	return ($angle, $x, $y);
+}
+
+# home lat/long -> lat/long; bearing (DEGREES) and distance (KM)
 sub bdist
 {
-	my $hn = dr(shift);
-	my $he = dr(shift);
-	my $n = dr(shift);
-	my $e = dr(shift);
-	return (0, 0) if $hn == $n && $he == $e;
-	my $co = cos($he-$e)*cos($hn)*cos($n)+sin($hn)*sin($n);
-	my $ca = $co ? atan(abs(sqrt(1-$co*$co)/$co)) : $pi;
-	$ca = $pi-$ca if $co < 0;
-	my $dx = 6367*$ca;
-	my $si = sin($e-$he)*cos($n)*cos($hn);
-	$co = sin($n)-sin($hn)*cos($ca);
-	my $az = $co ? atan(abs($si/$co)) : $pi;
-	$az = $pi - $az if $co < 0;
-	$az = -$az if $si < 0;
-	$az = $az+2*$pi if $az < 0;
-	return (rd($az), $dx);
+	return (0, 0) if $_[0] == $_[2] &&
+		($_[1] == $_[3] || abs($_[0]) == 90 ||
+		 (abs($_[1]) == 180 && abs($_[3]) == 180));
+	my ($angle, $x, $y) = _greatcircle(@_);
+	my $az = atan2($y, $x);
+	$az += 2*$pi if $az < 0;
+	return (rd($az), 6367*$angle);
 }
 
 # just the distance - parameters as above
 sub distance
 {
-	my $hn = dr(shift);
-	my $he = dr(shift);
-	my $n = dr(shift);
-	my $e = dr(shift);
-	return (0, 0) if $hn == $n && $he == $e;
-	my $co = cos($he-$e)*cos($hn)*cos($n)+sin($hn)*sin($n);
-	my $ca = $co ? atan(abs(sqrt(1-$co*$co)/$co)) : $pi;
-	$ca = $pi-$ca if $co < 0;
-	my $dx = 6367*$ca;
+	return 0 if $_[0] == $_[2] &&
+		($_[1] == $_[3] || abs($_[0]) == 90 ||
+		 (abs($_[1]) == 180 && abs($_[3]) == 180));
+	my ($angle) = _greatcircle(@_);
+	return 6367*$angle;
+}
+
+# Validate a console latitude/longitude, including geographic limits.
+# Keep the protocol's existing format validator separate.
+sub valid_latlong
+{
+	my $line = shift;
+	return 0 unless defined $line;
+	my ($latd, $latm, $longd, $longm) = $line =~ /^\s*([0-9]{1,2})\s+([0-9]{1,2})\s*[NnSs]\s+(1?[0-9]{1,2})\s+([0-9]{1,2})\s*[EeWw]\s*$/;
+	return 0 unless defined $longm;
+	return 0 if $latd > 90 || $longd > 180 || $latm > 59 || $longm > 59;
+	return 0 if ($latd == 90 && $latm) || ($longd == 180 && $longm);
+	return 1;
 }
 
 # turn a lat long string into floating point lat and long

@@ -137,6 +137,12 @@ Un 403 indica rechazo de Origin o direccion IP: revisar Host con puerto,
 esquema publico, IP origen vista por backend, cabeceras y logs. 502/504
 suelen indicar un problema de conectividad al backend o listener. Una
 pagina de login HTTP 200 no demuestra que funcione el Upgrade WebSocket.
+Tampoco demuestra que Turnstile valide el CAPTCHA. Si está habilitado,
+compruebe el hostname exacto de la URL pública. En laboratorio con
+localhost autorizado, utilice localhost en el navegador, incluso con
+túnel SSH; 127.0.0.1 es distinto para Turnstile. El error 110200 indica
+un dominio no autorizado. No cambie las IP de los backends ni desactive
+protecciones por este error. Consulte INSTALL_DXWEB.es, secciones 5 y 6.
 
 Desde un cliente autorizado, probar Upgrade real sin autenticar
 (sustituir URL/Origin; usar certificado de confianza):

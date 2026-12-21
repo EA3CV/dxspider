@@ -121,7 +121,7 @@ from different skimmers and, in this case, they did not agree on the
 frequency (7018.2 - 7018.4) which is indicated by a '*'. The frequency
 shown is the majority decision. If this station has been active for
 for a while and he is still calling CQ after some time (configurable,
-but currently 60 minutes), ignoring gaps for QSOs or tea breaks, then
+but currently 3 minutes), ignoring gaps for QSOs or tea breaks, then
 a '+' character will be added.
 
 If the "Qualitee" Q:1 is seen on a CW spot, then only one skimmer has

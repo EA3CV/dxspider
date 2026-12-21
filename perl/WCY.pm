@@ -63,29 +63,30 @@ $filterdef = bless ([
 sub init
 {
 	$fp = DXLog::new('wcy', 'dat', 'm');
-	do "$param" if -e "$param";
+	if (-e "$param") {
+		do "$param";
+		DXLog::LogDbg('err', "WCY: error in $param, using default values: $@") if $@;
+	}
 	# read in existing data
 	my $t0 = [gettimeofday];
 	@cache = readfile($main::systime);
 	shift @cache while @cache > $maxcache;
-	dbg(sprintf "WCY read in last %d records into cache %dmS", scalar @cache, _diffms($t0));	
-	confess $@ if $@;
+	dbg(sprintf "WCY read in last %d records into cache %dmS", scalar @cache, _diffms($t0));
 }
 
 
 # write the current data away
 sub store
 {
-	my $fh = new IO::File;
-	open $fh, "> $param" or confess "can't open $param $!";
-	print $fh "# WCY data parameter file last mod:", scalar gmtime, "\n";
 	my $dd = new Data::Dumper([ $date, $sfi, $a, $k, $expk, $r, $sa, $gmf, $au, $from, $node ], [qw(date sfi a k expk r sa gmf au from node)]);
 	$dd->Indent(1);
 	$dd->Terse(0);
 	$dd->Quotekeys(0);
-	$fh->print($dd->Dumpxs);
-	$fh->close;
-	
+	# replaced only when complete; a failure keeps the previous file
+	my $header = "# WCY data parameter file last mod:" . scalar(gmtime) . "\n";
+	my $err = DXUtil::write_file_atomic($param, $header . $dd->Dumpxs);
+	LogDbg('err', "WCY::store: $err; $param not changed") if defined $err;
+
 	# log it
 	my $s =  "$date^$sfi^$a^$k^$expk^$r^$sa^$gmf^$au^$from^$node";
 	$fp->writeunix($date, $s);
@@ -135,7 +136,7 @@ sub allowed
 	} else {
 		my $c;
 		foreach $c (@_) {
-			@allowed = map {$_ ne uc $c} @allowed; 
+			@allowed = grep {$_ ne uc $c} @allowed;
 		} 
 	}
 	store();
@@ -150,7 +151,7 @@ sub denied
 	} else {
 		my $c;
 		foreach $c (@_) {
-			@denied = map {$_ ne uc $c} @denied; 
+			@denied = grep {$_ ne uc $c} @denied;
 		} 
 	}
 	store();
@@ -178,6 +179,7 @@ sub search
 		dbg("using wcy cache") if isdbg('wcy');
 		@out = reverse @cache;
 		pop @out while @out > $to;
+		splice @out, 0, $from - 1 if $from > 1;
 	} else {
 		dbg("using wwv file(s))") if isdbg('wwv');
 		$search = 1;

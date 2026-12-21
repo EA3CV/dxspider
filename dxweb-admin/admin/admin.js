@@ -8,7 +8,7 @@
 // Release version is provided by /admin-version.json (dxweb-admin/VERSION).
 'use strict';
 const $=id=>document.getElementById(id);
-let maintenanceInflight=false,maintenanceActionInflight=false,maintenancePath=[],maintenanceItems=[];
+let maintenanceInflight=false,maintenanceRefreshQueued=false,maintenanceActionInflight=false,maintenancePath=[],maintenanceItems=[];
 let topologyPopout=null;
 let adminCaptchaEnabled=null,adminCaptchaReady=false,adminCaptchaWidget=null,adminCaptchaPassed=false;
 let ws=null,authenticated=false,logoutPending=false,authUser=null,authPriv=0,activeSection='operation',activePanel='spots';const SYSOP_SECTIONS=new Set(['registration','supervision','metrics','timeline','liveDebugSection','terminalSection','networkChatSection']);
@@ -24,19 +24,22 @@ function applyLinuxTerminalAvailability(enabled){
  if(!enabled){terminalLocalClose();if(activeSection==='terminalSection')selectSection('operation')}
 }
 const networkChatMessages=[];
+let spotFreshTimer=null;
 let spotItems=[],spotCounts={human:0,rbn:0},logs={ann:[],wwv:[],wcy:[],wx:[]},cmdHistory=[],historyPos=0,pendingCommandTargets=[],pendingCommandNames=[],queuedPanelCommands=[];
 let pc92Previous=null;
 const supervisorInflight=new Set();
-const send=o=>{if(!(ws&&ws.readyState===WebSocket.OPEN))return false;ws.send(JSON.stringify(o).replace(/[\u007f-\uffff]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0')));return true};
+const send=o=>{if(!(ws&&ws.readyState===WebSocket.OPEN))return false;try{ws.send(JSON.stringify(o).replace(/[\u007f-\uffff]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0')));return true}catch(_){return false}};
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function setCount(k,n){const e=document.querySelector(`[data-count="${k}"]`);if(e)e.textContent=String(n)}
 function setLocked(v){document.body.classList.toggle('locked',v)}
 function clearSessionContent(){liveDebugStop();logWindowsCloseAll();terminalDisconnect();
+ for(const b of new Set([...refreshWait.keys(),...refreshQueued.keys()]))refreshClear(b);
+ supervisorInflight.clear();overviewHistoryCoverage='—';metricsInflight=false;metricsRequested=null;timelineInflight=false;timelineRequested=null;maintenanceInflight=false;maintenanceRefreshQueued=false;topologyPopoutQueued=false;
  for(const id of ['spotBody','annOutput','wwvOutput','wcyOutput','wxOutput','filtersOutput','consoleOutput','pendingRows','historyRows','searchRows']){
   const e=$(id);if(e)e.innerHTML='';
  }
  for(const k of Object.keys(logs||{})){logs[k]=[]}
- cmdHistory=[];historyPos=0;pendingCommandTargets.length=0;pendingCommandNames.length=0;queuedPanelCommands.length=0;vfRules=[];vfCurrent=null;vfReadLines=[];vfReadActive=false;
+ cmdHistory=[];historyPos=0;pendingCommandTargets.length=0;pendingCommandNames.length=0;queuedPanelCommands.length=0;vfRules=[];vfCurrent=null;vfReadLines=[];vfReadActive=false;vfHistory=[];$('vfUndo').disabled=true;vfRender();
  if($('regSearch'))$('regSearch').value='';
  if($('regActionResult'))$('regActionResult').textContent='';
 }
@@ -188,6 +191,7 @@ async function adminCaptchaInit(){
 }
 adminCaptchaInit();
 function showLogin(msg=''){
+ terminalLocalClose();if(terminalTerm)terminalTerm.reset();
  if($('loginDialog').open){if(adminCaptchaEnabled===true)adminCaptchaRender();return}
  $('loginError').textContent=msg;
  $('loginDialog').showModal();
@@ -195,8 +199,8 @@ function showLogin(msg=''){
  if(adminCaptchaEnabled===true&&!adminCaptchaPassed)adminCaptchaRender();
  $('loginCall').focus();
 }
-function connect(){const proto=location.protocol==='https:'?'wss':'ws';ws=new WebSocket(`${proto}://${location.host}${new URL("./ws",location.href).pathname}`);ws.onmessage=e=>{try{handle(JSON.parse(e.data))}catch(err){console.error('admin message handler failed')}};ws.onclose=e=>{takeoverLogin=null;for(const b of new Set([...refreshWait.keys(),...refreshQueued.keys()]))refreshClear(b);adminCaptchaPassed=false;if(adminCaptchaReady)window.turnstile.reset(adminCaptchaWidget);pendingCommandTargets.length=0;pendingCommandNames.length=0;queuedPanelCommands.length=0;terminalLocalClose();supervisorInflight.clear();authenticated=false;logoutPending=false;loginState(false);$('status').textContent='disconnected';if(e.reason==='credential_changed'||e.reason==='authorization_revoked'||e.reason==='replaced'){const message=e.reason==='credential_changed'?'Password changed or removed. Sign in again.':e.reason==='replaced'?'Session replaced by another authenticated connection.':'Authorization revoked. Sign in again.';showLogin(message);$('loginError').textContent=message;}setTimeout(connect,2000)}}
-$('loginButton').onclick=()=>{if(authenticated){liveDebugStop();if(logoutPending)return;terminalSshClear();logoutPending=true;send({type:'logout'});$('loginButton').textContent='Logging out…'}else showLogin()};
+function connect(){const proto=location.protocol==='https:'?'wss':'ws';const stream=new WebSocket(`${proto}://${location.host}${new URL("./ws",location.href).pathname}`);ws=stream;stream.onmessage=e=>{if(ws!==stream)return;try{handle(JSON.parse(e.data))}catch(err){console.error('admin message handler failed')}};stream.onclose=e=>{if(ws!==stream)return;ws=null;takeoverLogin=null;$('loginSubmit').disabled=false;adminCaptchaPassed=false;if(adminCaptchaReady)window.turnstile.reset(adminCaptchaWidget);clearSessionContent();authenticated=false;logoutPending=false;loginState(false);$('status').textContent='disconnected';if(e.reason==='credential_changed'||e.reason==='authorization_revoked'||e.reason==='replaced'){const message=e.reason==='credential_changed'?'Password changed or removed. Sign in again.':e.reason==='replaced'?'Session replaced by another authenticated connection.':'Authorization revoked. Sign in again.';showLogin(message);$('loginError').textContent=message;}setTimeout(connect,2000)}}
+$('loginButton').onclick=()=>{if(authenticated){liveDebugStop();if(logoutPending)return;if(!send({type:'logout'})){notice('WebSocket connection is not ready');return}terminalSshClear();logoutPending=true;$('loginButton').textContent='Logging out…'}else showLogin()};
 $('loginForm').addEventListener('submit',e=>{
  e.preventDefault();
  const call=$('loginCall').value.trim().toUpperCase(),password=$('loginPass').value;
@@ -487,8 +491,9 @@ function geoCalculate(item){
  const cosine=Math.min(1,Math.max(-1,Math.sin(p1)*Math.sin(p2)+Math.cos(p1)*Math.cos(p2)*Math.cos(dl)));
  const km=Math.round(6371.0088*Math.acos(cosine));
  const y=Math.sin(dl)*Math.cos(p2),x=Math.cos(p1)*Math.sin(p2)-Math.sin(p1)*Math.cos(p2)*Math.cos(dl);
+ const coincident=origin.lat===dest.lat&&origin.lon===dest.lon;
  const bearing=((Math.round(Math.atan2(y,x)/rad)%360)+360)%360;
- return {distance:String(km)+' km',bearing:String(bearing).padStart(3,'0')+'°',source:approx?'Approximate DXCC/prefix position':'DX locator'};
+ return {distance:String(km)+' km',bearing:coincident?'—':String(bearing).padStart(3,'0')+'°',source:approx?'Approximate DXCC/prefix position':'DX locator'};
 }
 function geoRenderValue(item,key){const g=geoCalculate(item);return key==='distance'?g.distance:g.bearing}
 function geoLoadPrefix(){
@@ -749,12 +754,26 @@ function spotControlsInit() {
 }
 if (document.readyState==='loading') document.addEventListener('DOMContentLoaded',spotControlsInit,{once:true});
 else spotControlsInit();
+// Only expire presentation on rows already displayed; never redraw the table here.
+function expireSpotHighlights(){
+ if(spotFreshTimer!==null){clearTimeout(spotFreshTimer);spotFreshTimer=null;}
+ const now=Date.now();let next=Infinity;
+ for(const row of $('spotRows').querySelectorAll('tr.spotFresh')){
+  const until=Number(row.dataset.freshUntil);
+  if(!Number.isFinite(until)||until<=now){
+   row.classList.remove('spotFresh');delete row.dataset.freshUntil;row.style.removeProperty('animation-delay');
+  }else next=Math.min(next,until);
+ }
+ if(Number.isFinite(next))spotFreshTimer=setTimeout(expireSpotHighlights,Math.max(1,next-now));
+}
 function renderSpots(){
  if (spotDisplayPaused) return;
  const human=$('showHuman').checked,rbn=$('showRbn').checked;
  const view=spotViews.find(v=>v.id===spotActiveView);
  let a=spotItems.filter(x=>x.type==='notice'?!view:(x.type==='human'&&human)||(x.type==='rbn'&&rbn));
  if(view)a=a.filter(x=>x.type!=='notice'&&spotMatches(x,view));
+ // Show the 250 newest, whatever the order they are then shown in.
+ a=a.slice(-250);
  const sort=view?.sort||spotAllSort;
  if(sort.key==='utc'){
   // Insertion order is authoritative: UTC HHMM alone loses date and second precision.
@@ -767,8 +786,10 @@ function renderSpots(){
    return v*(sort.dir==='asc'?1:-1);
   });
  }
- const rows=a.slice(0,250);
- $('spotRows').innerHTML=rows.map(x=>`<tr class="${x._newUntil>Date.now()?'spotFresh':''}" style="${x._newUntil>Date.now()?'animation-delay:-'+((3000-(x._newUntil-Date.now()))/1000).toFixed(2)+'s':''}">${x.type==='notice'?`<td colspan="${spotVisibleColumns.length}" class="spotUserNotice spotNotice-${['buddy','user','node'].includes(x.category)?x.category:'system'}">${esc(x.text)}</td>`:spotVisibleColumns.map(col=>`<td class="spotField-${col.key} ${col.key==='distance'||col.key==='bearing'?'spotGeoNumeric':''}" title="${col.key==='distance'||col.key==='bearing'?esc(geoCalculate(x).source):esc(x[col.key]??'')}">${col.key==='type'?(x.type==='human'?'C':'R'):col.key==='distance'||col.key==='bearing'?esc(geoRenderValue(x,col.key)):esc(x[col.key]??'')}</td>`).join('')}</tr>`).join('');
+ const rows=a;
+ const now=Date.now();
+ $('spotRows').innerHTML=rows.map(x=>`<tr class="${x._newUntil>now?'spotFresh':''}" data-fresh-until="${x._newUntil>now?x._newUntil:''}" style="${x._newUntil>now?'animation-delay:-'+((3000-(x._newUntil-now))/1000).toFixed(2)+'s':''}">${x.type==='notice'?`<td colspan="${spotVisibleColumns.length}" class="spotUserNotice spotNotice-${['buddy','user','node'].includes(x.category)?x.category:'system'}">${esc(x.text)}</td>`:spotVisibleColumns.map(col=>`<td class="spotField-${col.key} ${col.key==='distance'||col.key==='bearing'?'spotGeoNumeric':''}" title="${col.key==='distance'||col.key==='bearing'?esc(geoCalculate(x).source):esc(x[col.key]??'')}">${col.key==='type'?(x.type==='human'?'C':'R'):col.key==='distance'||col.key==='bearing'?esc(geoRenderValue(x,col.key)):esc(x[col.key]??'')}</td>`).join('')}</tr>`).join('');
+ expireSpotHighlights();
  const viewport=$('spotRows').closest('.spotResultArea');if(viewport)viewport.scrollTop=sort.dir==='desc'?0:viewport.scrollHeight;
  setCount('spots',(human?spotCounts.human:0)+(rbn?spotCounts.rbn:0));
 }
@@ -793,7 +814,6 @@ function routeCommandNotice(target,message){
 function acceptFeed(m){const k=(m.feed||'').toLowerCase();if(k==='user_notice'){if(typeof m.payload?.text!=='string')return;/* Native DXSpider DX text duplicates the structured CC11 spot feed. */if(/^DX de\s+\S+:\s+\d+(?:\.\d+)?\s+\S+\s+/i.test(m.payload.text.trim()))return;/* Preserve the issuing panel for asynchronous command notices. */routeCommandNotice('console',m.payload.text);return;}if(k==='human'||k==='rbn'){const p=parseCC11(m.payload);if(!p)return;const enabled=k==='human'?$('showHuman').checked:$('showRbn').checked;
    if(!enabled)return;
    const spot={...p,type:k,_newUntil:Date.now()+3000};spotBufferAdd(spot);spotViewNotify(spot);
-   setTimeout(()=>{if(spotItems.some(x=>x._newUntil&&x._newUntil<=Date.now()))renderSpots()},3100);
    spotCounts[k]=(spotCounts[k]||0)+1;renderSpots();return}if(logs[k]){logs[k].push(typeof m.payload==='string'?m.payload:JSON.stringify(m.payload));if(logs[k].length>500)logs[k].shift();renderLog(k)}}
 function networkChatRender(){
  const channel=document.getElementById('networkChatChannel')?.value||'ERROR';
@@ -990,8 +1010,10 @@ function handleMessage(m){
    }else{takeoverLogin=null;showLogin('Existing session preserved.');}
    return;
  }
- if(m.type==='auth'||m.type==='auth_result')takeoverLogin=null;
- if(m.type==='status'){if(typeof m.enable_linux_terminal==='boolean')applyLinuxTerminalAvailability(m.enable_linux_terminal);$('status').textContent=m.state||'';if(m.node_call)$('nodeCall').textContent=m.node_call;if(m.authenticated===false){logoutPending=false;if(authenticated){terminalSshClear();clearSessionContent()}loginState(false);setLocked(true);if(m.state==='ready'&&!$('loginDialog').open)showLogin()}return}if(m.type==='auth'||m.type==='auth_result'){$('loginSubmit').disabled=false;if(m.status==='ok'){clearSessionContent();loginState(true,m);terminalSshForIdentity(authUser);send({type:'metrics_policy_get'});$('loginDialog').close();$('loginError').textContent='';setTimeout(()=>{if(authenticated&&authPriv>=9)requestMaintenance([])},2500)}else{loginState(false);$('loginError').textContent=m.error==='admin_privilege_required'?'DXSpider privilege 9 is required for login and administrative actions.':m.error==='password_required'?'A valid DXSpider password is required.':(m.error||'Authentication failed');showLogin($('loginError').textContent)}return}if(m.type==='logout_result'){terminalSshClear();logoutPending=false;loginState(false);showLogin();return}if(!authenticated)return;if(m.type==='terminal_status'||m.type==='terminal_data'){terminalReceive(m);return}if(m.type==='log_window_status'||m.type==='log_window_data'){logWindowReceive(m);return}if(m.type==='live_debug_result'||m.type==='live_debug_data'){liveDebugReceive(m);return}if(m.type==='reg_pending_result'){if(m.status==='ok')renderPending(m.result||[]);else notice(responseText(m));return}if(m.type==='reg_history_result'){if(m.status==='ok')renderHistory(m.result||[]);else notice(responseText(m));return}if(m.type==='reg_search_result'){if(m.status==='ok')renderHistory(m.result||[],'searchRows');else notice(responseText(m));return}if(m.type==='reg_accept_result'||m.type==='reg_reject_result'){const expected=decisionAction?`reg_${decisionAction}_result`:null;if(expected&&m.type!==expected){$('regActionResult').textContent=`Unexpected registration response: ${m.type}`;return}if(m.status==='ok'){const accepted=m.type==='reg_accept_result';const pw=accepted&&m.result&&m.result.password?` Password: ${m.result.password}`:'';$('regActionResult').textContent=(accepted?'Accepted.':'Rejected.')+pw;setTimeout(()=>{$('regActionDialog').close();decisionId=null;decisionAction=null;loadPending();loadHistory()},900)}else{$('regAccept').disabled=false;$('regReject').disabled=false;$('regActionResult').textContent=responseText(m)}return}if(m.type==='reg_delete_user_result'){$('deleteUserConfirm').disabled=false;if(m.status==='ok'){const calls=(m.result&&m.result.affected_calls)||[];$('deleteUserResult').textContent=`Deleted ${calls.length} DXUser record(s): ${calls.join(', ')}`;loadHistory();setTimeout(()=>$('deleteUserDialog').close(),1200)}else{$('deleteUserResult').textContent=(Array.isArray(m.messages)&&m.messages.length?m.messages.join('\n'):(m.error||'Delete failed'))}return}
+ if(m.type==='update_status_result'){updateStatusCache=m.status==='ok'&&m.data?m.data:{status:'CHECK_FAILED',error:String(m.error||'unavailable')};renderUpdateStatus();return}
+if(m.type==='software_versions_result'){renderSoftwareVersions(m.status==='ok'?m.data:null);return}
+if(m.type==='auth'||m.type==='auth_result')takeoverLogin=null;
+ if(m.type==='status'){if(typeof m.enable_linux_terminal==='boolean')applyLinuxTerminalAvailability(m.enable_linux_terminal);$('status').textContent=m.state||'';if(m.node_call)$('nodeCall').textContent=m.node_call;if(m.authenticated===false){logoutPending=false;if(authenticated){terminalSshClear();clearSessionContent()}loginState(false);setLocked(true);if(m.state==='ready'&&!$('loginDialog').open)showLogin()}return}if(m.type==='auth'||m.type==='auth_result'){$('loginSubmit').disabled=false;if(m.status==='ok'){clearSessionContent();loginState(true,m);terminalSshForIdentity(authUser);refreshUpdateStatus();refreshSoftwareVersions();send({type:'metrics_policy_get'});$('loginDialog').close();$('loginError').textContent='';setTimeout(()=>{if(authenticated&&authPriv>=9)requestMaintenance([])},2500)}else{loginState(false);$('loginError').textContent=m.error==='admin_privilege_required'?'DXSpider privilege 9 is required for login and administrative actions.':m.error==='password_required'?'A valid DXSpider password is required.':(m.error||'Authentication failed');showLogin($('loginError').textContent)}return}if(m.type==='logout_result'){terminalSshClear();logoutPending=false;clearSessionContent();loginState(false);showLogin();return}if(!authenticated)return;if(m.type==='terminal_status'||m.type==='terminal_data'||m.type==='terminal_notice'){terminalReceive(m);return}if(m.type==='log_window_status'||m.type==='log_window_data'){logWindowReceive(m);return}if(m.type==='live_debug_result'||m.type==='live_debug_data'){liveDebugReceive(m);return}if(m.type==='reg_pending_result'){if(m.status==='ok')renderPending(m.result||[]);else notice(responseText(m));return}if(m.type==='reg_history_result'){if(m.status==='ok')renderHistory(m.result||[]);else notice(responseText(m));return}if(m.type==='reg_search_result'){if(m.status==='ok')renderHistory(m.result||[],'searchRows');else notice(responseText(m));return}if(m.type==='reg_accept_result'||m.type==='reg_reject_result'){const expected=decisionAction?`reg_${decisionAction}_result`:null;if(expected&&m.type!==expected){$('regActionResult').textContent=`Unexpected registration response: ${m.type}`;return}if(m.status==='ok'){const accepted=m.type==='reg_accept_result';const pw=accepted&&m.result&&m.result.password?` Password: ${m.result.password}`:'';$('regActionResult').textContent=(accepted?'Accepted.':'Rejected.')+pw;setTimeout(()=>{$('regActionDialog').close();decisionId=null;decisionAction=null;loadPending();loadHistory()},900)}else{$('regAccept').disabled=false;$('regReject').disabled=false;$('regActionResult').textContent=responseText(m)}return}if(m.type==='reg_delete_user_result'){$('deleteUserConfirm').disabled=false;if(m.status==='ok'){const calls=(m.result&&m.result.affected_calls)||[];$('deleteUserResult').textContent=`Deleted ${calls.length} DXUser record(s): ${calls.join(', ')}`;loadHistory();setTimeout(()=>$('deleteUserDialog').close(),1200)}else{$('deleteUserResult').textContent=(Array.isArray(m.messages)&&m.messages.length?m.messages.join('\n'):(m.error||'Delete failed'))}return}
  if(m.type==='network_chat_send_result'){
   $('networkChatSend').disabled=false;
   if(m.status==='ok'){$('networkChatMessage').value='';setText('networkChatSendState',`Accepted by DXSpider for ${m.channel||'selected channel'}.`)}
@@ -1002,7 +1024,7 @@ function handleMessage(m){
  const isFilterRead=target==='filters'&&/^show\/filter(?:\s|$)/i.test(issued);
  if(isFilterRead){if(!vfReadActive){vfReadActive=true;vfReadLines=[]}if(t)vfReadLines.push(...t.split('\n'))}
  if(m.final!==false){
-  if(isFilterRead){vfPopulateExisting(vfReadLines);vfReadActive=false;vfReadLines=[]}
+  if(isFilterRead){const family=issued.match(/^show\/filter\s+(spots|rbn)\s*$/i)?.[1];if(!family||family.toLowerCase()===$('filterFamily').value)vfPopulateExisting(vfReadLines);vfReadActive=false;vfReadLines=[]}
   if(target==='networkChat'){$('networkChatSend').disabled=false;if(m.status==='ok'){$('networkChatMessage').value='';setText('networkChatSendState',t||'Command processed by DXSpider.');}}
   finishCommandTarget(target);pendingCommandTargets.shift();pendingCommandNames.shift();dispatchNextPanelCommand();
   if(target==='filters'&&/^(?:(?:accept|reject)\/(?:spots|rbn)\s|clear\/(?:spots|rbn)\s)/i.test(issued)){
@@ -1016,10 +1038,10 @@ loginState(false);connect();
 // 0.6.1 - permanent Login/Logout control.
 
 
-let metricsWindow='24h',metricsData=null,metricsInflight=false,metricsZoom=null;
+let metricsWindow='24h',metricsData=null,metricsInflight=false,metricsZoom=null,metricsRequested=null;
 const metricHidden=new Set();
 let metricsCollectionEnabled=false;
-function requestMetrics(){if(!authenticated)return;if(!metricsCollectionEnabled){if(activeSection==='metrics')notice('Metrics are disabled. To enable them, go to Supervision → System.');return}if(!authenticated||!ws||ws.readyState!==WebSocket.OPEN||metricsInflight)return;metricsInflight=true;setText('metricsState','Loading historical series…');const peer=$('metricsPeer')?.value||'';if(!send({type:'history_metrics',window:metricsWindow,peer})){metricsInflight=false;setText('metricsState','Admin link is not ready.')}}
+function requestMetrics(){if(!authenticated)return;if(!metricsCollectionEnabled){if(activeSection==='metrics')notice('Metrics are disabled. To enable them, go to Supervision → System.');return}if(!authenticated||!ws||ws.readyState!==WebSocket.OPEN||metricsInflight)return;metricsInflight=true;setText('metricsState','Loading historical series…');const peer=$('metricsPeer')?.value||'';metricsRequested={window:metricsWindow,peer};if(!send({type:'history_metrics',window:metricsWindow,peer})){metricsInflight=false;metricsRequested=null;setText('metricsState','Admin link is not ready.')}}
 function metricFmtTime(t){const d=new Date(Number(t)*1000);return d.toLocaleString([],metricsWindow==='1y'?{month:'short',year:'2-digit'}:(metricsWindow==='30d'||metricsWindow==='7d')?{month:'short',day:'numeric'}:{hour:'2-digit',minute:'2-digit'})}
 
 function metricAxisTimes(from,to,count=5){const out=[];for(let i=0;i<count;i++)out.push(from+(to-from)*i/(count-1));return out}
@@ -1075,15 +1097,15 @@ function runUpdateCommand(cmd){if(!cmd)return;updateLog(`> ${cmd}`);command(cmd,
 document.querySelectorAll('[data-update-cmd]').forEach(b=>b.onclick=()=>runUpdateCommand(b.dataset.updateCmd));
 document.querySelectorAll('[data-update-seq]').forEach(b=>b.onclick=()=>{let seq=[];try{seq=JSON.parse(b.dataset.updateSeq||'[]')}catch{};seq.forEach(runUpdateCommand)});
 document.querySelectorAll('[data-update-action]').forEach(b=>b.onclick=()=>{const action=b.dataset.updateAction;if(!action)return;updateLog(`> ${b.textContent.trim()} ${b.closest('.updateRow')?.querySelector('strong')?.textContent||action}`);b.disabled=true;b.dataset.running='1';send({type:'maintenance_update_action',action})});
-let timelineWindow='15m',timelineInflight=false;
-function requestTimeline(){if(!authenticated||!ws||ws.readyState!==WebSocket.OPEN||timelineInflight)return;timelineInflight=true;setText('timelineState','Loading historical events…');if(!send({type:'history_timeline',window:timelineWindow})){timelineInflight=false;setText('timelineState','Admin link is not ready.')}}
+let timelineWindow='15m',timelineInflight=false,timelineRequested=null;
+function requestTimeline(){if(!authenticated||!ws||ws.readyState!==WebSocket.OPEN||timelineInflight)return;timelineInflight=true;timelineRequested=timelineWindow;setText('timelineState','Loading historical events…');if(!send({type:'history_timeline',window:timelineWindow})){timelineInflight=false;timelineRequested=null;setText('timelineState','Admin link is not ready.')}}
 function timelineValue(v){return v===null||v===undefined||v===''?'—':String(v)}
 function renderTimeline(r){timelineInflight=false;const ev=Array.isArray(r.events)?r.events:[];const body=$('timelineRows');if(!body)return;body.innerHTML=ev.map(e=>`<tr><td class="timelineTime">${esc(new Date(Number(e.at)*1000).toLocaleString())}</td><td>${esc(e.kind||'event')}</td><td><strong>${esc(e.label||e.field||'Change')}</strong><small class="timelineField">${esc(e.field||'')}</small></td><td>${esc(e.kind==='boot'?'previous session':timelineValue(e.before))}</td><td>${esc(e.kind==='boot'?'current session':timelineValue(e.after))}</td></tr>`).join('')||'<tr><td colspan="5" class="emptyCell">No demonstrated events in this window.</td></tr>'}
 document.querySelectorAll('#timelineWindows button[data-window]').forEach(b=>b.onclick=()=>{timelineWindow=b.dataset.window;document.querySelectorAll('#timelineWindows button').forEach(x=>x.classList.toggle('active',x===b));requestTimeline()});$('timelineRefresh').onclick=()=>refreshUser('timelineRefresh');
 
 
 
-function requestMaintenance(path=maintenancePath){if(!authenticated||!ws||ws.readyState!==WebSocket.OPEN||maintenanceInflight)return;maintenanceInflight=true;if(!send({type:'maintenance_snapshot',history_path:path})){maintenanceInflight=false;setText('supervisionState','Admin link is not ready.')}}
+function requestMaintenance(path=maintenancePath,afterChange=false){if(!authenticated||!ws||ws.readyState!==WebSocket.OPEN)return;if(maintenanceInflight){if(afterChange)maintenanceRefreshQueued=true;return}maintenanceInflight=true;if(!send({type:'maintenance_snapshot',history_path:path})){maintenanceInflight=false;setText('supervisionState','Admin link is not ready.')}}
 function historyKindLabel(k){return k==='year'?'Year':k==='directory'?'Directory':k==='file'?'File':k||'—'}
 function renderHistoryMaintenance(r){const b=r.history_browser||{};maintenancePath=Array.isArray(b.path)?b.path:[];maintenanceItems=Array.isArray(b.items)?b.items:[];const crumb=['Historical data',...maintenancePath].map(esc).join(' › ');setText('historyBreadcrumb',crumb);const up=$('historyUp');if(up)up.disabled=!maintenancePath.length;const body=$('historyMaintenanceRows');if(!body)return;const allBox=$('historySelectAll');if(allBox){allBox.checked=false;allBox.disabled=false}body.innerHTML=maintenanceItems.map(x=>{const prot=!!x.protected;const nav=!!x.navigable;const name=nav?`<button type="button" class="historyNav" data-history-id="${esc(x.id)}">${esc(x.name)}</button>`:`<span class="historyLeaf">${esc(x.name)}</span>`;return `<tr><td>${prot?'—':`<input class="historyItemCheck" type="checkbox" value="${esc(x.id)}" aria-label="Select ${esc(x.name)}">`}</td><td>${name}</td><td>${esc(historyKindLabel(x.kind))}</td><td>${prot?'<span class="stateBadge ok">ACTIVE / PROTECTED</span>':(x.contains_active?'<span class="stateBadge neutral">CONTAINS ACTIVE</span>':'<span class="stateBadge neutral">HISTORICAL</span>')}</td><td>${Number(x.files||0).toLocaleString()}</td><td>${Number(x.dirs||0).toLocaleString()}</td><td>${fmtBytes(Number(x.bytes||0))}</td></tr>`}).join('')||'<tr><td colspan="7" class="emptyCell">This location is empty.</td></tr>';document.querySelectorAll('.historyNav').forEach(btn=>btn.onclick=()=>historyNavigate(btn.dataset.historyId));setText('historyMaintenanceState','')}
 function historyNavigate(id){const x=maintenanceItems.find(i=>i.id===id);if(!x||!x.navigable)return;if(x.kind==='year')maintenancePath=[String(x.year)];else if(x.kind==='directory'&&maintenancePath.length===1)maintenancePath=[String(x.year),String(x.family)];else if(x.kind==='directory'&&maintenancePath.length>=2)maintenancePath=[...maintenancePath,String(x.name)];else return;requestMaintenance(maintenancePath)}
@@ -1099,9 +1121,9 @@ const historyCompress=$('historyCompress');if(historyCompress)historyCompress.on
 const historyDelete=$('historyDelete');if(historyDelete)historyDelete.onclick=()=>historyAction('delete');
 if($('historyCancel'))$('historyCancel').onclick=()=>{if(!authenticated||!maintenanceActionInflight)return;if(send({type:'maintenance_history_cancel'})){$('historyCancel')&&($('historyCancel').disabled=true);setText('historyMaintenanceState','Stop requested; waiting for current file…')}};
 
-// DXSpider supervision v0.3: readable, navigable, read-only dashboard. No background polling.
+// DXSpider supervision: live traffic refresh only while a relevant view is visible.
 let activeSupervisionPanel='overview',supervisorLastCollectedAt=0,supervisorStatusCache=null;
-let supervisorCanonicalConnections=false,supervisorConnectionsCache=[],supervisorTrafficCache=null,connectionKind='all',trafficPrevious=null;
+let supervisorCanonicalConnections=false,supervisorConnectionsCache=[],supervisorTrafficCache=null,connectionKind='all',trafficPrevious=null,overviewHistoryCoverage='—';
 function setHealth(id,text,state='unknown'){const e=$(id);if(!e)return;e.textContent=text;e.className=`healthPill ${state}`}
 function setText(id,v){const e=$(id);if(e)e.textContent=v}
 function updateSupervisorBanner(r){
@@ -1142,7 +1164,17 @@ $('metricsPolicySave')?.addEventListener('click',()=>{
 function supervisorKindsFor(panel){return panel==='neighbours'?['connections','status']:panel==='overview'?['overview']:panel==='diagnostics'?['self_health']:panel==='system'?['system']:panel==='nodes'?['connections','web']:panel==='connections'?['connections','web']:panel==='users'?['connections','web']:panel==='peers'?['connections','traffic']:[panel]}
 function supervisorRequest(panel=activeSupervisionPanel){if(!authenticated||!ws||ws.readyState!==WebSocket.OPEN)return;if(panel==='maintenance'){requestMaintenance();return}if(panel==='overview')refreshSoftwareVersions();if(panel==='system'){send({type:'session_policy_get'});send({type:'metrics_policy_get'});}const todo=supervisorKindsFor(panel).filter(what=>!supervisorInflight.has(what));if(!todo.length)return;$('supervisionState').textContent='';for(const what of todo){supervisorInflight.add(what);if(!send({type:`supervisor_${what}`}))supervisorInflight.delete(what)}}
 function selectSupervision(id){if(activeSupervisionPanel!==(id||'overview')&&$('supervisionRefresh'))refreshClear($('supervisionRefresh'));activeSupervisionPanel=id||'overview';document.querySelectorAll('#supervisionTabs button[data-superpanel]').forEach(b=>b.classList.toggle('active',b.dataset.superpanel===activeSupervisionPanel));document.querySelectorAll('#supervision .superPanel').forEach(p=>p.classList.toggle('active',p.id===activeSupervisionPanel));if(activeSupervisionPanel==='neighbours')neighboursRender();if(authenticated){supervisorRequest(activeSupervisionPanel);if(activeSupervisionPanel==='diagnostics')requestMetrics()}}
+// Request only the live snapshot, not historical metrics.  Existing inflight
+// tracking prevents overlapping requests; the server returns errors on refusal.
+function refreshLiveTraffic(){
+ if(!authenticated||authPriv<5||activeSection!=='supervision'||document.hidden)return;
+ if(!['overview','traffic','peers'].includes(activeSupervisionPanel))return;
+ if(supervisorInflight.has('overview'))return;
+ supervisorRequest('traffic');
+}
+setInterval(refreshLiveTraffic,15000);
 document.querySelectorAll('#supervisionTabs button[data-superpanel]').forEach(b=>b.onclick=()=>selectSupervision(b.dataset.superpanel));
+
 if($('supervisionRefresh'))$('supervisionRefresh').onclick=()=>refreshUser('supervisionRefresh');
 function fmtBytes(n){n=Number(n)||0;for(const u of ['B','KiB','MiB','GiB','TiB']){if(Math.abs(n)<1024||u==='TiB')return `${n.toFixed(u==='B'?0:1)} ${u}`;n/=1024}}
 function valueUnit(value,unit=''){return `<span class=\"vu\"><span class=\"vuValue\">${esc(value)}</span><span class=\"vuUnit\">${esc(unit)}</span></span>`}
@@ -1248,9 +1280,9 @@ function renderNodes(){
 if($('nodeSearch'))$('nodeSearch').oninput=renderNodes;
 document.querySelectorAll('.connFilter').forEach(b=>b.onclick=()=>{connectionKind=b.dataset.kind;document.querySelectorAll('.connFilter').forEach(x=>x.classList.toggle('active',x===b));renderConnections()});
 if($('connSearch'))$('connSearch').oninput=renderConnections;
-let updateStatusCache=null;async function refreshUpdateStatus(){try{const r=await fetch(`update-status.json?_=${Date.now()}`,{cache:'no-store'});if(!r.ok)throw new Error(String(r.status));updateStatusCache=await r.json()}catch(e){updateStatusCache={status:'CHECK_FAILED',error:String(e)}}renderUpdateStatus()}
+let updateStatusCache=null;function refreshUpdateStatus(){if(!authenticated||authPriv<9){updateStatusCache=null;renderUpdateStatus();return}send({type:'update_status'})}
 function effectiveUpdateStatus(r){if(!r)return'CHECK_FAILED';if(r.status==='CHECK_FAILED')return'CHECK_FAILED';const cs=['branch','version','build','commit'].map(k=>r?.comparisons?.[k]);if(cs.some(c=>c?.comparable===true&&c.match===false))return'NOT_UPDATED';if(cs.every(c=>c?.comparable===true&&c.match===true))return'UPDATED';return'CHECK_FAILED'}
-function renderUpdateStatus(){const b=$('updateStatusBadge'),r=updateStatusCache;if(!b)return;if(!r){b.textContent='UPDATE CHECK…';b.className='stateBadge neutral';return}const st=effectiveUpdateStatus(r);b.textContent=st.replaceAll('_',' ');b.className=`stateBadge ${st==='UPDATED'?'ok':st==='NOT_UPDATED'?'warn':'neutral'}`;b.title='The update status is determined by comparing the running DXSpider version and build against the latest available version and build on the official stable `mojo` branch. The official DXSpider repository is checked first, with the GitHub mirror used as a fallback.';for(const n of ['branch','version','build','commit'])document.querySelectorAll(`.update${n[0].toUpperCase()+n.slice(1)}Field`).forEach(e=>e.classList.toggle('updateMismatch',r?.comparisons?.[n]?.comparable===true&&r.comparisons[n].match===false));renderNodes()}
+function renderUpdateStatus(){const b=$('updateStatusBadge'),r=updateStatusCache;if(!b)return;if(!r){b.textContent='UPDATE CHECK…';b.className='stateBadge neutral';return}const st=effectiveUpdateStatus(r);b.textContent=st.replaceAll('_',' ');b.className=`stateBadge ${st==='UPDATED'?'ok':st==='NOT_UPDATED'?'warn':'neutral'}`;b.title='The update status is determined by comparing the running DXSpider version and build against the latest available version and build on the official stable `mojo` branch. The official DXSpider repository is checked first, with the GitHub mirror used as a fallback.';if(r.checked_at)b.title+=`\nLast check: ${r.checked_at}`;if(r.error)b.title+=`\nError: ${String(r.error).slice(0,300)}`;for(const n of ['branch','version','build','commit'])document.querySelectorAll(`.update${n[0].toUpperCase()+n.slice(1)}Field`).forEach(e=>e.classList.toggle('updateMismatch',r?.comparisons?.[n]?.comparable===true&&r.comparisons[n].match===false));renderNodes()}
 refreshUpdateStatus();setInterval(refreshUpdateStatus,60000);
 
 let topologyState={nodes:[],edges:[],byCall:new Map(),adj:new Map(),positions:new Map(),root:'',selected:null,hops:'all',baseBox:{x:0,y:0,w:1400,h:900},box:{x:0,y:0,w:1400,h:900},drag:null};
@@ -1344,9 +1376,10 @@ function renderOverviewSnapshot(r){
  setText('ovSpots',sp.toLocaleString());setText('ovSpotMix',`${tr.spots?.hf||0} HF · ${tr.spots?.vhf||0} VHF`);
  setText('ovQueues',st.input_queue_max??'—');setText('ovQueueDetail',`${st.input_queue_total||0} total · ${st.pending_connects||0} pending connects`);
  setText('ovRbn',`${st.rbn||0} feeds`);setText('ovRbnDetail','live status');setText('ovWeb',`${st.web_transports??st.web??0} channels`);setText('ovWebDetail','live status');
+ overviewHistoryCoverage=hist.window_coverage_seconds==null?'—':fmtDuration(hist.window_coverage_seconds);
  const age=Math.max(...Object.values(r?.snapshot_age_seconds||{}).map(Number).filter(Number.isFinite),0);supervisorLastCollectedAt=Date.now()/1000-age;
  $('supervisorStatus').innerHTML=metricRows([['Node',st.node||'-'],['Branch',dash(st.git_branch),`updateBranchField${updateStatusCache?.comparisons?.branch?.comparable===true&&updateStatusCache.comparisons.branch.match===false?' updateMismatch':''}`],['Version',dash(st.version??st.dxspider_version),`updateVersionField${updateStatusCache?.comparisons?.version?.comparable===true&&updateStatusCache.comparisons.version.match===false?' updateMismatch':''}`],['Build',dash(st.build),`updateBuildField${updateStatusCache?.comparisons?.build?.comparable===true&&updateStatusCache.comparisons.build.match===false?' updateMismatch':''}`],['Git commit',dash(st.git_version),`updateCommitField${updateStatusCache?.comparisons?.commit?.comparable===true&&updateStatusCache.comparisons.commit.match===false?' updateMismatch':''}`],['Uptime',fmtDuration(st.uptime_seconds||0)]]);
- $('supervisorOverviewTraffic').innerHTML=metricRows([['RX bytes',fmtBytes(bi)],['RX lines',li.toLocaleString()],['TX bytes',fmtBytes(bo)],['TX lines',lo.toLocaleString()],['Spots total',sp.toLocaleString()],['History coverage',hist.window_coverage_seconds==null?'—':fmtDuration(hist.window_coverage_seconds)]]);
+ $('supervisorOverviewTraffic').innerHTML=metricRows([['RX bytes',fmtBytes(bi)],['RX lines',li.toLocaleString()],['TX bytes',fmtBytes(bo)],['TX lines',lo.toLocaleString()],['Spots total',sp.toLocaleString()],['History coverage',overviewHistoryCoverage]]);
  $('supervisorOverviewRbn').innerHTML=`<div class="compactRow"><strong>${Number(st.rbn||0)}</strong><span>RBN channels</span><span>live snapshot ${age.toFixed(1)}s old</span></div>`;
  $('supervisorOverviewWeb').innerHTML=`<div class="compactRow"><strong>${Number(st.web_transports??st.web??0)}</strong><span>Web channels</span><span>Admin RSS ${fmtBytes(sys.admin_rss_bytes||0)}</span></div>`;
  updateSupervisorBanner(st);updateSupervisorBanner();
@@ -1354,7 +1387,7 @@ function renderOverviewSnapshot(r){
 
 function renderSupervisor(kind,r){
  if(!r)return;
- supervisorLastCollectedAt=Number(r.collected_at)||Date.now()/1000;
+ if(kind!=='traffic'||activeSupervisionPanel!=='overview')supervisorLastCollectedAt=Number(r.collected_at)||Date.now()/1000;
  $('supervisionState').textContent='';
  if(r.generation_ms!=null)setText('supervisionSnapshotCost',`snapshot ${Number(r.generation_ms||0).toFixed(3)} ms`);
  if(kind==='status'){
@@ -1370,7 +1403,7 @@ function renderSupervisor(kind,r){
   renderFilteringDiagnostics(r);
   const bi=Number(r.transport?.bytes_in)||0,bo=Number(r.transport?.bytes_out)||0,li=Number(r.transport?.lines_in)||0,lo=Number(r.transport?.lines_out)||0,sp=Number(r.spots?.total)||0;
   const rows=[['RX bytes',fmtBytes(bi)],['RX lines',li.toLocaleString()],['TX bytes',fmtBytes(bo)],['TX lines',lo.toLocaleString()],['Spots total',sp.toLocaleString()],['HF / VHF',`${r.spots?.hf||0} / ${r.spots?.vhf||0}`]];
-  $('supervisorTraffic').innerHTML=metricRowsHtml([['RX',bytesVU(bi)],['RX lines',valueUnit(li.toLocaleString(),'lines')],['TX',bytesVU(bo)],['TX lines',valueUnit(lo.toLocaleString(),'lines')],['Spots',valueUnit(sp.toLocaleString(),'spots')],['HF / VHF',valueUnit(`${r.spots?.hf||0} / ${r.spots?.vhf||0}`,'spots')]]);$('supervisorOverviewTraffic').innerHTML=metricRows(rows);
+  $('supervisorTraffic').innerHTML=metricRowsHtml([['RX',bytesVU(bi)],['RX lines',valueUnit(li.toLocaleString(),'lines')],['TX',bytesVU(bo)],['TX lines',valueUnit(lo.toLocaleString(),'lines')],['Spots',valueUnit(sp.toLocaleString(),'spots')],['HF / VHF',valueUnit(`${r.spots?.hf||0} / ${r.spots?.vhf||0}`,'spots')]]);$('supervisorOverviewTraffic').innerHTML=metricRows([...rows,['History coverage',overviewHistoryCoverage]]);
   setText('ovTraffic',`${fmtBytes(bi)} / ${fmtBytes(bo)}`);setText('ovLines',`${li.toLocaleString()} RX · ${lo.toLocaleString()} TX lines`);setText('ovSpots',sp.toLocaleString());setText('ovSpotMix',`${r.spots?.hf||0} HF · ${r.spots?.vhf||0} VHF`);
   setText('trRx',fmtBytes(bi));setText('trRxLines',`${li.toLocaleString()} lines`);setText('trTx',fmtBytes(bo));setText('trTxLines',`${lo.toLocaleString()} lines`);setText('trSpots',sp.toLocaleString());setText('trSpotMix',`${r.spots?.hf||0} HF · ${r.spots?.vhf||0} VHF`);
   const pcs=r.pc_spots;
@@ -1495,7 +1528,7 @@ const _dxwebSupervisorHandle=handle;
 handle=function(m){
  if(m.type==='maintenance_update_action_result'){if(!authenticated)return;const a=m.action||'';const btn=document.querySelector(`[data-update-action="${a}"]`);if(btn){btn.disabled=false;delete btn.dataset.running}const lines=Array.isArray(m.output)?m.output:[];lines.forEach(x=>updateLog(x));if(m.status==='ok'){updateLog(`${a}: OK`);const next=btn?.dataset.updateNext;if(next)runUpdateCommand(next)}else updateLog(`${a}: ERROR ${m.error||'unknown'}`);return;}
  if(m.type==='maintenance_history_cancel_result'){if(m.status!=='ok'&&maintenanceActionInflight)setText('historyMaintenanceState','No cancellable owned job. Waiting for result.');return;}
- if(m.type==='maintenance_history_action_result'){maintenanceActionInflight=false;$('historyCancel')&&($('historyCancel').disabled=true);if(!authenticated)return;if(m.status==='ok'){const rs=m.result?.results||[];const detail=rs.map(x=>x.action==='compress'?`Compressed ${x.id}: ${Number(x.files||0)} file(s)`:`Deleted ${x.id}: ${(x.removed||[]).length} file(s)`).join(' · ');setText('historyMaintenanceState',m.result?.cancelled?`Stopped safely; completed changes retained. ${detail}`:(detail||'Maintenance action completed.'));requestMaintenance(maintenancePath)}else setText('historyMaintenanceState',`Maintenance action failed: ${m.error||'unknown'}`);return;}
+ if(m.type==='maintenance_history_action_result'){maintenanceActionInflight=false;$('historyCancel')&&($('historyCancel').disabled=true);if(!authenticated)return;if(m.status==='ok'){const rs=m.result?.results||[];const detail=rs.map(x=>x.action==='compress'?`Compressed ${x.id}: ${Number(x.files||0)} file(s)`:`Deleted ${x.id}: ${(x.removed||[]).length} file(s)`).join(' · ');setText('historyMaintenanceState',m.result?.cancelled?`Stopped safely; completed changes retained. ${detail}`:(detail||'Maintenance action completed.'));requestMaintenance(maintenancePath,true)}else setText('historyMaintenanceState',`Maintenance action failed: ${m.error||'unknown'}`);return;}
  if(m.type==='history_limit_preview_result'){
   if(m.status!=='ok'){setText('maintLimitState',m.error||'Preview failed');return}
   const r=m.result||{};pendingLimit={limit:r.limit,count:r.current};
@@ -1503,11 +1536,13 @@ handle=function(m){
   if(confirm(msg)){setText('maintLimitState','Applying confirmed limit…');send({type:'history_limit_apply',limit:r.limit,expected_count:r.current,token:r.token});}else{pendingLimit=null;setText('maintLimitState','Cancelled; no changes made.')}
   return;
  }
- if(m.type==='history_limit_apply_result'){pendingLimit=null;setText('maintLimitState',m.status==='ok'?`Saved. Deleted ${Number(m.result?.deleted||0).toLocaleString()} oldest records.`:`Not applied: ${m.error||'unknown'}. Review again.`);requestMaintenance(maintenancePath);return;}
+ if(m.type==='history_limit_apply_result'){pendingLimit=null;setText('maintLimitState',m.status==='ok'?`Saved. Deleted ${Number(m.result?.deleted||0).toLocaleString()} oldest records.`:`Not applied: ${m.error||'unknown'}. Review again.`);requestMaintenance(maintenancePath,true);return;}
  if(m.type==='metrics_policy_get_result'||m.type==='metrics_policy_set_result'){
-  if(m.status==='ok'){
-   metricsCollectionEnabled=m.enabled===true;
+  if(typeof m.enabled==='boolean'){
+   metricsCollectionEnabled=m.enabled;
    $('metricsPolicyEnabled').checked=metricsCollectionEnabled;
+  }
+  if(m.status==='ok'){
    setText('metricsPolicyState',m.type==='metrics_policy_set_result'?'Configuration saved.':'');
    if(metricsCollectionEnabled&&activeSection==='metrics')requestMetrics();
   }else setText('metricsPolicyState','Unable to load or save metrics configuration.');
@@ -1515,11 +1550,11 @@ handle=function(m){
  }
  if(m.type==='session_policy_get_result'||m.type==='session_policy_set_result'){
   if(m.status==='ok'){sessionPolicyRender(m.policy);setText('sessionPolicyState',m.type==='session_policy_set_result'?'Configuration saved (not yet enforced).':'');}
-  else setText('sessionPolicyState','Unable to load or save session policy');return;
+  else setText('sessionPolicyState',m.error==='invalid_policy'?'Invalid session policy':'Unable to load or save session policy');return;
  }
- if(m.type==='maintenance_snapshot_result'){maintenanceInflight=false;if(!authenticated)return;if(m.status==='ok')renderMaintenance(m.result||{});else {const detail=`Maintenance error: ${m.error||'unknown'}`;setText('supervisionState',detail);setText('historyMaintenanceState',detail);const body=$('historyMaintenanceRows');if(body)body.innerHTML=`<tr><td colspan="7" class="emptyCell">${esc(detail)}</td></tr>`;}refreshProcess(m);return;}
- if(m.type==='history_metrics_result'){metricsInflight=false;if(!authenticated)return;if(m.status==='ok')renderMetrics(m.result||{});else if(m.error==='metrics_disabled'){metricsCollectionEnabled=false;setText('metricsState','Metrics are disabled. Enable them in Supervision → System.');if(activeSection==='metrics')notice('Metrics are disabled. To enable them, go to Supervision → System.');}else setText('metricsState',`History error: ${m.error||'unknown'}`);refreshProcess(m);return;}
- if(m.type==='history_timeline_result'){timelineInflight=false;if(!authenticated)return;if(m.status==='ok')renderTimeline(m.result||{});else setText('timelineState',`History error: ${m.error||'unknown'}`);refreshProcess(m);return;}
+ if(m.type==='maintenance_snapshot_result'){maintenanceInflight=false;if(!authenticated)return;if(maintenanceRefreshQueued||m.error==='history_refresh_required'){maintenanceRefreshQueued=false;requestMaintenance(maintenancePath);return}if(m.status==='ok')renderMaintenance(m.result||{});else {const detail=`Maintenance error: ${m.error||'unknown'}`;setText('supervisionState',detail);setText('historyMaintenanceState',detail);const body=$('historyMaintenanceRows');if(body)body.innerHTML=`<tr><td colspan="7" class="emptyCell">${esc(detail)}</td></tr>`;}refreshProcess(m);return;}
+ if(m.type==='history_metrics_result'){const requested=metricsRequested;metricsRequested=null;metricsInflight=false;if(!authenticated)return;if(m.error!=='metrics_disabled'&&requested&&(requested.window!==metricsWindow||requested.peer!==($('metricsPeer')?.value||''))){requestMetrics();return}if(m.status==='ok')renderMetrics(m.result||{});else if(m.error==='metrics_disabled'){metricsCollectionEnabled=false;setText('metricsState','Metrics are disabled. Enable them in Supervision → System.');if(activeSection==='metrics')notice('Metrics are disabled. To enable them, go to Supervision → System.');}else setText('metricsState',`History error: ${m.error||'unknown'}`);refreshProcess(m);return;}
+ if(m.type==='history_timeline_result'){const requested=timelineRequested;timelineRequested=null;timelineInflight=false;if(!authenticated)return;if(requested!==null&&requested!==timelineWindow){requestTimeline();return}if(m.status==='ok')renderTimeline(m.result||{});else setText('timelineState',`History error: ${m.error||'unknown'}`);refreshProcess(m);return;}
  if(/^supervisor_(overview|status|connections|traffic|web|rbn|self_health|system|topology)_result$/.test(m.type||'')){
   const kind=RegExp.$1;supervisorInflight.delete(kind);if(!authenticated)return;if(m.status==='ok'){if(kind==='overview')renderOverviewSnapshot(m.result);else renderSupervisor(kind,m.result)}else $('supervisionState').textContent=`Supervisor error: ${m.error||'unknown'}`;refreshProcess(m);return;
  }
@@ -1637,17 +1672,17 @@ function spotPresentationBind(){
 spotPresentationBind();
 
 // Software versions are read from the live processes and the installed files.
-async function refreshSoftwareVersions(){
+function refreshSoftwareVersions(){
+ if(!authenticated||authPriv<9){renderSoftwareVersions(null);return}
+ send({type:'software_versions'});
+}
+function renderSoftwareVersions(data){
  const body=document.getElementById('softwareVersionsBody');if(!body)return;
- try{
-  const response=await fetch('./software-versions.json',{cache:'no-store'});
-  if(!response.ok)throw new Error('Version endpoint unavailable');
-  const data=await response.json();
-  body.innerHTML=[['DXWeb',data.dxweb],['DXWeb Admin',data.admin]].map(([name,v])=>{
-   const running=v?.running||'—',installed=v?.installed||'—';
-   return `<tr><td>${esc(name)}</td><td>${esc(running)}</td><td>${esc(installed)}</td></tr>`;
-  }).join('');
- }catch(e){body.innerHTML='<tr><td colspan="3">Version information unavailable</td></tr>'}
+ if(!data){body.innerHTML='<tr><td colspan="3">Version information unavailable</td></tr>';return}
+ body.innerHTML=[['DXWeb',data.dxweb],['DXWeb Admin',data.admin]].map(([name,v])=>{
+  const running=v?.running||'—',installed=v?.installed||'—';
+  return `<tr><td>${esc(name)}</td><td>${esc(running)}</td><td>${esc(installed)}</td></tr>`;
+ }).join('');
 }
 refreshSoftwareVersions();
 
@@ -1681,7 +1716,7 @@ const logWindows=new Map();let logNextId=0,logTop=5;
 function logWindowsCloseAll(){for(const w of [...logWindows.values()])logWindowClose(w,true)}
 function logWindowClose(w,localOnly=false){if(w.mode!=='raw'&&w.mode!=='raw-paused'&&!localOnly)send({type:'log_window_stop',window_id:w.id});w.el.remove();logWindows.delete(w.id)}
 function logWindowReceive(m){const w=logWindows.get(m.window_id);if(!w)return;
- if(m.type==='log_window_status'){w.state.textContent=m.detail?`${m.status}: ${m.detail}`:m.status;if(m.status!=='running')w.active=false;return}
+ if(m.type==='log_window_status'){if(m.status==='running'&&w.clearOnRun){w.clearOnRun=false;w.text='';w.output.textContent=''}w.state.textContent=m.detail?`${m.status}: ${m.detail}`:m.status;if(m.status!=='running')w.active=false;return}
  if(m.text){w.text+=m.text;if(w.text.length>240000)w.text=w.text.slice(-240000);w.output.textContent=w.text;if(w.follow.checked)w.output.scrollTop=w.output.scrollHeight}
 }
 function logWindowOpen(mode,copy){
@@ -1700,7 +1735,7 @@ function logWindowOpen(mode,copy){
  const state=document.createElement('span');state.className='logFloatState';state.textContent='Stopped';
  const output=document.createElement('pre');output.className='logFloatOutput';output.setAttribute('aria-label',mode+' output');
  const follow=document.createElement('input');follow.type='checkbox';follow.checked=true;
- const start=()=>{if(mode==='raw'){w.mode='raw';w.text=liveDebugChunks.join('');output.textContent=w.text;state.textContent='Following Live Debug';return}if(w.active)send({type:'log_window_stop',window_id:id});w.text='';output.textContent='';w.active=true;state.textContent='Starting…';if(!send({type:'log_window_start',window_id:id,mode,filter:filter.value,context:context.value,date:date.value})){w.active=false;state.textContent='Disconnected';return}setTimeout(()=>{if(w.active&&state.textContent==='Starting…'){w.active=false;state.textContent='No server response — check DXWeb Admin journal'}},8000)};
+ const start=()=>{if(mode==='raw'){w.mode='raw';w.text=liveDebugChunks.join('');output.textContent=w.text;state.textContent='Following Live Debug';return}/* the server replaces a running search only once the new request is valid */w.clearOnRun=true;w.active=true;state.textContent='Starting…';if(!send({type:'log_window_start',window_id:id,mode,filter:filter.value,context:context.value,date:date.value})){w.active=false;state.textContent='Disconnected';return}setTimeout(()=>{if(w.active&&state.textContent==='Starting…'){w.active=false;state.textContent='No server response — check DXWeb Admin journal'}},8000)};
  const stop=()=>{if(mode==='raw'){state.textContent='Paused RAW mirror';w.mode='raw-paused';return}send({type:'log_window_stop',window_id:id});w.active=false;state.textContent='Stopped'};
  if(mode!=='raw'){const ctxLabel=document.createElement('label');ctxLabel.textContent='Before';ctxLabel.title=context.title;ctxLabel.append(context);bar.append(filter,ctxLabel)}if(mode==='grep')bar.append(date);if(mode!=='raw')bar.append(btn(mode==='grep'?'Search':'Start',start),btn('Stop',stop));if(mode==='raw'){bar.append(btn('Start',liveDebugStart),btn('Stop',liveDebugStop),btn('Pause / Resume',()=>document.getElementById('liveDebugPause').click()),btn('Clear',()=>{w.text='';output.textContent=''}))}else bar.append(btn('Clear',()=>{w.text='';output.textContent=''}));
  const followLabel=document.createElement('label');followLabel.title='Follow: automatically scroll to newest lines; turning off does not stop data reception.';follow.title=followLabel.title;followLabel.append(follow,document.createTextNode(' Follow'));bar.append(followLabel);
@@ -1738,6 +1773,7 @@ function terminalInit(){
  terminalFit();return true;
 }
 function terminalReceive(m){
+ if(m.type==='terminal_notice'){$('terminalState').textContent=m.message||'';return}
  if(m.type==='terminal_status'){$('terminalState').textContent=m.message||m.status||'';terminalStarting=m.status==='starting';terminalActive=m.status==='connected';if(terminalStarting||terminalActive){terminalInit();terminalFit();terminalTerm?.focus()}return}
  if((!terminalActive&&!terminalStarting)||!terminalTerm||!m.data)return;
  try{const raw=atob(m.data);const bytes=Uint8Array.from(raw,c=>c.charCodeAt(0));terminalTerm.write(bytes)}catch(_){}

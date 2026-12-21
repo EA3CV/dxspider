@@ -190,8 +190,7 @@ sub init
 
 			unless ($table_exists) {
 				print "[DXUser] Creating SQLite table and importing from users.v3j...\n";
-				_create_table();
-				_import_from_v3j() unless $mode == 3;
+				_create_sqlite_users($mode);
 			}
 
 		} elsif ($main::userdsn =~ /:mysql:/i) {
@@ -340,8 +339,7 @@ sub new
 	#	confess "can't create existing call $call in User\n!" if $u{$call};
 
 	my $self = $pkg->alloc($call);
-	$self->put;
-	return $self;
+	return $self->put;
 }
 
 #
@@ -463,7 +461,20 @@ sub put
 	}
 
 	$self->{lastseen} = $main::systime unless $opt{preserve_lastseen};
-	my $js = $self->encode;
+	# Keep legacy DB_File field cleanup consistent in memory and on disk.
+	# Do not remove fields from the caller until the write succeeds.
+	my $record = $self;
+	if (!$dbh && (exists $self->{annok} || exists $self->{dxok})) {
+		$record = bless { %$self }, ref $self;
+		delete $record->{annok};
+		delete $record->{dxok};
+	}
+	my $js = $record->encode;
+	unless (defined $js) {
+		LogDbg('dxuser', "DXUser::put serialization failed for $call");
+		return undef;
+	}
+	my $written;
 
 	if ($dbh) {
 		my $sql;
@@ -474,16 +485,24 @@ sub put
 		}
 #		dbg("DXUser put: sql $sql") if isdbg('sql');
 		$putsth ||= $dbh->prepare($sql);
-		$putsth->execute($call, $js);
+		$written = $putsth->execute($call, $js);
 	} else {
-		$dbm->del($call);
+		# DB_File::put replaces an existing key; deleting first risks data loss.
+		my $rc = $dbm->put($call, $js);
+		$written = defined($rc) && $rc == 0;
+	}
+	unless ($written) {
+		LogDbg('dxuser', "DXUser::put write failed for $call");
+		return undef;
+	}
+	unless ($dbh) {
 		delete $self->{annok};
 		delete $self->{dxok};
-		$dbm->put($call, $js);
 	}
 
+	# Publish only after a successful write, using the actual DXUser.
 	$lru->put($call, $self);
-	DXChannel::refresh_user($call, $js);
+	DXChannel::refresh_user($call, $self);
 
 	return $self;
 }
@@ -794,15 +813,22 @@ sub del
 	my $thing = shift;
 	my $call = ref $thing ? $thing->{call} : uc "$thing";
 	return 0 unless $call;
-	$lru->remove($call);
+	my $deleted;
 	if ($dbh) {
 		my $sql = "DELETE FROM users WHERE call = ?";
 		my $sth = $dbh->prepare($sql);
-		$sth->execute($call);
-		$sth->finish;
-	} else {
-		$dbm->del($call);
+		my $rows = $sth ? $sth->execute($call) : undef;
+		$sth->finish if $sth;
+		$deleted = defined($rows) && $rows > 0;
+	} elsif ($dbm) {
+		my $rc = $dbm->del($call);
+		$deleted = defined($rc) && $rc == 0;
 	}
+	unless ($deleted) {
+		LogDbg('dxuser', "DXUser::del deletion failed for $call");
+		return 0;
+	}
+	$lru->remove($call);
 	return 1;
 }
 
@@ -832,45 +858,28 @@ sub close
 # sync the database
 #
 
-my $in_transaction;
-
 sub sync
 {
 	if ($dbh) {
-		my $t;
-		my $r;
-
-		my $bt = $dbh->{AutoCommit} || 0;
-		unless ($bt) {
-			eval {$r = $dbh->commit };
-			$t = $dbh->{AutoCommit} || 0;
-			LogDbg('dxuser',"SQL commit - transaction: $in_transaction, t: $bt->$t,  r:$r, \@: $@") if $@;
-			$in_transaction = 0;
-			if ($r == 1) {
-				dbg("SQL commit - \$in_transaction: $in_transaction, sql transaction state: $bt->$t, \$r: $r "  ) if isdbg('sql');
-				++$in_transaction;
+		unless ($dbh->{AutoCommit}) {
+			my $r;
+			my $ok = eval { $r = $dbh->commit; 1 };
+			unless ($ok && $r) {
+				LogDbg('dxuser', 'SQL ERROR commit failed');
+				return;
 			}
-			else {
-				LogDbg('dxuser',"SQL ERROR commit failed \$r = $r");
-			}
+			dbg('SQL commit succeeded') if isdbg('sql');
 		}
-		$bt = $dbh->{AutoCommit} || 0;
-		if ($bt && !$main::ending) {
-			eval {$r = $dbh->begin_work };
-			if ($r == 1 && !$main::ending) {
-				$t = $dbh->{AutoCommit} || 0;
-				LogDbg('dxuser',"SQL begin_work - transaction: $in_transaction, t: $bt ->$t,  r:$r, \@: $@") if $@;
-				if ($r == 1) {
-					dbg("SQL begin_work - \$in_transaction: $in_transaction, sql transaction state: $bt->$t, \$r: $r "  ) if isdbg('sql');
-					++$in_transaction;
-				}
-				else {
-					LogDbg('dxuser',"SQL ERROR begin work failed \$r = $r");
-				}
+		# During shutdown a successful commit is all that is needed.
+		# Never start another transaction after a failed commit.
+		if ($dbh->{AutoCommit} && !$main::ending) {
+			my $r;
+			my $ok = eval { $r = $dbh->begin_work; 1 };
+			unless ($ok && $r) {
+				LogDbg('dxuser', 'SQL ERROR begin work failed');
+				return;
 			}
-		}
-		else {
-			LogDbg('dxuser',"SQL ERROR commit: \$r = $r");
+			dbg('SQL begin_work succeeded') if isdbg('sql');
 		}
 	}
 	else {
@@ -962,6 +971,53 @@ sub _restore_from_user_json_if_missing {
     return "RESTORED:$count";
 }
 
+# SQLite supports transactional DDL. Keep the table and all migrated rows
+# in one transaction so a failed first import cannot leave a completed schema.
+# Existing tables and the MySQL migration path are deliberately unchanged.
+sub _create_sqlite_users {
+    my ($mode) = @_;
+    my $file = "$main::root/local_data/users.v3j";
+    my $import = $mode != 3 && -e $file;
+    my $count = 0;
+    my $ok = eval {
+        $dbh->begin_work or die "DXUser: cannot begin SQLite migration\n";
+        _create_table();
+        if ($import) {
+            my %legacy;
+            tie %legacy, 'DB_File', $file, O_RDONLY, 0644, $DB_BTREE
+                or die "DXUser: cannot open legacy users for migration\n";
+            my $sth = $dbh->prepare('INSERT INTO users (call,data) VALUES (?,?)');
+            while (my ($call, $raw) = each %legacy) {
+                my $data = $json->decode($raw, undef, 1);
+                die "DXUser: invalid legacy record during migration\n"
+                    unless ref($data) eq 'HASH' && defined($data->{call})
+                        && length($call) && $data->{call} eq $call;
+                my $encoded = $json->encode($data, 1);
+                die "DXUser: cannot serialize legacy record\n" unless defined $encoded;
+                $sth->execute($call, $encoded) or die "DXUser: migration insert failed\n";
+                ++$count;
+            }
+            $sth->finish;
+            untie %legacy;
+            my ($actual) = $dbh->selectrow_array('SELECT COUNT(*) FROM users');
+            die "DXUser: migration count mismatch\n" unless defined $actual && $actual == $count;
+        }
+        $dbh->commit or die "DXUser: migration commit failed\n";
+        1;
+    };
+    unless ($ok) {
+        my $error = $@ || "DXUser: SQLite migration failed\n";
+        eval { $dbh->rollback unless $dbh->{AutoCommit} };
+        eval { $dbh->disconnect };
+        undef $dbh;
+        die $error;
+    }
+    if ($import) {
+        LogDbg('dxuser', "[DXUser] Imported $count users into SQLite");
+        $dbh->begin_work;
+    }
+}
+
 sub _import_from_v3j {
 
 	if ($dbh) {
@@ -977,9 +1033,13 @@ sub _import_from_v3j {
 		my $count = 0;
 		my ($mod, $last);
 		$dbh->begin_work if $dbh->{AutoCommit};
+		my @skipped;
 		foreach my $call (keys %u) {
 			my $data = eval { $json->decode($u{$call}, undef, 1) };
-			next unless $data && ref $data eq 'HASH';
+			unless ($data && ref $data eq 'HASH') {
+				push @skipped, $call;
+				next;
+			}
 			my $u = bless $data, 'DXUser';
 			$u->put(preserve_lastseen => 1);
 			++$count;
@@ -990,6 +1050,14 @@ sub _import_from_v3j {
 		}
 		$dbh->commit;
 		LogDbg("dxuser", sprintf("[DXUser] Import $count users finished in %d secs", time - $secs));
+		if (@skipped) {
+			# name them all: users.v3j is the only copy of these records
+			LogDbg("dxuser", "[DXUser] " . @skipped . " records could not be decoded and were NOT imported (still in $file)");
+			my @names = map { (my $c = $_) =~ s/([^ -~])/sprintf('%%%02X', ord $1)/eg; $c } sort @skipped;
+			while (my @chunk = splice @names, 0, 20) {
+				LogDbg("dxuser", "[DXUser] not imported: @chunk");
+			}
+		}
 		untie %u;
 
 		# start normal work
@@ -1030,7 +1098,8 @@ sub del_group
 
 	$self->{group} = $ref if !$self->{group};
 
-	@$ref = map { my $a = $_; return (grep { uc $_ eq uc $a } @in) ? () : $a } @$ref;
+	my %remove = map { uc($_) => 1 } @in;
+	@$ref = grep { !$remove{uc($_)} } @$ref;
 }
 
 # does this thing contain all the groups listed?
@@ -1343,6 +1412,52 @@ sub lastping
 # export the database to an ascii file
 #
 
+# Publish a complete export. The current file keeps its name until the new one
+# replaces it, and the older generations are only rotated after that.
+# Returns undef on success or an error message.
+# Exports hold passwords: take away any access by other users. Owner and
+# group permissions stay as the umask left them.
+sub _protect_export
+{
+	my $fn = shift;
+	my @st = stat $fn;
+	return @st && chmod($st[2] & 07770, $fn) == 1;
+}
+
+sub _publish_export
+{
+	my ($fn, $tmpfn) = @_;
+	my $prev;
+
+	if (-e $fn) {
+		$prev = "$fn.prev.$$";
+		unlink $prev;
+		unless (link($fn, $prev) || copy($fn, $prev)) {
+			my $err = $!;
+			unlink $prev, $tmpfn;
+			return "cannot preserve $fn ($err)";
+		}
+	}
+	unless (rename($tmpfn, $fn)) {
+		my $err = $!;
+		unlink $tmpfn;
+		unlink $prev if defined $prev;
+		return "cannot publish $fn ($err)";
+	}
+
+	move "$fn.oooo", "$fn.ooooo" if -e "$fn.oooo";
+	move "$fn.ooo", "$fn.oooo" if -e "$fn.ooo";
+	move "$fn.oo", "$fn.ooo" if -e "$fn.oo";
+	move "$fn.o", "$fn.oo" if -e "$fn.o";
+	if (defined $prev) {
+		# never replace a generation that could not be moved out of the way
+		if (-e "$fn.o" || !rename($prev, "$fn.o")) {
+			LogDbg('dxuser', "Export: previous export left as $prev");
+		}
+	}
+	return undef;
+}
+
 sub export
 {
 	my $name = shift || 'user_json';
@@ -1369,11 +1484,18 @@ sub export
 	my %rename;
 	my %source_data;
 	my %delete_reason;
+	my %omit_export;
 
 	my $exsth;
 
 	my $fh = new IO::File ">$tmpfn" or return "cannot open $tmpfn ($!)";
-
+	binmode($fh, ":raw") or die "cannot set raw output for $tmpfn ($!)";
+	# before any record is written
+	unless (_protect_export($tmpfn)) {
+		my $perr = $!;
+		unlink $tmpfn;
+		return "cannot protect $tmpfn ($perr)";
+	}
 	if ($fh) {
 		my $key = 0;
 		my $val = undef;
@@ -1381,9 +1503,6 @@ sub export
 		my $t = scalar localtime;
 		my $r;
 
-
-		binmode($fh, ":raw") or die "cannot set raw output for $tmpfn ($!)";
-		
 		print $fh export_preamble();
 
 		if ($dbh) {
@@ -1558,6 +1677,7 @@ sub export
 				}
 			} else {
 				LogDbg('dxuser', "Export Error3: '$key' decode error (record omitted)");
+				$omit_export{$key} = 1 if $dbh && $main::userdsn =~ /:sqlite:/i;
 #				$del{$key} = $ref;
 				++$err;
 				next;
@@ -1656,7 +1776,8 @@ sub export
 					LogDbg('dxuser', "Export: preserved concurrently modified key $key");
 				}
 			}
-			# Build the published export from the exact post-cleanup SQLite state.
+			# Build the export from the verified post-cleanup SQLite state,
+			# excluding records rejected by the initial decode pass.
 			# Keep the writer lock until the complete file is written; the earlier
 			# scan is only for deciding which records to delete or rename.
 			open my $finalfh, '>:raw', $tmpfn or die "Export final open $tmpfn: $!";
@@ -1666,6 +1787,7 @@ sub export
 			my $final_count = 0;
 			while (my $row = $final->fetchrow_arrayref) {
 				my ($call, $data) = @$row;
+				next if $omit_export{$call};
 				print {$finalfh} "$call\t" . Encode::encode('UTF-8', $data) . "\n"
 					or die "Export final row write: $!";
 				++$final_count;
@@ -1692,8 +1814,14 @@ sub export
 			if ($dbh) {
 				del($k);
 			} else {
-				eval {$dbm->del($k)};
-				$v = "undef" unless $v;
+				# Use the common deletion API to invalidate the cache only
+				# after a successful persistent deletion.
+				my $ok = eval { del($k) };
+				unless ($ok) {
+					LogDbg('dxuser', "Export: legacy deletion failed for $k");
+					unlink $tmpfn;
+					return "Export failed during legacy cleanup";
+				}
 			}
 			LogDbg('dxuser', "Error deleting key: $k (record and driver error omitted)") if $@;
 			undef $@;
@@ -1702,20 +1830,15 @@ sub export
 	}
 	# Rotate backups only after the database phase succeeded.
 	# save old ones
-	copy $fn, "$fn.keep" unless -e "$fn.keep";
-	copy "$fn.ooooo", "$fn.backstop" if -e "$fn.ooooo" && !-e "$fn.backstop";
-
-	move "$fn.oooo", "$fn.ooooo" if -e "$fn.oooo";
-	move "$fn.ooo", "$fn.oooo" if -e "$fn.ooo";
-	move "$fn.oo", "$fn.ooo" if -e "$fn.oo";
-	move "$fn.o", "$fn.oo" if -e "$fn.o";
-	move "$fn", "$fn.o" if -e "$fn";
-
-
-	unless (move($tmpfn, $fn)) {
-		unlink $tmpfn;
-		return "cannot publish $fn ($!)";
+	unless (-e "$fn.keep") {
+		_protect_export("$fn.keep") if copy $fn, "$fn.keep";
 	}
+	if (-e "$fn.ooooo" && !-e "$fn.backstop") {
+		_protect_export("$fn.backstop") if copy "$fn.ooooo", "$fn.backstop";
+	}
+
+	my $perr = _publish_export($fn, $tmpfn);
+	return $perr if defined $perr;
 	my $diff = _diffms($ta);
 	my $s = qq{Exported users to $fn - $count Users,  $del Deleted ($eph ephmeral, $old empty \& too old, $ancient ancient, $nodes ancient nodes, $spurious spurious), $renamed renamed, $unlocked Unlocked, $err Errors in $diff mS ('sh/log Export' for details)};
 	LogDbg('dxuser', $s);
@@ -1814,33 +1937,24 @@ sub recover
 
 	my $fn = $name ne 'recover_json' ? $name : "$main::local_data/$name";                       # force use of local
 
-	# save old ones
-	move "$fn.oooo", "$fn.ooooo" if -e "$fn.oooo";
-	move "$fn.ooo", "$fn.oooo" if -e "$fn.ooo";
-	move "$fn.oo", "$fn.ooo" if -e "$fn.oo";
-	move "$fn.o", "$fn.oo" if -e "$fn.o";
-	move "$fn", "$fn.o" if -e "$fn";
-
 	my $ta = [gettimeofday];
 	my $count = 0;
 	my $errs = 0;
 	my $total = 0;
 
-	my $strings = "strings $filename";
-	my $ifh = new IO::File "$strings |" or return "cannot open input $filename ($!)";
-	my $fh = new IO::File ">$fn" or return "cannot open output $fn ($!)";
-	if ($ifh && $fh) {
-		my $key = 0;
-		my $val = undef;
-		my $action;
-		my $t = scalar localtime;
-		print $fh export_preamble();
+	# The result is built in a separate file. The current file and its older
+	# copies are only touched once the recovery has produced a usable result.
+	return "cannot open input $filename" unless -f $filename && -r _;
+	open(my $ifh, '-|', 'strings', $filename) or return "cannot open input $filename ($!)";
 
-		my $call;
+	my $stage = "$fn.recover";
+	my $werr = DXUtil::write_file_atomic($stage, sub {
+		my $fh = shift;
+		print $fh export_preamble() or die "cannot write: $!";
+
 		my $l;
-
 		my $last = '';
-		while (defined ($l = $ifh->getline)) {
+		while (defined ($l = <$ifh>)) {
 			next unless  $l =~ /^{"call":"[-\d\w\/]+"/;
 			dbg("recover: record length=" . length($l));
 			$l =~ s/[^}]+$//;
@@ -1854,16 +1968,41 @@ sub recover
 					++$total;
 				} else {
 					next if $data eq $last;
-					print $fh  "$v->{call}\t$l\n";
+					print $fh  "$v->{call}\t$l\n" or die "cannot write: $!";
 					++$count;
 					++$total;
 					$last = $l;
 				}
 			}
 		}
+		close($ifh) or die "cannot read $filename (strings failed)\n";
+		die "no user records found in $filename\n" unless $count;
+	});
+	if (defined $werr) {
+		unlink $stage;
+		chomp $werr;
+		LogDbg('dxuser', "recover: $werr; $fn not changed");
+		return "recover failed: $werr; $fn not changed";
 	}
-	$fh->close;
-	$ifh->close;
+
+	# keep the previous generations; $fn exists until it is replaced
+	if (-e $fn) {
+		chmod((stat _)[2] & 07777, $stage);
+		move "$fn.oooo", "$fn.ooooo" if -e "$fn.oooo";
+		move "$fn.ooo", "$fn.oooo" if -e "$fn.ooo";
+		move "$fn.oo", "$fn.ooo" if -e "$fn.oo";
+		move "$fn.o", "$fn.oo" if -e "$fn.o";
+		unless (link($fn, "$fn.o") || copy($fn, "$fn.o")) {
+			my $err = "cannot keep a copy of $fn ($!)";
+			unlink $stage;
+			return "recover failed: $err; $fn not changed";
+		}
+	}
+	unless (rename $stage, $fn) {
+		my $err = "cannot replace $fn ($!)";
+		unlink $stage;
+		return "recover failed: $err; $fn not changed";
+	}
 
 	my $diff = _diffms($ta);
 	my $s = qq{Recovered users to $fn - $count Users, $errs errors $total possible records read in $diff mS ('sh/log recover' for details)};
@@ -1877,8 +2016,8 @@ sub finish
 	if ($dbh) {
 		unless ($dbh->{AutoCommit}) {
 			my $r = $dbh->commit;
-			unless ($r == 1) {
-				LogDbg("SQL ERROR commit: \$r = $r, error'");
+			unless (defined $r && $r == 1) {
+				LogDbg('dxuser', "SQL ERROR commit: \$r = " . (defined $r ? $r : 'undef'));
 			}
 		}
 		undef $putsth;
@@ -1895,7 +2034,7 @@ sub finish
 
 sub END
 {
-	if ($dbm) {
+	if ($dbm || $dbh) {
 		print "DXUser Ended\n" unless $readonly;
 		finish();
 	}

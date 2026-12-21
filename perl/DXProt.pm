@@ -38,6 +38,7 @@ use DXHealth;
 
 use Time::HiRes qw(gettimeofday tv_interval);
 use DXSubprocess;
+use Storable ();
 
 use strict;
 
@@ -87,7 +88,7 @@ $pc92_keepalive_period = 1*60*60;	# frequency of PC92 K (keepalive) records
 $pc92_find_timeout = 30;		# maximum time to wait for a reply
 $pc92_ad_enabled = 1;			# send pc92 A & D records.
 $pc92c_ipaddr_enable = 1;		# add the local ip address info to each callsign in a PC92 C
-our $disable_set_external_ip = 0;	# set this if set/external_ip causes you problems
+our $disable_set_external_ip //= 0;	# set this if set/external_ip causes you problems (Local or DXVars)
 
 
 @checklist =
@@ -242,8 +243,10 @@ sub update_pc92_keepalive
 sub init
 {
 	my $fn = localdata("hop_table.pl");
-	do $fn if -e $fn;
-	confess $@ if $@;
+	if (-e $fn) {
+		my $err = _read_hop_table($fn);
+		confess $err if defined $err;
+	}
 
 	my $user = DXUser::get($main::mycall);
 	die "User $main::mycall not setup or disappeared RTFM" unless $user;
@@ -260,13 +263,14 @@ sub init
 	$main::me->{version} = $main::version;
 	$main::me->{build} = $main::build;
 	$main::me->{do_pc9x} = 1;
-	$main::me->{hostname} = $main::clusteraddr;
+	require DXPublicIP;
+	DXPublicIP::sync_consumers();
 		
 	$main::me->update_pc92_next($pc92_short_update_period);
 	$main::me->update_pc92_keepalive;
 
-	# Public IP discovery runs asynchronously after startup script processing.
-	# The configured address remains the fallback if external providers fail.
+	# Startup discovery may precede this channel; its public address is now
+	# synchronised independently of the internal listener address.
 }
 
 #
@@ -638,8 +642,7 @@ sub send_prot_line
 
 
 	if ($hops) {
-		$routeit = $line;
-		$routeit =~ s/\^H\d+\^\~$/\^H$hops\^\~/;
+		$routeit = _limit_hops($line, $hops);
 	} else {
 		$routeit = adjust_hops($self, $line);  # adjust its hop count by node name
 		return unless $routeit;
@@ -689,7 +692,7 @@ sub wwv
 	my ($filter, $hops);
 
 	if ($self->{wwvfilter}) {
-		($filter, $hops) = $self->{wwvfilter}->it(@_[7..$#_]);
+		($filter, $hops) = $self->{wwvfilter}->it(@_[6..$#_]);
 		return unless $filter;
 	}
 	return send_prot_line($self, $filter, $hops, $isolate, $line)
@@ -741,6 +744,9 @@ sub send_announce
 	my @dxchan = DXChannel::get_all();
 	my $dxchan;
 	my $target = $_[6];
+	# PC93 passes a seventh argument (the target above); filters and channels
+	# expect exactly the six announce fields
+	splice @_, 6 if @_ > 6;
 	my $to = 'To ';
 	my $text = unpad($_[2]);
 	my $from = $_[0];
@@ -1131,6 +1137,16 @@ sub route
 	}
 }
 
+# apply the hop limit of a filter to a line ending in ^Hnn^ or ^Hnn^~.
+# It can only reduce the number of hops already on the line.
+sub _limit_hops
+{
+	my ($s, $limit) = @_;
+	return $s unless $limit =~ /^\d+$/;		# before using $1 and $2
+	$s =~ s/\^H(\d+)(\^?\~?)$/'^H' . ($limit < $1 ? $limit : $1) . $2/e;
+	return $s;
+}
+
 #
 # obtain the hops from the list for this callsign and pc no
 #
@@ -1177,13 +1193,41 @@ sub adjust_hops
 #
 # load hop tables
 #
+sub _read_hop_table
+{
+	my $fn = shift;
+	my ($default, $types, $nodes);
+	my $ok = eval {
+		local $DXProt::def_hopcount = $DXProt::def_hopcount;
+		local %DXProt::hopcount = %{Storable::dclone(\%DXProt::hopcount)};
+		local %nodehops = %{Storable::dclone(\%nodehops)};
+		die "Cannot read $fn: not a regular file\n" unless -f $fn;
+		local $! = 0;
+		my $r = do $fn;
+		die $@ if $@;
+		die "Cannot read $fn: $!\n" if !defined $r && $!;
+		($default, $types, $nodes) = ($DXProt::def_hopcount, {%DXProt::hopcount}, {%nodehops});
+		1;
+	};
+	return $@ unless $ok;
+	$DXProt::def_hopcount = $default;
+	%DXProt::hopcount = %$types;
+	%nodehops = %$nodes;
+	return undef;
+}
+
 sub load_hops
 {
 	my $self = shift;
-	return $self->msg('lh1') unless -e "$main::data/hop_table.pl";
-	do "$main::data/hop_table.pl";
-	return $@ if $@;
-	return ();
+	my $local = "$main::local_data/hop_table.pl";
+	my $system = "$main::data/hop_table.pl";
+	# Same precedence as localdata() at startup, without copying files
+	# during a live reload.
+	my $fn = $local;
+	$fn = $system if -e $system && (!-e $local || (stat($system))[9] > (stat($local))[9]);
+	return $self->msg('lh1') unless -e $fn;
+	my $err = _read_hop_table($fn);
+	return defined $err ? ($err) : ();
 }
 
 sub process_rcmd
@@ -1318,8 +1362,8 @@ sub spawn_cmd
 #			 $args,
 			 sub {
 				 my ($fc, $err, @res) = @_; 
-				 my $self = DXChannel::get($call);
-				 return unless $self;
+				 my $current = DXChannel::get($call);
+				 return unless $current && $current == $self;
 
 				 if ($err) {
 					 my $s = "DXCommand::spawn_cmd: call $call error $err";
@@ -1408,7 +1452,7 @@ sub disconnect
 	}
 
 	# get rid of any PC16/17/19
-	eph_del_regex("^PC1[679]*$call");
+	eph_del_link_ephemera($call);
 
 	# do routing stuff, remove me from routing table
 	my $node = Route::Node::get($call);
@@ -1420,7 +1464,7 @@ sub disconnect
 	$mref->stop_msg($call) if $mref;
 
 	# remove outstanding pings
-	delete $pings{$call};
+	delete $DXXml::Ping::pings{$call};	# the outstanding pings are kept there
 
 	# I was the last node visited
     $self->user->node($main::mycall);
@@ -1479,7 +1523,7 @@ sub talk
 {
 	my ($self, $from, $to, $via, $line, $origin) = @_;
 
-	my $ipaddr = alias_localhost($main::me->hostname || '127.0.0.1');
+	my $ipaddr = DXPublicIP::public_address();
 	if ($self->{do_pc9x}) {
 		$self->send(pc93($to, $from, $via, $line, undef, $ipaddr));
 	} else {
@@ -1530,8 +1574,7 @@ sub send_route
 	if (@rin) {
 		foreach my $line (&$generate(@rin, @_)) {
 			if ($hops) {
-				$routeit = $line;
-				$routeit =~ s/\^H\d+\^\~$/\^H$hops\^\~/;
+				$routeit = _limit_hops($line, $hops);
 			} else {
 				$routeit = adjust_hops($self, $line);  # adjust its hop count by node name
 				next unless $routeit;
@@ -1773,6 +1816,15 @@ sub eph_del_regex
 	}
 }
 
+
+# forget the PC16/17/19 that name this node, so that they are accepted again
+# if the link comes back. The call must fill a whole field.
+sub eph_del_link_ephemera
+{
+	my $call = quotemeta shift;
+	eph_del_regex("^PC1(?:6\\^$call\\^|7\\^[^^]*\\^$call(?:\\^|\$)|9\\^(?:[^^]*\\^)*?$call(?:\\^|\$))");
+}
+
 sub eph_clean
 {
 	my ($key, $val);
@@ -1853,7 +1905,7 @@ sub import_chat
 				$via = '*' if $target eq 'ALL' || $target eq 'SYSOP';
 				Log('ann', $target, $main::mycall, $text);
 				AnnTalk::add_anncache('ann', $target, $main::mycall, $text);
-				my $ipaddr = alias_localhost($main::me->hostname || '127.0.0.1');
+				my $ipaddr = DXPublicIP::public_address();
 				$main::me->normal(DXProt::pc93($target, $main::mycall, $via, $text, undef, $ipaddr));
 			} else {
 				DXCommandmode::send_chats($main::me, $target, $text);

@@ -25,6 +25,8 @@ use IO::Socket;
 use Net::hostent;
 
 use Carp;
+use Errno qw(EINTR);
+use POSIX qw(WNOHANG);
 
 sub new
 {
@@ -107,11 +109,17 @@ sub run {
 	$SIG{CHLD} = \&reaper;
 	$self->{parent} = 1;
 	
-	while ($client = $server->accept()) {
+	while (1) {
+		$! = 0;
+		unless ($client = $server->accept()) {
+			next if $! == EINTR;	# interrupted by a child ending
+			last;
+		}
 		$client->autoflush(1);
 		my $hostinfo = gethostbyaddr($client->peeraddr);
-		my $hostname = $hostinfo->name;
 		my $ipaddr = $client->peerhost;
+		# no reverse (PTR) record: gethostbyaddr gives undef, so use the address
+		my $hostname = $hostinfo ? $hostinfo->name : $ipaddr;
 		unless ($self->{quiet}) {
 			printf ("[Connect from %s %s]\n", $hostname, $ipaddr);
 		}
@@ -157,8 +165,9 @@ sub run {
 }
 
 sub reaper {
-	my $child;
-	$child = wait;
+	local ($!, $?);
+	# one signal may stand for several children
+	1 while waitpid(-1, WNOHANG) > 0;
 	$SIG{CHLD} = \&reaper;  # still loathe sysV
 }
 

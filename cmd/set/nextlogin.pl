@@ -9,12 +9,18 @@ sub mod_existing
 	my $self = shift;
 	my $ref  = shift;
 	my $secs = shift;
+	my $failed = shift;
+	my %previous = %$ref;
 	if ($secs) {
 		$ref->nextlogin($secs+$main::systime);
 	} else {
 		delete $ref->{nextlogin};
 	}
-	$ref->put();
+	unless (eval { $ref->put() }) {
+		%$ref = %previous;
+		$$failed++ if $failed;
+		return $self->msg('e2', 'Unable to save ' . $ref->call);
+	}
 	return $self->msg("nextlogin", $ref->call, cldatetime($ref->nextlogin));
 }
 
@@ -55,13 +61,19 @@ sub handle
 			# if this is a new call, just create it.
 			$ref = DXUser::get_current($call);
 			if ($ref) {
-				push @out, mod_existing($self, $ref, $secs); # lock the base call
+				my $base = $ref;	# $ref is reused for the SSIDs below
+				my $failed = 0;
+				push @out, mod_existing($self, $ref, $secs, \$failed); # lock the base call
 				foreach my $ssid (1..99) {
 					$ref = DXUser::get_current("$call-$ssid");
 					#						push @out, "try $call-$ssid" . ($ref ? " found" : "");
-					push @out, mod_existing($self,  $ref, $secs)  if $ref;
+					push @out, mod_existing($self,  $ref, $secs, \$failed)  if $ref;
 				}
-				Log('DXCommand', $self->call . "$call nextlogin set  to $secs (" . cldatetime($ref->nextlogin) .")" );
+				if ($failed) {
+					Log('DXCommand', $self->call . " set/nextlogin $call incomplete, $failed record(s) not saved");
+				} else {
+					Log('DXCommand', $self->call . "$call nextlogin set  to $secs (" . cldatetime($base->nextlogin) .")" );
+				}
 			}
 		}
 	}

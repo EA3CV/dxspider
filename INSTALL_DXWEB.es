@@ -445,7 +445,9 @@ protección, obténgalas en Cloudflare; necesita acceso a su cuenta.
      autorizado. Si son distintos, incluya ambos cuando se permita.
   5. Para pruebas con túnel SSH y http://localhost:17380 y :17381,
      compruebe que localhost está autorizado en Turnstile. 127.0.0.1
-     no equivale al hostname localhost.
+     no equivale al hostname localhost. Autorizar uno no autoriza el
+     otro. Cloudflare recomienda no autorizar dominios locales en las
+     claves de producción; use una configuración de laboratorio separada.
   6. Copie Site Key (pública, navegador) y Secret Key (privada, servidor).
   7. No incluya Secret Key en capturas, tickets, repositorios, registros,
      archivos públicos ni comandos que permanezcan en el historial.
@@ -517,6 +519,14 @@ hostname autorizado y errores de inicialización. Si la clave es incorrecta,
 no eluda el control; revise configuración y registros. HTTP 200 o WS 101
 por sí solos no demuestran que funcione la autenticación.
 
+Error 110200 (Domain not authorized): compruebe primero el hostname
+EXACTO en la barra de direcciones de ambas webs. En laboratorio se ha
+observado que localhost funciona y 127.0.0.1 falla con la misma clave.
+Use el hostname autorizado; no desactive Turnstile ni cambie claves,
+proxies o código para corregir una URL incorrecta. El ID de rayo no
+sustituye la comprobación del hostname. Referencia oficial:
+  https://developers.cloudflare.com/turnstile/troubleshooting/client-side-errors/error-codes/
+
 6. COMPROBACIONES Y PRUEBAS DE SEGURIDAD
 ----------------------------------------
 En el menú elija 1/2/3 y Service status. Compruebe además:
@@ -529,7 +539,7 @@ En el menú elija 1/2/3 y Service status. Compruebe además:
 En HTTP directo (puertos predeterminados; sustituya por los configurados):
 
   curl -f http://127.0.0.1:7380/software-version.json
-  curl -f http://127.0.0.1:7381/software-versions.json
+  curl -f http://127.0.0.1:7381/admin-version.json
 
 Con Nginx, compruebe nginx -t y las URL públicas. Pruebe login, registro,
 WebSocket, spots, supervisión y permisos.
@@ -580,10 +590,22 @@ correctamente, no es necesario arrancarla otra vez.
 6.2. PRUEBAS DESDE EL NAVEGADOR
 --------------------------------
 HTTP directo con navegador en el propio servidor:
-  DXWeb:       http://127.0.0.1:7380/
-  DXWeb Admin: http://127.0.0.1:7381/
-También puede usar localhost. Desde otro equipo de la LAN, sustituya
-127.0.0.1 por la IP real DEL SERVIDOR DXSpider, no la del equipo usuario.
+  DXWeb:       http://localhost:7380/
+  DXWeb Admin: http://localhost:7381/
+Con Turnstile habilitado, use localhost solo si está autorizado en el
+widget de laboratorio. 127.0.0.1 no es un sustituto equivalente para
+Turnstile. Desde otro equipo de la LAN, use el hostname autorizado que
+resuelva a la IP real DEL SERVIDOR DXSpider, no la del equipo usuario.
+
+Acceso mediante túnel SSH (ejemplo, desde el equipo del navegador):
+  ssh -N -o ExitOnForwardFailure=yes -L 17380:127.0.0.1:7380 -L 17381:127.0.0.1:7381 usuario@servidor
+  DXWeb:       http://localhost:17380/
+  DXWeb Admin: http://localhost:17381/
+El 127.0.0.1 de -L identifica el destino TCP visto desde el servidor SSH;
+no determina el hostname que Turnstile recibe del navegador. Los puertos
+locales son ilustrativos. No cambie el destino TCP para resolver 110200.
+Si localhost no está autorizado, use un hostname autorizado apropiado
+para ese entorno; no debilite las protecciones de producción.
 Ejemplo con IP ilustrativa (sustituya por la real):
   http://192.168.1.100:7380/
   http://192.168.1.100:7381/
@@ -600,9 +622,38 @@ hostname y puertos públicos del menú. No omita puerto salvo si es el
 estándar del esquema (80/443). Desde otro equipo, localhost se refiere
 a ESE equipo, no al servidor. No use 7480/7481 desde Internet.
 
+6.2.1. TERMINAL LINUX DE DXWEB ADMIN
+------------------------------------
+ATENCIÓN: con HTTP directo, la sesión de Admin, la contraseña SSH y todo
+lo que se escribe en el terminal viajan SIN CIFRAR por la red. Fuera de un
+entorno aislado, use el terminal solo con HTTPS (o a través de un túnel
+SSH como el anterior).
+
+El terminal exige una sesión SYSOP (priv 9) y abre SSH contra localhost
+solo con contraseña. Puede elegirse cualquier cuenta Unix; el sshd local
+decide si la admite (root según PermitRootLogin). Para restringirlo, en
+dxweb-admin/config.pl:
+  our @terminal_allowed_users = ('cuenta1', 'cuenta2');
+  our @terminal_allowed_ports = (22);
+
+Reparto: Admin autoriza el terminal y establece la conexión, el cliente
+SSH pide la contraseña y el servidor SSH autentica. Admin no lee hashes ni
+captura, interpreta o guarda contraseñas.
+
+REQUISITO OBLIGATORIO: el sshd de destino debe exigir contraseña no vacía
+y no admitir accesos sin credenciales (PasswordAuthentication yes,
+PermitEmptyPasswords no). El cliente SSH no puede imponerlo. Compruébelo
+antes de usar el terminal, sin que ningún instalador modifique sshd:
+  sudo sshd -T -C user=CUENTA,host=localhost,addr=127.0.0.1 | grep -Ei \
+    'passwordauthentication|permitemptypasswords|authenticationmethods'
+Repítalo con addr=::1. Si no puede acreditarlo, no dé el terminal por
+validado.
+
 6.3. PRUEBAS CON CURL
 ----------------------
-Ejecute primero en el servidor (HTTP directo, puertos habituales):
+Ejecute primero en el servidor (HTTP directo, puertos habituales).
+127.0.0.1 es válido para estas comprobaciones HTTP de transporte; curl
+no ejecuta el widget JavaScript ni verifica el CAPTCHA en el navegador:
 
   curl --max-time 10 -sS -o /dev/null -w 'DXWeb: %{http_code}\n' http://127.0.0.1:7380/
   curl --max-time 10 -sS -o /dev/null -w 'Admin: %{http_code}\n' http://127.0.0.1:7381/
@@ -614,7 +665,9 @@ de que la aplicación admita HEAD:
 Compruebe rutas JSON de versión:
   curl --max-time 10 -fsS http://127.0.0.1:7380/software-version.json
   curl --max-time 10 -fsS http://127.0.0.1:7381/admin-version.json
-  curl --max-time 10 -fsS http://127.0.0.1:7381/software-versions.json
+
+Las versiones conjuntas de DXWeb y Admin solo se muestran dentro de una
+sesión de Admin.
 Con Nginx, primero compruebe el backend desde el servidor:
   curl --max-time 10 -fsS http://127.0.0.1:7480/software-version.json
   curl --max-time 10 -fsS http://127.0.0.1:7481/admin-version.json

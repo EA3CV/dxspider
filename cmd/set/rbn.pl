@@ -34,12 +34,18 @@ foreach $call (@args) {
 		$create = !$user;
 		$user = DXUser->new($call) if $create;
 		if ($user) {
+			my %previous = %$user;
 			$user->sort('N');
 			$user->homenode($main::mycall);
 			$user->lockout(0);
 			$user->priv(0) unless $user->priv;
-			$user->put();
-			push @out, $self->msg($create ? 'nodenc' : 'noden', $call);
+			if (eval { $user->put }) {
+				push @out, $self->msg($create ? 'nodenc' : 'noden', $call);
+			} else {
+				%$user = %previous;
+				my $note = $create ? ' (a new record was created without the change)' : '';
+				push @out, $self->msg('e2', "Unable to save $call$note");
+			}
 		} else {
 			push @out, $self->msg('e3', "Set RBN", $call);
 		}

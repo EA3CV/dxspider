@@ -17,6 +17,7 @@ if ($calls[0] =~ /^user/i ) {
 } elsif (lc $calls[0] eq 'all') {
 	@calls = grep {$_ ne $main::mycall && $_ ne $self->call} DXChannel::get_all_node_calls(), DXChannel::get_all_user_calls();
 }
+my $denied;
 foreach $call (@calls) {
 	$call = uc $call;
 	next if $call eq $main::mycall;
@@ -25,7 +26,12 @@ foreach $call (@calls) {
 		if ($dxchan->is_node) {
 #			$dxchan->send_pc39($self->msg('disc1', $self->call));
 		} else {
-			return (1, $self->msg('e5')) if $self->priv < 8;
+			if ($self->priv < 8) {
+				# report the refusal once and go on: nodes already
+				# disconnected must still be reported
+				push @out, $self->msg('e5') unless $denied++;
+				next;
+			}
 			$dxchan->send_now('D', $self->msg('disc1', $self->call));
 		} 
 		$dxchan->disconnect;

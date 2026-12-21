@@ -82,31 +82,64 @@ BEGIN {
 	$localcmd = "$root/local_cmd";
 	$userfn = "$data/users";
 
-	# try to create and lock a lockfile (this isn't atomic but
-	# should do for now
+	# Check for another running cluster and record our pid as one operation.
+	# The flock is only held while doing that, so subprocesses never inherit it
+	# and other programs use the file exactly as before.
 	$lockfn = "$root/local_data/cluster.lck";       # lock file name
-	if (-w $lockfn) {
-		open(CLLOCK, "$lockfn") or die "Can't open Lockfile ($lockfn) $!";
-		my $pid = <CLLOCK>;
+	{
+		require Fcntl;
+		require Errno;
+		my $lfh;
+		for (1..10) {
+			open($lfh, '+>>', $lockfn) or die "Can't open Lockfile ($lockfn) $!";
+			flock($lfh, Fcntl::LOCK_EX()) or die "Can't lock Lockfile ($lockfn) $!";
+			my @held = stat($lfh);
+			my @named = stat($lockfn);
+			last if @named && $held[0] == $named[0] && $held[1] == $named[1];
+			close $lfh;			# removed while we were waiting for it
+			undef $lfh;
+		}
+		die "Can't obtain Lockfile ($lockfn)\n" unless $lfh;
+		seek($lfh, 0, 0);
+		my $pid = <$lfh>;
 		if ($pid) {
 			chomp $pid;
 			if (kill 0, $pid) {
 				warn "Lockfile ($lockfn) and process $pid exist, another cluster running?\n";
 				exit 1;
+			} elsif ($! == Errno::EPERM()) {
+				# it exists but belongs to someone else: never take over its data
+				warn "Sysop: no permission to check process $pid in lockfile ($lockfn); the lockfile is kept.\n",
+					"If no cluster is using this data, remove the lockfile and start again.\n";
+				exit 1;
 			}
 		}
-		unlink $lockfn;
-		close CLLOCK;
+		truncate($lfh, 0) or die "Can't truncate Lockfile ($lockfn) $!";
+		print $lfh "$$\n";
+		close $lfh or die "Can't write Lockfile ($lockfn) $!";
 	}
-	open(CLLOCK, ">$lockfn") or die "Can't open Lockfile ($lockfn) $!";
-	print CLLOCK "$$\n";
-	close CLLOCK;
 
 	$is_win = ($^O =~ /^MS/ || $^O =~ /^OS-2/) ? 1 : 0; # is it Windows?
 	$systime = time;
 
 	# copy across initial data files to data in "update mode" preserving mod times
-	system('cp -up /spider/initial_data/* /spider/data') unless $is_win;
+	unless ($is_win) {
+		my $initial = "$root/initial_data";
+		if (!-d $data) {
+			print STDERR "Initial data copy: destination directory $data is missing\n";
+		} elsif (opendir(my $dh, $initial)) {
+			my @source = map { "$initial/$_" } sort grep { !/^\./ } readdir $dh;
+			closedir $dh;
+			if (@source) {
+				my $status = system('cp', '-up', '--', @source, $data);
+				print STDERR "Initial data copy failed ($status): $initial -> $data\n" if $status != 0;
+			} else {
+				print STDERR "Initial data copy: no entries in $initial\n";
+			}
+		} else {
+			print STDERR "Initial data copy: cannot open $initial: $!\n";
+		}
+	}
 }
 
 
@@ -221,6 +254,7 @@ $idle_interval = 0.500;	        # the wait between invocations of the main idle 
 $log_flush_interval = 2;		# interval to wait between log flushes
 
 our $ending = 0;					# signal that we are ending;
+our $exit_status = 0;				# status that cease() exits with
 our $broadcast_debug;			# allow broadcasting of debug info down "enhanced" user connections
 our $clssecs;					# the amount of cpu time the DXSpider process have consumed
 our $cldsecs;					# the amount of cpu time any child processes have consumed
@@ -500,7 +534,7 @@ sub new_channel
 			} elsif ($nextlogin > $systime) {
 				my $l = $nextlogin - $systime;
 				$l = ($tmlgeometric ? $l * 2 : $l) +$tmladd +$tmlinterval;
-				$user->{nextlogin} = $firstconn + $l + $tmlinterval;
+				$user->{nextlogin} = $systime + $l + $tmlinterval;
 				if ($l > $tmlmaxdelay) {
 					$l = $tmlmaxdelay;
 					$user->{nextlogin} = $user->{nextloginatmax} = $l + $systime;
@@ -557,7 +591,7 @@ sub new_channel
 		$dxchan = DXChannel::get($call);
 		my $newcall = $call;
 		if ($dxchan) {
-			my $existing_host = $dxchan->conn->peerhost;
+			my $existing_host = (ref $dxchan->conn ? $dxchan->conn->peerhost : "") || "local";
 			my $new_host = $conn->peerhost;
 			if ($user && $user->is_node) {
 				already_conn($conn, $call, DXM::msg($lang, 'conother', $call, $main::mycall));
@@ -565,7 +599,8 @@ sub new_channel
 			}
 			if (!$takeover && $allowmultiple && $user->is_user) {
 				# determine whether we are a candidate, have we flip-flopped frequently enough?
-				my @lastconns = @{$user->connlist} if $user->connlist;
+				my @lastconns;
+				@lastconns = @{$user->connlist} if $user->connlist;
 				my $allow = 0;
 				if (@lastconns >= $DXUser::maxconnlist) {
 					$allow = $lastconns[-1]->[0] - $lastconns[0]->[0] < $min_reconnection_rate;
@@ -694,6 +729,12 @@ sub clear_tml_stuff
 		my $t = $tmlinplay{$call};
 		my $user = DXUser::get_current($call);
 		if ($t > 0 && $t < $systime) {
+			unless ($user) {
+				# the user record has gone: drop the obsolete entry (debug only, once)
+				dbg("clear_tml_stuff: $call has no user record, entry removed") if isdbg('chan');
+				delete $tmlinplay{$call};
+				next;
+			}
 			my $nextpossible = $systime + $tmlinterval + 1; 
 			LogDbg('*', sprintf("clear_tml_stuff: $call with nextlogin at %s cleared at %s next possible at %s", htime($user->nextlogin), htime($systime), htime($nextpossible)) );
 			$user->{nextlogin} = 0;
@@ -787,7 +828,7 @@ sub cease
 	Logclose();
 
 	unlink $lockfn;
-	exit 0;
+	exit($exit_status || 0);
 }
 
 # the reaper of children
@@ -993,7 +1034,7 @@ sub setup_start
 	Route::read_cache() if $save_route_cache;
 	
 	# Resolve the public address before any listener or routing announcement.
-	# A failed HTTPS lookup retains the configured public address.
+	# A failed HTTPS lookup leaves the public address unknown.
 	require DXPublicIP;
 	DXPublicIP::init_startup() unless $DXProt::disable_set_external_ip;
 
@@ -1061,7 +1102,7 @@ sub setup_start
 	$routeroot->build($main::build);
 	$routeroot->do_pc9x(1);
 	$routeroot->via_pc92(1);
-	$routeroot->ip(DXPublicIP::normalize($clusteraddr));
+	DXPublicIP::sync_consumers();
 
 	# make sure that there is a routing OUTPUT node default file
 	#unless (Filter::read_in('route', 'node_default', 0)) {
@@ -1069,15 +1110,15 @@ sub setup_start
 	#	$Route::filterdef->cmd($main::me, 'route', 'accept', "node_default call $mycall" );
 	#}
 
-	# initial the Spot stuff
-	dbg("Starting DX Spot system");
-	Spot->init();
-
 	# try to load the spot database if present
 	if (DXSql::init($dsn)) {
 		$dbh = DXSql->new($dsn);
 		$dbh = $dbh->connect($dsn, $dbuser, $dbpass) if $dbh;
 	}
+
+	# initial the Spot stuff, which uses the database opened above
+	dbg("Starting DX Spot system");
+	Spot->init();
 
 
 	# read in any existing message headers and clean out old crap
@@ -1098,7 +1139,12 @@ sub setup_start
 
 	# starting local stuff
 	dbg("Starting DXQsl system");
-	QSL::init(1);
+	# a QSL database that cannot be opened must not stop the node
+	unless (eval { QSL::init(1); 1 }) {
+		my $err = $@ || 'unknown error';
+		chomp $err;
+		LogDbg('err', "QSL system disabled, the node continues without it: $err");
+	}
 
 	# load bad words
 	{
@@ -1177,6 +1223,7 @@ sub per_sec
 	DXUser::process();
 	AGWMsg::process();
 	DXCron::process();			# do cron jobs
+	DXPublicIP::poll();			# bounded asynchronous public IP refresh/retry
 	RBN::process();
 
 	DXTimer::handler();
@@ -1251,7 +1298,11 @@ cease(0);
 
 sub END
 {
+	# keep the status of an abnormal exit (confess, croak or die); $? has to be
+	# read before cease() does anything else
+	my $status = $?;
 	unless ($ceasing) {
+		$exit_status = $status if $status;
 		print "DXSpider Ending\n";
 		cease();
 	}

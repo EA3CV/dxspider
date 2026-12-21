@@ -12,10 +12,10 @@ my $l;
 my $n_offset;
 my @list;
 
-while ($f = shift @f){
-        if(!$n_offset){
+while (defined($f = shift @f)){
+        if(!defined $n_offset){
                 ($n_offset) = $f =~ /^([-+]?\d+)$/;
-                next if $n_offset;
+                next if defined $n_offset;
         }
         push @list, $f;
 }
@@ -34,7 +34,8 @@ my @in;
 if (@list) {
 	foreach $l (@list) {
 		my $user = DXUser::get_current(uc $l);
-		if ($user && $user->lat && $user->long) {
+		if ($user && defined($user->lat) && length($user->lat)
+            && defined($user->long) && length($user->long)) {
 			push @in, [$user->qth, $user->lat, -$user->long, uc $l ];
 		} else {
 			# prefixes --->
@@ -50,7 +51,8 @@ if (@list) {
 		}
 	}
 } else {
-	if ($self->user->lat && $self->user->long) {
+	if (defined($self->user->lat) && length($self->user->lat)
+            && defined($self->user->long) && length($self->user->long)) {
 		push @in, [$self->user->qth, $self->user->lat, -$self->user->long, $self->call ];
 	} else {
 		push @in, [$main::myqth, $main::mylatitude, -$main::mylongitude, $main::mycall ];

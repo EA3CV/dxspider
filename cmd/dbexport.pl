@@ -14,16 +14,27 @@ my @out;
 my $db = DXDb::getdesc($name);
 return (1, $self->msg('db3', $name)) unless $db;
 return (1, $self->msg('db1', $db->remote )) if $db->remote;
-my $of = IO::File->new(">$fn") or return(1, $self->msg('e30', $fn));
-
-$db->open;						# make sure we are open
-my ($r, $k, $v, $flg, $count);
-for ($flg = R_FIRST; !$db->{db}->seq($k, $v, $flg); $flg = R_NEXT) {
-	$of->print("$k\n$v\&\&\n");
-	++$count;
-}
-$of->close;
-return(0, $self->msg("db13", $count, $name, $fn));
+my $handle = eval { $db->open };
+return (1, "Cannot open database $name") unless $handle;
+my $count = 0;
+my $error = DXUtil::write_file_atomic($fn, sub {
+	my $of = shift;
+	my ($k, $v);
+	my $flg = DB_File::R_FIRST();
+	while (1) {
+		my $status = $handle->seq($k, $v, $flg);
+		last if defined($status) && $status == 1;
+		die "Cannot read database $name: $!" unless defined($status) && $status == 0;
+		# The legacy text format requires a separate terminator line.
+		die "Cannot export record $k: value has no final newline"
+			unless defined($v) && $v =~ /\n\z/;
+		$of->print("$k\n$v\&\&\n") or die "Cannot write export $fn: $!";
+		++$count;
+		$flg = DB_File::R_NEXT();
+	}
+});
+return (1, $error) if defined $error;
+return (1, $self->msg("db13", $count, $name, $fn));
 
 
 

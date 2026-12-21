@@ -19,8 +19,8 @@ sub handle
 	my @out;
 
 	if ($line) {
-		$line =~ s/[^\w\-\/]+//g;
-		$line = uc"\Q$line";
+		$line =~ s/[^\w\-\/\s]+//g;    # keep the spaces between callsigns
+		$line = uc $line;
 	}
 
 	if ($self->{_nospawn} || $main::is_win == 1 ||  DXUser::using_database()) {
@@ -42,7 +42,7 @@ sub generate
 #	dbg("set/register line: $line");
 
 	my %call = ();
-	$call{$_} = 1 for split /\s+/, $line;
+	$call{$_} = 1 for split ' ', $line;
 	delete $call{'ALL'};
 
 	my ($action, $count, $key, $data) = (0,0,0,0);

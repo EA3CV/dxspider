@@ -30,6 +30,11 @@ use Data::Dumper;
 use File::Copy qw(copy);
 use File::Basename qw(dirname);
 use File::Path qw(make_path);
+use Hash::Util::FieldHash qw(fieldhash);
+# Only actual source records live in a managed list's public hash. Keep the
+# historical base-call matching index as private, non-record metadata. The
+# field hash is tied to object lifetime and is never serialized by put().
+fieldhash my %family_index;
 
 sub new
 {
@@ -47,6 +52,7 @@ sub new
         return $self;
     }
     my $self = bless {name => $name}, $pkg;
+    $family_index{$self} = {};
     return $self unless defined($main::local_data) && length($main::local_data);
     my $migrated = eval { localdata_mv($name); 1 };
     _badlist_log("migration failed for $name: $@") unless $migrated;
@@ -61,9 +67,9 @@ sub new
         my $obj;
         my $loaded = eval { $obj = _list_read($path, !$migrated && defined($main::data) && $path eq "$main::data/$name", 1); 1 };
         unless ($loaded) { _badlist_log("source skipped $path: $@"); next; }
-        $merged{$_}=$obj->{$_} for grep { $_ ne 'name' } keys %$obj;
+        _list_merge_stamp(\%merged, $_, $obj->{$_}) for grep { $_ ne 'name' } keys %$obj;
     }
-    $self->add($_,$merged{$_}) for sort keys %merged;
+    _list_publish_merged($self,\%merged);
     return $self;
 }
 
@@ -80,8 +86,13 @@ sub add
 	my $t = shift || $main::systime;
 	$self->{$n} = $t;
 
-	# also add the base version if it has some ssid on it
+	# Managed badlists index existing family matches without inserting a
+	# second record. Unrelated DXHash consumers retain their original path.
 	my $nn = basecall($n);
+	if (exists($family_index{$self})) {
+	    $family_index{$self}{$nn}=1 if defined($nn) && length($nn) && $n ne $nn;
+	    return;
+	}
 	$self->{$nn} = $t if defined($nn) && length($nn) && !exists($self->{$nn}) && $n ne $nn;
 }
 
@@ -91,8 +102,16 @@ sub del
 	my $n = uc shift;
 	my $exact = shift;
 	delete $self->{$n};
+	if (exists($family_index{$self})) {
+	    unless ($exact) {
+	        my $nn = basecall($n);
+	        my @ssid = (0..99);
+	        delete $self->{"$nn-$_"} for @ssid;
+	    }
+	    _list_rebuild_family_index($self);
+	    return;
+	}
 	return if $exact;
-
 	my $nn = basecall($n);
 	my @ssid = (0..99);
 	delete $self->{"$nn-$_"} for @ssid;
@@ -105,15 +124,36 @@ sub in
 	my $n = uc shift;
 	my $exact = shift;
 	
-	return 1 if exists $self->{$n};
+	return 1 if exists($self->{$n});
+	my $index=$family_index{$self};
+	return 1 if $index && exists($index->{$n});
 	return 0 if $exact;
 	my $m = basecall($n);
-	return defined($m) && length($m) && exists $self->{$m};
+	return defined($m) && length($m) && (exists($self->{$m}) || (defined($index) && exists($index->{$m})));
 }
 
 # File-backed lists with layered sources. Keep other DXHash lists unchanged.
 sub _is_multifile_list { return $_[0] =~ /\A(?:badnode|baddx|badspotter)\z/; }
 sub _inactive_source { return $_[0] =~ /(?:\.(?:bak|backup|old|disabled|orig|save)(?:\.|$)|\.badlist-backup-|~$)/i; }
+
+# Timestamp metadata only: 0 and 1 are historical unknown-date sentinels.
+# Keep a truthy 1 in the effective hash, as add() historically substitutes
+# the current time for false values. A known date beats an unknown date;
+# for duplicate records keep the newest recorded date (copyhash convention).
+sub _list_merge_stamp
+{
+    my ($map,$key,$stamp) = @_;
+    $stamp = 1 unless defined($stamp) && $stamp > 1;
+    $map->{$key} = $stamp if !exists($map->{$key}) || $stamp > $map->{$key};
+}
+
+# Optional metadata in a comment; older text readers still see just the key.
+sub _list_text_record
+{
+    my ($key,$stamp) = @_;
+    return "$key # dxhash-added: $stamp\n" if defined($stamp) && $stamp > 1;
+    return "$key\n";
+}
 
 sub _list_files
 {
@@ -138,26 +178,233 @@ sub _list_read
     return {name => $name, %$obj};
 }
 
-sub _list_write
+# Read commands without performing recovery writes. Repairs discovered here
+# are staged with the requested edits; startup/reload keep their own path.
+sub _list_snapshot
 {
-    my ($path, $obj) = @_;
-    my ($fh, $tmp) = tempfile('.dxhash-XXXXXX', DIR => $main::local_data, UNLINK => 0);
-    my $ok = eval {
-        my $d = Data::Dumper->new([$obj]);
-        $d->Indent(1); $d->Terse(1); $d->Quotekeys(0);
-        print {$fh} $d->Dumpxs or die "write $tmp: $!";
-        my $mode = -e $path ? ((stat($path))[2] & 07777) : 0664;
-        chmod($mode, $tmp) or die "chmod $tmp: $!";
+    my ($path) = @_;
+    my @st = lstat($path);
+    die "cannot stat $path: $!" unless @st;
+    my %info;
+    my ($obj,$clean,$removed) = _badlist_source($path,'call',1,0,\%info);
+    die "cannot repair symlink $path" if $clean ne $info{raw} && -l $path;
+    my ($name) = basename($path) =~ /^([^.]+)/;
+    return ({ name=>$name, %$obj }, { %info, clean=>$clean, removed=>$removed, stat=>\@st });
+}
+
+sub _list_raw
+{
+    my ($path) = @_;
+    open my $fh,'<',$path or die "open $path: $!";
+    binmode($fh) or die "binmode $path: $!";
+    my $raw='';
+    while (1) {
+        my $n=read($fh,my $buf,65536);
+        die "read $path: $!" unless defined $n;
+        last unless $n;
+        $raw.=$buf;
+    }
+    close($fh) or die "close $path: $!";
+    return $raw;
+}
+
+# Verify original identity, metadata and bytes, or absence of a new source.
+# This detects drift but is not a lock against independent external writers.
+sub _list_check
+{
+    my ($path,$snapshot) = @_;
+    if (!$snapshot) {
+        die "source appeared before write $path" if -e $path || -l $path;
+        return;
+    }
+    die "cannot modify symlink $path" if -l $path;
+    die "not a regular source $path" unless -f $path;
+    my @st=lstat($path);
+    die "source changed before write $path" unless @st;
+    for my $i (0,1,2,4,5,7,9,10) {
+        die "source metadata changed before write $path" if $st[$i] != $snapshot->{stat}[$i];
+    }
+    die "source contents changed before write $path" unless _list_raw($path) eq $snapshot->{raw};
+}
+
+# Preserve untouched lines byte-for-byte; in a changed line remove only
+# selected tokens, retaining other tokens and the inline comment.
+sub _list_edit_text
+{
+    my ($raw,$before,$after) = @_;
+    my %deleted=map { uc($_)=>1 } grep { $_ ne 'name' && !exists $after->{$_} } keys %$before;
+    my @added=sort grep { $_ ne 'name' && !exists $before->{$_} } keys %$after;
+    my @lines;
+    for my $line (split /(?<=\n)/,$raw) {
+        if ($line =~ /^\s*(?:#|$)/) { push @lines,$line; next; }
+        my $body=$line;
+        my $eol=($body =~ s/(\r?\n)\z//) ? $1 : '';
+        my $comment=($body =~ s/([ \t]+#.*)\z//) ? $1 : '';
+        my @tokens=grep { length } split /[ \t]+/,$body;
+        if (!grep { $deleted{uc $_} } @tokens) { push @lines,$line; next; }
+        # Preserve whitespace and spelling of retained tokens. If every
+        # token was removed, keep its comment as a standalone comment.
+        $body =~ s/([^ \t]+)/$deleted{uc $1} ? '' : $1/ge;
+        my $stamp_comment = $comment =~ /\A[ \t]+# dxhash-added: [0-9]{1,18}[ \t]*\z/;
+        if ($body =~ /\S/) {
+            # A marker on a multi-token line did not describe any one key.
+            # Keep it standalone rather than attaching it to a survivor.
+            if ($stamp_comment && @tokens > 1) { push @lines,$body."\n",$comment.$eol; }
+            else { push @lines,$body.$comment.$eol; }
+        }
+        elsif (length $comment && !$stamp_comment) { push @lines,$comment.$eol; }
+    }
+    my $out=join('',@lines);
+    $out.="\n" if @added && length($out) && $out !~ /\n\z/;
+    $out.=join('',map { _list_text_record($_,$after->{$_}) } @added);
+    return $out;
+}
+
+sub _list_stage
+{
+    my ($path,$raw,$snapshot,$template) = @_;
+    my ($fh,$tmp)=tempfile($template || '.badlist-edit-XXXXXX',DIR=>dirname($path),UNLINK=>0);
+    my $ok=eval {
+        binmode($fh) or die "binmode $tmp: $!";
+        print {$fh} $raw or die "write $tmp: $!";
         close($fh) or die "close $tmp: $!";
-        rename($tmp, $path) or die "rename $tmp to $path: $!";
+        if ($snapshot) {
+            my @st=@{$snapshot->{stat}};
+            my @ts=stat($tmp);
+            die "cannot stat $tmp" unless @ts;
+            if ($ts[4] != $st[4] || $ts[5] != $st[5]) {
+                chown($st[4],$st[5],$tmp) or die "chown $tmp: $!";
+            }
+            chmod($st[2] & 07777,$tmp) or die "chmod $tmp: $!";
+        }
         1;
     };
-    if (!$ok) {
-        my $err = $@ || 'unknown error';
-        close $fh if fileno($fh);
-        unlink $tmp;
-        die $err;
+    unless ($ok) { my $err=$@; close($fh) if fileno($fh); unlink($tmp); die $err; }
+    return $tmp;
+}
+
+sub _list_replace
+{
+    my ($tmp,$path)=@_;
+    rename($tmp,$path) or die "rename $tmp to $path: $!";
+}
+
+sub _list_publish
+{
+    my ($self,$paths,$data)=@_;
+    my %merged;
+    for my $path (@$paths) {
+        _list_merge_stamp(\%merged, $_, $data->{$path}{$_}) for grep { $_ ne 'name' } keys %{$data->{$path}};
     }
+    _list_publish_merged($self,\%merged);
+}
+
+# Publish source records and the private matching index from one snapshot.
+# Iteration order and canonical key assignment are the same as the previous
+# add() loop; only the redundant materialized base records are removed.
+sub _list_publish_merged
+{
+    my ($self,$merged) = @_;
+    my %records=(name=>$self->{name});
+    for my $key (sort keys %$merged) {
+        $records{uc($key)}=$merged->{$key} || $main::systime;
+    }
+    %$self=%records;
+    _list_rebuild_family_index($self);
+}
+
+sub _list_rebuild_family_index
+{
+    my ($self)=@_;
+    my %index;
+    for my $key (grep { $_ ne 'name' } keys %$self) {
+        my $base=basecall($key);
+        $index{$base}=1 if defined($base) && length($base) && $key ne $base;
+    }
+    $family_index{$self}=\%index;
+}
+
+sub _list_is_explicit
+{
+    my ($self,$key)=@_;
+    return exists($self->{uc($key)});
+}
+
+# Stage all replacement files and rollback copies before touching any source.
+# On a normal write/rename failure, undo every completed rename in reverse.
+# Multiple renames cannot be crash-atomic; independent writers are not locked.
+sub _list_commit
+{
+    my ($self,$edits,$snapshots)=@_;
+    my (%stage,%backup,%repair_backup,@done,%retain,%installed);
+    my @paths=sort keys %$edits;
+    my $ok=eval {
+        _list_check($_,$snapshots->{$_}) for @paths;
+        for my $path (@paths) {
+            my $old=$snapshots->{$path};
+            $stage{$path}=_list_stage($path,$edits->{$path},$old);
+            $backup{$path}=_list_stage($path,$old->{raw},$old) if $old;
+            if ($old && $old->{raw} ne $old->{clean}) {
+                my $dir="$main::local_data/badlist-backups";
+                make_path($dir,{mode=>0700}) unless -d $dir;
+                my $base=basename($path).'.'.time."-$$-XXXXXX";
+                $repair_backup{$path}=_list_stage("$dir/backup",$old->{raw},undef,$base);
+            }
+        }
+        _list_check($_,$snapshots->{$_}) for @paths;
+        for my $path (@paths) {
+            _list_check($path,$snapshots->{$path});
+            _list_replace($stage{$path},$path);
+            push @done,$path;
+            my @st=lstat($path);
+            die "cannot stat installed source $path" unless @st;
+            $installed{$path}={raw=>$edits->{$path},stat=>\@st};
+        }
+        1;
+    };
+    my $err=$@;
+    if (!$ok) {
+        my @errors;
+        for my $path (reverse @done) {
+            my $restored=eval {
+                die "cannot verify installed source $path" unless $installed{$path};
+                _list_check($path,$installed{$path});
+                if ($snapshots->{$path}) { _list_replace($backup{$path},$path); }
+                else { unlink($path) or die "unlink $path: $!"; }
+                1;
+            };
+            unless ($restored) {
+                push @errors,$@;
+                $retain{$path}=1;
+                push @errors,"rollback copy retained at $backup{$path}" if $backup{$path};
+            }
+        }
+        if (@errors) {
+            # A second I/O failure makes rollback impossible. Report it,
+            # retain recovery copies, and try to reflect actual disk state.
+            my $reloaded=eval {
+                my @actual=_list_files($self->{name});
+                my %actual=map { $_=>_list_read($_,1,1) } @actual;
+                _list_publish($self,\@actual,\%actual);
+                1;
+            };
+            push @errors,"live state could not be refreshed: $@" unless $reloaded;
+            $err.="; rollback incomplete: ".join('; ',@errors);
+            _badlist_log($err);
+        }
+    }
+    if ($ok) {
+        for my $path (sort keys %repair_backup) {
+            my $old=$snapshots->{$path};
+            _badlist_log("repaired $path format=$old->{kind} removed=$old->{removed} backup=$repair_backup{$path}");
+        }
+    }
+    # Recovery backups are retained on success or if rollback was incomplete.
+    my @discard_repair= $ok || %retain ? () : values %repair_backup;
+    for my $tmp (values %stage, @discard_repair, map { $retain{$_} ? () : $backup{$_} } keys %backup) {
+        _badlist_log("cannot remove staging file $tmp: $!") if -e $tmp && !unlink($tmp);
+    }
+    die $err unless $ok;
 }
 
 sub _list_command
@@ -174,16 +421,21 @@ sub _list_command
     return (1, "Usage: set/$name [global] <call> ...")
         if $op eq 'set' && grep { $_ eq 'GLOBAL' } @calls;
     my $local = "$main::local_data/$name." . ($global ? 'global' : 'local');
+    return (1, $global ? "Operation failed: invalid global list entry" : "Operation failed: invalid list entry")
+        if $op eq 'set' && grep { !_badlist_token($_, 'call') } @calls;
     if ($global) {
-        return (1, "Operation failed: invalid global list entry")
-            if grep { !_badlist_token($_, 'call') } @calls;
         return (1, "Operation failed: not a writable regular source $local")
             if -l $local || (-e $local && !-f $local);
     }
     my @paths = _list_files($name);
-    my %data = map { $_ => _list_read($_) } @paths;
+    my (%data,%snapshots);
+    for my $path (@paths) {
+        ($data{$path},$snapshots{$path}) = _list_snapshot($path);
+    }
     my %before = map { $_ => { %{$data{$_}} } } @paths;
     my @out;
+    my @removed;
+    my @added;
     my %changed;
     for my $call (@calls) {
         my @found = grep { exists $data{$_}{$call} } @paths;
@@ -197,73 +449,53 @@ sub _list_command
             if (!exists $data{$local}) { $data{$local} = { name => $name }; push @paths, $local; }
             $data{$local}{$call} = $main::systime || time;
             $changed{$local} = 1;
-            push @out, $dxchan->msg('hashb', $call, $name);
+            push @added,[scalar(@out),$call,$self->in($call,1) && !_list_is_explicit($self,$call)];
+            push @out, undef;
         } else {
-            if (!@found) { push @out, $dxchan->msg('hashd', $call, $name); next; }
+            push @removed, [scalar(@out),$call,scalar(@found)];
+            if (!@found) { push @out, undef; next; }
             for my $path (@found) { delete $data{$path}{$call}; $changed{$path} = 1; }
-            push @out, $dxchan->msg('hashc', $call, $name);
+            push @out, undef;
         }
     }
+    my %edits=map { $_=>$snapshots{$_}{clean} }
+        grep { $snapshots{$_}{raw} ne $snapshots{$_}{clean} } keys %snapshots;
     for my $path (sort keys %changed) {
-        die "cannot modify symlink $path" if -l $path;
-        if ($global) {
-            # Keep all existing bytes (including comments and formatting).
-            my $old = exists $before{$path} ? readfilestr($path) : '';
-            $old = '' if !defined($old) && -z $path;
-            die "cannot read $path" unless defined $old;
-            die "source appeared before write $path" if !exists($before{$path}) && (-e $path || -l $path);
-            my @added = sort grep { $_ ne 'name' && !exists($before{$path}{$_}) } keys %{$data{$path}};
-            $old .= "\n" if length($old) && $old !~ /\n\z/;
-            _list_write_text($path, $old . join('', map { "$_\n" } @added), 1);
-        } elsif ($path =~ /\.[^\/]+$/) {
-            my $old = readfilestr($path);
-            my $out;
-            if (defined $old) {
-                my %deleted = map { $_ => 1 } grep { $_ ne 'name' && !exists $data{$path}{$_} } keys %{$before{$path} || {}};
-                my @lines;
-                for my $line (split /(?<=\n)/, $old) {
-                    if ($line =~ /^\s*(?:#|$)/) { push @lines,$line; next; }
-                    my $body=$line; $body =~ s/\s+#.*$//; $body =~ s/\s+$//;
-                    my @tokens=grep { !$deleted{uc $_} } split /\s+/, $body;
-                    push @lines, join(' ',@tokens)."\n" if @tokens;
-                }
-                $out=join('',@lines);
-            } else { $out=''; }
-            my %added=map { $_ => 1 } grep { $_ ne 'name' && !exists $before{$path}{$_} } keys %{$data{$path}};
-            $out .= "\n" if length($out) && $out !~ /\n\z/ && %added;
-            $out .= join('',map { "$_\n" } sort keys %added);
-            _list_write_text($path,$out);
-        } else { _list_write($path,$data{$path}); }
-    }
-    my %merged;
-    for my $path (@paths) {
-        for my $call (keys %{$data{$path}}) {
-            next if $call eq 'name';
-            $merged{$call} = $data{$path}{$call};
+        my $old=$snapshots{$path};
+        my $raw=$old ? $old->{clean} : '';
+        if ($path =~ /\.[^\/]+$/) {
+            $edits{$path}=_list_edit_text($raw,$before{$path} || {},$data{$path});
+        } else {
+            my $d=Data::Dumper->new([$data{$path}]);
+            $d->Indent(1); $d->Terse(1); $d->Quotekeys(0); $d->Sortkeys(1);
+            $edits{$path}=$d->Dumpxs;
         }
     }
-    %$self = (name => $name);
-    $self->add($_,$merged{$_}) for sort keys %merged;
+    _list_commit($self,\%edits,\%snapshots);
+    _list_publish($self,\@paths,\%data);
+    # Report the committed final state, not just the requested source edit.
+    # A match computed from other records is not a second stored record.
+    for my $result (@added) {
+        my ($i,$call,$was_derived)=@$result;
+        if (!$self->in($call,1) || !_list_is_explicit($self,$call)) {
+            $out[$i]="$call: stored entry not present in the published inventory of $name";
+        } elsif ($was_derived) {
+            $out[$i]="$call added as a stored entry in $name (previously matched by existing rules)";
+        } else {
+            $out[$i]=$dxchan->msg('hashb',$call,$name);
+        }
+    }
+    for my $result (@removed) {
+        my ($i,$call,$found)=@$result;
+        if (_list_is_explicit($self,$call)) {
+            $out[$i]="$call remains a stored entry in $name; source records still present";
+        } else {
+            $out[$i]=$dxchan->msg($found ? 'hashc' : 'hashd',$call,$name);
+            # Removing a record is not a change to the matching policy.
+            $out[$i].=' (existing matching rules still apply)' if $self->in($call);
+        }
+    }
     return (1,@out);
-}
-
-sub _list_write_text
-{
-    my ($path,$out,$preserve) = @_;
-    my ($fh,$tmp) = tempfile('.badlist-new-XXXXXX', DIR=>$main::local_data, UNLINK=>0);
-    my $ok=eval {
-        if ($preserve && -e $path) {
-            my @st = stat($path); my @ts = stat($tmp);
-            die "cannot stat $path" unless @st && @ts;
-            if ($st[4] != $ts[4] || $st[5] != $ts[5]) {
-                chown($st[4],$st[5],$tmp) or die "chown $tmp: $!";
-            }
-            chmod($st[2] & 07777,$tmp) or die "chmod $tmp: $!";
-        }
-        print {$fh} $out or die $!; close($fh) or die $!;
-        rename($tmp,$path) or die $!; 1
-    };
-    if (!$ok) { my $err=$@; close($fh) if fileno($fh); unlink $tmp; die $err; }
 }
 
 # this is really just a general shortcut for all commands to
@@ -324,14 +556,16 @@ sub show
 	my @out;
 	for (sort keys %{$self}) {
 		next if $_ eq 'name';
-		push @out, $dxchan->msg('hashe', $_, cldatetime($self->{$_}));
+		my $date = _is_multifile_list($self->{name}) && (!defined($self->{$_}) || $self->{$_} <= 1)
+		    ? 'Unknown' : cldatetime($self->{$_});
+		push @out, $dxchan->msg('hashe', $_, $date);
 	}
 	return (1, @out);
 }
 
 
-# Administrative display of the effective in-memory list. The legacy show()
-# interface and all mutation and matching paths remain unchanged.
+# Administrative inventory: show actual stored records only. The heading
+# deliberately does not claim that this is an effective matching diagnostic.
 sub show_entries
 {
     my ($self, $priv, $dxchan, $query) = @_;
@@ -339,19 +573,29 @@ sub show_entries
     $query //= '';
     $query =~ s/^\s+|\s+$//g;
     my $needle = uc $query;
-    my @all = sort grep { $_ ne 'name' } keys %$self;
-    my @rows = grep { index(uc($_), $needle) >= 0 } @all;
-    my $name = uc $self->{name};
+    my @stored = sort grep { $_ ne 'name' } keys %$self;
     my $search = length $needle;
-    my @out = $search ? ('Search: literal substring (case-insensitive)')
-        : ("$name - active entries", '-' x 76,
-           sprintf('Entries: %d of %d', scalar @rows, scalar @all));
-    return (1, @out, 'No matching entries.', ($search ? ('-' x 76) : ())) unless @rows;
+    my @rows = grep { index(uc($_), $needle) == 0 } @stored;
+    my $name = uc $self->{name};
+    my @out = $search ? ('Search: stored callsign prefix (case-insensitive)')
+        : ("$name - stored entries", '',
+           sprintf('Entries: %d of %d', scalar @rows, scalar @stored));
+    if (@rows) {
+        push @out, _list_display_rows($self,\@rows);
+    } else {
+        push @out, 'No matching entries.';
+    }
+    push @out, '' if $search;
+    return (1, @out);
+}
 
-    # Keep the timestamps previously reported by show(). Use two pairs
-    # where possible; never truncate even an unusually long stored key.
+sub _list_display_rows
+{
+    my ($self,$rows)=@_;
+    my @out;
+    # Display unknown historical dates honestly. Use two pairs where possible.
     my $width = 8;
-    for (@rows) { $width = length($_) if length($_) > $width; }
+    for (@$rows) { $width = length($_) if length($_) > $width; }
     $width = 53 if $width > 53;
     my $date_width = 17;
     my $fmt = "%-${width}s  %-${date_width}s";
@@ -360,8 +604,10 @@ sub show_entries
     my $columns = 2 * length($header) + 3 <= 76 ? 2 : 1;
     push @out, join('   ', ($header) x $columns), join('   ', ($rule) x $columns);
     my @line;
-    for my $call (@rows) {
-        my $date = cldatetime($self->{$call});
+    for my $key (@$rows) {
+        my $call=$key;
+        my $date = _is_multifile_list($self->{name}) && (!defined($self->{$key}) || $self->{$key} <= 1)
+            ? 'Unknown' : cldatetime($self->{$key});
         if (length($call) > $width) {
             push @out, join('   ', @line) if @line;
             @line = ();
@@ -371,10 +617,8 @@ sub show_entries
         if (@line == $columns) { push @out, join('   ', @line); @line = (); }
     }
     push @out, join('   ', @line) if @line;
-    push @out, '-' x 76 if $search;
-    return (1, @out);
+    return @out;
 }
-
 
 
 # Shared data-only bad-list recovery. Each consumer validates the exact
@@ -482,7 +726,7 @@ sub _badlist_token {
     return 0;
 }
 sub _badlist_text {
-    my ($src,$type) = @_;
+    my ($src,$type,$stamps) = @_;
     my (@tokens,@keep); my $removed=0;
     my $first=1;
     for my $line (split /(?<=\n)/,$src) {
@@ -501,6 +745,13 @@ sub _badlist_text {
             if ($valid) { push @good,$token; push @tokens,$token; }
             else { ++$removed; }
         }
+        # Only the three timestamped callsign lists request this map.
+        # Single-token records may carry a strictly formatted date comment.
+        if ($stamps && @good) {
+            my $stamp = (@parts == 1 && @good == 1 &&
+                $comment =~ /\A[ \t]+# dxhash-added: ([0-9]{1,18})[ \t]*\z/) ? $1 : 1;
+            _list_merge_stamp($stamps, uc($_), $stamp) for @good;
+        }
         if ($type eq 'ip') {
             if (!$bom && @good == 1 && @parts == 1 && $line eq $good[0]."\n") { push @keep,$line; next; }
             if (@good) { push @keep, map { "$_\n" } @good; $comment =~ s/^\s+//; push @keep, "$comment\n" if length $comment; }
@@ -508,13 +759,17 @@ sub _badlist_text {
             next;
         }
         if (!$bom && @good == @parts) { push @keep,$line; }
-        elsif (@good) { push @keep, join(' ',@good).$comment."\n"; }
+        elsif (@good) {
+            if ($stamps && @parts > 1 && @good == 1 && $comment =~ /\A[ \t]+# dxhash-added: [0-9]{1,18}[ \t]*\z/) {
+                push @keep, $good[0]."\n",$comment."\n";
+            } else { push @keep, join(' ',@good).$comment."\n"; }
+        }
         elsif (length $comment) { $comment =~ s/^\s+//; push @keep,"$comment\n"; }
     }
     return (\@tokens,join('',@keep),$removed);
 }
 sub _badlist_source {
-    my ($path,$type,$readonly,$strict_write) = @_;
+    my ($path,$type,$readonly,$strict_write,$info) = @_;
     die "not a regular source $path" unless -f $path;
     open(my $fh,'<',$path) or die "open $path: $!";
     binmode($fh);
@@ -525,14 +780,18 @@ sub _badlist_source {
         if $src =~ /<(?:!DOCTYPE\s+html\b|\?xml\b|html\b|head\b|body\b|title\b|\/html\s*>)/i;
     my ($name) = basename($path) =~ /^([^.]+)/;
     my ($obj,$out,$removed,$kind);
+    my $dated = $type eq 'call' && _is_multifile_list($name);
     if (($type eq 'call' || $type eq 'word') && (basename($path) eq $name || $src =~ /\A(?:\xEF\xBB\xBF)?\s*(?:bless\s*\(|\{)/ || $src =~ /^\s*(?:[A-Za-z0-9_\/-]+|'[^'\n]*'|"[^"\n]*")\s*=>\s*(?:[0-9]+|['"][0-9]+['"])\s*,?\s*$/m)) {
         ($obj,$out,$removed)=_badlist_hash($src,$name,$type);
         $kind='hash';
-        if (basename($path) ne $name) { $out=join('',map { "$_\n" } sort keys %$obj); $kind='hash-to-text'; }
+        if (basename($path) ne $name) {
+            $out=join('',map { $dated ? _list_text_record($_,$obj->{$_}) : "$_\n" } sort keys %$obj);
+            $kind='hash-to-text';
+        }
     } else {
-        my $tokens;
-        ($tokens,$out,$removed)=_badlist_text($src,$type);
-        $obj=($type eq 'call' || $type eq 'word') ? {map { uc($_)=>($main::systime || time) } @$tokens} : $tokens;
+        my ($tokens,%stamps);
+        ($tokens,$out,$removed)=_badlist_text($src,$type,$dated ? \%stamps : undef);
+        $obj=$dated ? \%stamps : ($type eq 'call' || $type eq 'word') ? {map { uc($_)=>($main::systime || time) } @$tokens} : $tokens;
         $kind=$type;
     }
     if ($src ne $out && !$readonly && !-l $path) {
@@ -540,6 +799,7 @@ sub _badlist_source {
         unless ($ok) { my $err=$@; die $err if $strict_write; _badlist_log("repair not persisted $path; using recovered records in memory: $err"); }
     }
     if ($src ne $out && -l $path) { die "cannot repair symlink $path" if $strict_write; _badlist_log("source is a symlink; using recovered records without rewriting $path"); }
+    if ($info) { $info->{raw}=$src; $info->{kind}=$kind; }
     return ($obj,$out,$removed);
 }
 1;

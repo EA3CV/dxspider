@@ -188,19 +188,51 @@ sub tophandler
 
 }
 
+# Read a list as the node writes it (DXUtil::dd): quoted strings, integers and
+# undef. Nothing received is ever evaluated. Returns undef if it is not one.
+sub parse_list
+{
+	local $_ = shift;
+	my @open = ([]);			# the list and any [ ] still open inside it
+	pos($_) = 0;
+	while (1) {
+		push @open, [] while /\G\s*\[/gc;
+		if (/\G\s*'([^'\\]*(?:\\.[^'\\]*)*)'/gcs) {
+			(my $s = $1) =~ s/\\([\\'])/$1/g;
+			push @{$open[-1]}, $s;
+		} elsif (/\G\s*"([^"\\]*(?:\\.[^"\\]*)*)"/gcs) {
+			# used for wide characters
+			(my $s = $1) =~ s/\\(?:x\{([0-9a-fA-F]{1,6})\}|(.))/defined $1 ? chr(hex $1) : $2/ges;
+			push @{$open[-1]}, $s;
+		} elsif (/\G\s*(-?\d+(?:\.\d+)?)/gc) {
+			push @{$open[-1]}, $1;
+		} elsif (/\G\s*undef\b/gc) {
+			push @{$open[-1]}, undef;
+		} elsif (!/\G(?=\s*\])/gc) {	# not even an empty []
+			return undef;
+		}
+		while (@open > 1 && /\G\s*\]/gc) {
+			my $inner = pop @open;
+			push @{$open[-1]}, $inner;
+		}
+		last if /\G\s*\z/gc;
+		return undef unless /\G\s*,/gc;
+	}
+	return @open == 1 ? $open[0] : undef;
+}
+
 sub handlemsg
 {
 	my $line = shift;
 
-	# this is truely evil and I bet there is a better way...
 	chomp $line;
 	my $list;
 	if ($line =~ /^'\w{2,4}',/) {
-		$list = eval qq([$line]);
+		$list = parse_list($line);
 	} else {
 		$list = ['cmd', $line];
 	}
-	unless ($@) {
+	if ($list) {
 		no strict 'refs';
 		my $cmd = shift @$list;
 		my $handle = "handle_$cmd";

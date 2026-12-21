@@ -17,6 +17,7 @@ package main;
 my %ipcall;
 my %callip;
 my %callserial;
+my %calltime;
 my %callnode;
 
 my $count;
@@ -31,13 +32,19 @@ sub handle
 {
 	my $line = shift;
 	return unless  $line =~ / I [-\w\d]+ PC92\^[-\w\d]+\^[\d\.]+\^[AC]\^/;
+	my ($time) = $line =~ /^(\d+)\^/;	# log time of the line, if it has one
 	my @parts = split /\^/, $line;
 	shift @parts;
 	shift @parts;
 	my $node = shift @parts;
 	my $serial = shift @parts;
-	return if exists $callserial{$node} && $serial <= $callserial{$node} ;
+	# The serial is the time of day, so it starts again every day: an old one is
+	# one that is not greater, unless half a day separates them.
+	return if exists $callserial{$node} && $serial <= $callserial{$node}
+		&& $callserial{$node} - $serial < 43200
+		&& !(defined $time && defined $calltime{$node} && $time - $calltime{$node} >= 43200);
 	$callserial{$node} = $serial;
+	$calltime{$node} = $time;
 	
 	my $letter = shift @parts;
 	return unless $letter =~ /^[AC]$/;
@@ -46,6 +53,11 @@ sub handle
 	foreach my $slot (@parts) {
 		last if $slot =~ /^H\d{1,2}$/;
 		my ($state, $call, $ip) = $slot =~ /^([0-7])([-\w\d]+):(.*)$/;
+		# the address may follow a version field: call:version:ip
+		if (defined $ip && !is_ipaddr($ip) && $ip =~ /^[^:,.]+:(.+)$/) {
+			my $addr = $1;
+			$ip = $addr if is_ipaddr($addr);
+		}
 		next unless $ip && is_ipaddr($ip);
 		$ip =~ s/(?:,[\da-f]+){4}$/\/64/i; # reduce IPV6 to /64 addresses
 		$ip =~ s/,/:/g if $ip;

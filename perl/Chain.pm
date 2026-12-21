@@ -143,7 +143,7 @@ sub rechain
 sub count
 {
 	my $base = shift;
-	my $count;
+	my $count = 0;
 	my $p;
 	
 	++$count while ($p = $base->next($p));

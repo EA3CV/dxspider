@@ -14,10 +14,11 @@ foreach $call (@list) {
 	$call = uc $call;
 	my $ref = DXUser::get_current($call);
 	if ($ref) {
+		my @block;	# this callsign's lines, so that earlier results are kept
 		if ($self->consort eq 'ax25') {
-			@out = grep { !/(Password|Privilege)/ } print_all_fields($self, $ref, "User Information $call");
+			@block = grep { !/(Password|Privilege)/ } print_all_fields($self, $ref, "User Information $call");
 		} else {
-			@out = print_all_fields($self, $ref, "User Information $call");
+			@block = print_all_fields($self, $ref, "User Information $call");
 		}
 		# Display live session transport without changing persistent DXUser fields.
 		# A logical WebChannel user has its own DXChannel identity but shares
@@ -47,10 +48,11 @@ foreach $call (@list) {
 		my @session = (sprintf('   Connection: %s', $connection),
 		               sprintf('    Transport: %s', $transport));
 		my $at = -1;
-		for my $i (0 .. $#out) {
-			if ($out[$i] =~ /^\s*Callsign\s*:/) { $at = $i; last; }
+		for my $i (0 .. $#block) {
+			if ($block[$i] =~ /^\s*Callsign\s*:/) { $at = $i; last; }
 		}
-		splice @out, ($at >= 0 ? $at + 1 : scalar @out), 0, @session;
+		splice @block, ($at >= 0 ? $at + 1 : scalar @block), 0, @session;
+		push @out, @block;
 	} else {
 		push @out, "User: $call not found";
 	}

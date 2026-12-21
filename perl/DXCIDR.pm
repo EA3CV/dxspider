@@ -34,6 +34,10 @@ my %vpn_index;
 my $engine_available;
 # Temporary per-file parse results; never retained after _load returns.
 our $reload_parse_cache;
+# Set by _read() when a source cannot be used.
+our $source_failed;
+# True once a reload has put an index in place.
+my $have_index;
 
 sub _fn
 {
@@ -47,7 +51,7 @@ sub _read
     $fn .= ".$suffix" if defined($suffix) && length($suffix);
     my $entries;
     my $ok=eval { ($entries)=DXHash::_badlist_source($fn,'ip'); 1 };
-    unless ($ok) { DXHash::_badlist_log("DXCIDR source skipped $fn: $@"); return (); }
+    unless ($ok) { DXHash::_badlist_log("DXCIDR source skipped $fn: $@"); $source_failed = 1; return (); }
     # Populate the existing cache for add() without evaluating file content.
     return @$entries;
 }
@@ -545,7 +549,6 @@ sub reload
 {
 	return 0 unless $active;
 
-	new();
 
 	my $count = 0;
 	my $files = 0;
@@ -555,8 +558,15 @@ sub reload
 	my $dir;
 	unless (opendir($dir, $main::local_data)) {
 		LogDbg('err', "DXCIDR::reload cannot open $main::local_data: $!");
-		return 0;
+		return undef;
 	}
+	# Keep the active policy, to put it back if any source cannot be read.
+	# new() creates new engine objects, so the old ones are not modified.
+	my @old = ($ipv4, $ipv6, $count4, $count6, [@blocked_intervals],
+			   {%fallback}, {%fallback_index}, {%vpn_index});
+	local $source_failed = 0;
+
+	new();
 	while (my $fn = readdir $dir) {
 		next unless $fn eq $badipfn || $fn =~ /^\Q$badipfn\E\.(\w+)$/;
         my $suffix = $fn eq $badipfn ? undef : $1;
@@ -564,17 +574,30 @@ sub reload
         next unless -f "$main::local_data/$fn";
         my $c;
         my $ok=eval { $c=_load($suffix); 1 };
-        unless ($ok) { DXHash::_badlist_log("DXCIDR source load failed $fn: $@"); next; }
+        unless ($ok) { DXHash::_badlist_log("DXCIDR source load failed $fn: $@"); $source_failed = 1; next; }
 		LogDbg('DXProt', "DXCIDR::reload: $fn read containing $c ip addresses" );
 		$count += $c;
 		$files++;
 	}
 	closedir $dir;
+
+	if ($source_failed && $have_index) {
+		my ($blocked, $fb, $fbi, $vpn);
+		($ipv4, $ipv6, $count4, $count6, $blocked, $fb, $fbi, $vpn) = @old;
+		@blocked_intervals = @$blocked;
+		%fallback = %$fb;
+		%fallback_index = %$fbi;
+		%vpn_index = %$vpn;
+		LogDbg('err', "DXCIDR::reload a source could not be read, previous index retained");
+		return undef;
+	}
 	clean_prep();
-	
+	$have_index = 1;
+
 	LogDbg('DXProt', "DXCIDR::reload $count ip addresses found (IPV4: $count4 IPV6: $count6) in $files badip files" );
 
-	return $count;
+	# at startup there is no earlier index: use what could be read, but say so
+	return $source_failed ? undef : $count;
 }
 
 sub new

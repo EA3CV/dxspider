@@ -18,6 +18,7 @@ my @refs;
 my $call = $self->call;
 my $full;
 my $expunge;
+my $selected;					# a selector has been given: an empty selection stays empty
 
 # $DB::single = 1;
 
@@ -30,6 +31,7 @@ while (@f) {
 		return (1, $self->msg('e5')) if $self->priv < 6;
 		$expunge = 1;
 	} elsif ($f =~ /^\d+$/o) {
+		$selected = 1;
 		$ref = DXMsg::get($f);
 		if (!$ref) {
 			push @out, "Msg $f not found";
@@ -43,20 +45,23 @@ while (@f) {
 	} elsif ($f =~ /(\d+)-(\d+)/) {
 		my $from = $1;
 		my $to = $2;
-		@refs = grep { !($self->priv < 5 && $_->to ne $call && $_->from ne $call) } DXMsg::get_all() unless @refs;
+		@refs = grep { !($self->priv < 5 && $_->to ne $call && $_->from ne $call) } DXMsg::get_all() unless $selected;
+		$selected = 1;
 		@refs = grep { $_->msgno >= $from && $_->msgno <= $to } @refs;
 	} elsif ($f =~ /^fr/io) {
 		$f = shift @f;
 		if ($f) {
 			$f = shellregex($f);
-			@refs = grep { !($self->priv < 5 && $_->to ne $call && $_->from ne $call) } DXMsg::get_all() unless @refs;
+			@refs = grep { !($self->priv < 5 && $_->to ne $call && $_->from ne $call) } DXMsg::get_all() unless $selected;
+			$selected = 1;
 			@refs = grep { $_->from =~ m{$f}i } @refs;
 		}
 	} elsif ($f =~ /^to/io) {
 		$f = shift @f;
 		if ($f) {
 			$f = shellregex($f);
-			@refs = grep { !($self->priv < 5 && $_->to ne $call && $_->from ne $call) } DXMsg::get_all() unless @refs;
+			@refs = grep { !($self->priv < 5 && $_->to ne $call && $_->from ne $call) } DXMsg::get_all() unless $selected;
+			$selected = 1;
 			@refs = grep { $_->to =~ m{$f}i } @refs;
 		}
 	} else {
@@ -65,6 +70,10 @@ while (@f) {
 	}
 }
 
+# a message number given more than once is only processed once
+my %seen;
+@refs = grep { !$seen{$_->msgno}++ } @refs;
+
 foreach $ref ( @refs) {
 	if ($ref->keep) {
 		push @out, $self->msg('m18', $ref->msgno);
@@ -72,7 +81,10 @@ foreach $ref ( @refs) {
 	}
 	my $tonode = $ref->tonode;
 	$ref->stop_msg($tonode) if $tonode;
-	$ref->mark_delete($expunge ? 0 : undef);
+	unless ($ref->mark_delete($expunge ? 0 : undef)) {
+		push @out, "Msg " . $ref->msgno . ": message file cannot be read, not deleted";
+		next;
+	}
 	push @out, $self->msg('m12', $ref->msgno);
 	Log('msg', "Message $ref->{msgno} from $ref->{from} to $ref->{to} deleted by $call");
 	if ($full) {

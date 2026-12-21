@@ -31,10 +31,13 @@ if (-e $fn) {
 
 return (1, $self->msg('e16', $fn)) if -e $fn;
 
+my $text = $ref->try_read_msg_body;
+return (1, "Msg $msgno: message file cannot be read, nothing exported") unless $text;
+
 my $s = $ref->private ? "SP " : "SB " ;
 push @body, $s  .  $ref->to . " < " . $ref->from;
 push @body, $ref->subject;
-push @body, $ref->read_msg_body;
+push @body, @$text;
 push @body, "/EX";
 
 my $fh = new IO::File ">$fn";

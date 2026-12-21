@@ -10,9 +10,14 @@ my ($self, $line) = @_;
 my @out;
 
 return (0, $self->msg('e5')) unless $self->isa('DXCommandmode');
+my $user = $self->user;
+my %previous = %$user;
+$user->rbnseeme(1);
+unless (eval { $user->put }) {
+	%$user = %previous;
+	return (1, $self->msg('e2', 'Unable to save user preference'));
+}
 $self->rbnseeme(1);
-$self->user->rbnseeme(1);
-$self->user->put;
 RBN::add_seeme($self->call);
 
 

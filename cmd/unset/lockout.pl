@@ -7,9 +7,14 @@
 
 sub mod_existing
 {
-	my ($self, $ref) = @_;
+	my ($self, $ref, $failed) = @_;
+	my %previous = %$ref;
 	$ref->lockout(0);
-	$ref->put();
+	unless (eval { $ref->put() }) {
+		%$ref = %previous;
+		$$failed++;
+		return $self->msg('e2', 'Unable to save ' . $ref->call);
+	}
 	return $self->msg('lockoutun', $ref->call);
 }
 
@@ -33,16 +38,17 @@ sub handle
 			next;
 		}
 
+		my $failed = 0;
 		my $ref = DXUser::get_current($call);
-		push @out, mod_existing($self, $ref) if $ref;
+		push @out, mod_existing($self, $ref, \$failed) if $ref;
 
 		# Base callsign: clear lockout on all existing SSIDs as well.
 		next if $call =~ /-\d+$/;
 		for my $ssid (1 .. 99) {
 			my $child = DXUser::get_current("$call-$ssid");
-			push @out, mod_existing($self, $child) if $child;
+			push @out, mod_existing($self, $child, \$failed) if $child;
 		}
-		Log('DXCommand', $self->call . " un-locked out $call");
+		Log('DXCommand', $self->call . ($failed ? " un-lockout of $call incomplete, $failed record(s) not saved" : " un-locked out $call"));
 	}
 	return (1, @out);
 }

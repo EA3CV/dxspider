@@ -30,8 +30,8 @@ if ($self->priv >= 8) {
 
 $fno = shift @f if @f && $f[0] =~ /^\d|all$/;
 
-my $filter =  Filter::read_in($sort, $call, $flag);
-Filter::delete($sort, $call, $flag, $fno, $self);
+my $err = Filter::delete($sort, $call, $flag, $fno, $self);
+return (1, $err) if $err;
 $flag = $flag ? "input " : "";
 push @out, $self->msg('filter4', $flag, $sort, $fno, $call);
 return (1, @out);

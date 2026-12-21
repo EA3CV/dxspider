@@ -27,17 +27,27 @@ if (@f) {
 	push @in, qw(route ann spots wcy wwv rbn);
 }
 
+# Resolve the default in the same way as Filter::load_dxchan.
+# An explicit default name is a request to show that default only.
+my $default;
+unless ($call eq 'node_default' || $call eq 'user_default') {
+	my $station = $call eq $self->call ? $self :
+		DXChannel::get($call) || DXUser::get_current($call);
+	# Preserve the historical user default for an unknown station.
+	$default = $station && !$station->is_user ? 'node_default' : 'user_default';
+}
+
 my $sort;
 foreach $sort (@in) {
 	my $nossid = $call;
 	$nossid =~ s/-\d+$//;
 	my $ref = Filter::read_in($sort, $call,  1)	||
 			Filter::read_in($sort, $nossid,  1) ||
-				Filter::read_in($sort,  'user_default' , 1);
+				(defined $default && Filter::read_in($sort, $default, 1));
 	push @out, $ref->print($call, $sort, "input") if $ref;
 	$ref = Filter::read_in($sort, $call,  0)	||
 			Filter::read_in($sort, $nossid,  0) ||
-				Filter::read_in($sort,  'user_default' , 0);
+				(defined $default && Filter::read_in($sort, $default, 0));
 	push @out, $ref->print($call, $sort, "") if $ref;
 }
 push @out, $self->msg('filter3', $call) unless @out;

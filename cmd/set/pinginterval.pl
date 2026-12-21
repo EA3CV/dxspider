@@ -40,11 +40,14 @@ foreach $call (@args) {
 			push @out, $self->msg('e13', $call);
 			next;
 		}
+		my %previous = %$user;
 		$user->pingint($val);
 		if ($dxchan) {
 			$dxchan->pingint($val);
-		} else {
-			$user->put();
+		} elsif (!eval { $user->put() }) {
+			%$user = %previous;
+			push @out, $self->msg('e2', "Unable to save $call");
+			next;
 		}
 		push @out, $self->msg('pingint', $call, $val);
 	} else {

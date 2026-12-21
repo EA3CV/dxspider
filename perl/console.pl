@@ -614,7 +614,7 @@ $SIG{'HUP'} = \&sig_term;
 $Text::Wrap::columns = $cols;
 doresize();
 
-$SIG{__DIE__} = \&sig_term;
+$SIG{__DIE__} = sub { return if $^S; sig_term(@_) };	# a die inside an eval is not fatal
 
 $conn = IntMsg->connect($clusteraddr, $clusterport, rproc => \&rec_socket,
 	eproc => sub { report_disconnect($_[1]); });

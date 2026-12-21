@@ -18,6 +18,7 @@ foreach my $call (@args) {
 	push(@out, $self->msg('e13', $call)), next unless $user->is_node; 
 	my $group = $user->group || [];
 	push @$group, 'local_node' unless grep $_ eq 'local_node', @$group;
+	$user->group($group);
 	my $dxchan = DXChannel::get($call);
 	$dxchan->group($group) if $dxchan;
 	push @out, $self->msg('lgset', $call);

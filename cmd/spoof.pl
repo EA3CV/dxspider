@@ -13,7 +13,7 @@ my $myuser = $self->user;
 my $mylang = $self->lang;
 
 my ($call, $newline) = split /\s+/, $line, 2;
-return (1, $self->msg('nodee1', $call)) if DXChannel::get($call);
+$call = uc($call // '');
 
 if ($self->remotecmd || $self->inscript) {
 	Log('DXCommand', "$mycall is trying to spoof $call remotely");
@@ -24,8 +24,9 @@ if ($self->priv < 9) {
 	return (1, $self->msg('e5'));
 }
 
+return (1, $self->msg('nodee1', $call)) if DXChannel::get($call);
+
 my @out;
-$call = uc $call;
 my $user = DXUser::get_current($call);
 unless ($user) {
 	$user = DXUser->new($call);

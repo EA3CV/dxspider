@@ -8,7 +8,13 @@
 use Prefix;
 
 
-Prefix::load();
+{
+	my $err = Prefix::load();
+	if ($err) {
+		print STDERR "dxcc.pl: cannot load the prefix data: $err\n";
+		exit 1;
+	}
+}
 
 sub comp
 {

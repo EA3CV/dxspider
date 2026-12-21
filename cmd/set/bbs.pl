@@ -19,6 +19,10 @@ return (1, $self->msg('e5')) if $self->priv < 5;
 
 foreach $call (@args) {
 	$call = uc $call;
+	unless (is_callsign($call)) {
+		push @out, $self->msg('e3', "Set BBS", $call);
+		next;
+	}
 	if ($call eq $main::mycall) {
 		push @out, $self->msg('e11', $call);
 		next;
@@ -35,10 +39,15 @@ foreach $call (@args) {
 		$create = !$user;
 		$user = DXUser->new($call) if $create;
 		if ($user) {
+			my %previous = %$user;
 			$user->sort('B');
 			$user->homenode($call);
-			$user->put();
-			push @out, $self->msg($create ? 'nodecc' : 'nodec', $call);
+			if (eval { $user->put() }) {
+				push @out, $self->msg($create ? 'nodebc' : 'nodeb', $call);
+			} else {
+				%$user = %previous;
+				push @out, $self->msg('e2', "Unable to save $call" . ($create ? '; new record was created without the requested changes' : ''));
+			}
 		} else {
 			push @out, $self->msg('e3', "Set BBS", $call);
 		}

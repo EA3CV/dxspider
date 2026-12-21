@@ -16,6 +16,9 @@ if (@list && $list[0] =~ /^USE/) {
 	shift @list;
 }
 
+# the alias show/newconfiguration/node passes the keyword NODE: accept and drop it
+shift @list if @list && $list[0] eq 'NODE';
+
 push @out, $main::routeroot->config($nodes_only, $self->width, 0, {}, @list);
 return (1, @out);
 

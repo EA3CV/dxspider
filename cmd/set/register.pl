@@ -23,13 +23,21 @@ foreach $call (@args) {
 	$call = uc $call;
 	unless ($self->remotecmd || $self->inscript) {
 		if ($ref = DXUser::get_current($call)) {
+			my %previous = %$ref;
 			$ref->registered(1);
-			$ref->put();
+			unless (eval { $ref->put() }) {
+				%$ref = %previous;
+				push @out, $self->msg('e2', "Unable to register $call");
+				next;
+			}
 			push @out, $self->msg("reg", $call);
 		} else {
-			$ref = DXUser->new($call);
-			$ref->registered(1);
-			$ref->put();
+			$ref = eval { DXUser->new($call) };
+			$ref->registered(1) if $ref;
+			unless ($ref && eval { $ref->put() }) {
+				push @out, $self->msg('e2', "Unable to register $call");
+				next;
+			}
 			push @out, $self->msg("regc", $call);
 		}
 		my $dxchan = DXChannel::get($call);

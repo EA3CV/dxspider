@@ -17,8 +17,13 @@ foreach $call (@args) {
 	$call = uc $call;
 	my $user = DXUser::get_current($call);
 	if ($user) {
+		my %previous = %$user;
 		$user->wantgrid(0);
-		$user->put;
+		unless (eval { $user->put() }) {
+			%$user = %previous;
+			push @out, $self->msg('e2', "Unable to save user preference for $call");
+			next;
+		}
 		push @out, $self->msg('gridu', $call);
 	} else {
 		push @out, $self->msg('e3', "Unset Grid", $call);

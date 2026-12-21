@@ -63,7 +63,7 @@ sub start
 			$self->state('post');
 		}
 	} elsif ($self->{state} eq 'post' && $tag eq 'form') {
-		if (exists $self->{pos} && length $self->{pos}) {
+		if (exists $self->{pos} && length $self->{pos} && !$self->{badpos}) {
 			push @{$self->{list}}, "$self->{call}|location|$self->{pos}";
 			$self->state('last');
 		}
@@ -95,18 +95,28 @@ sub text
 			}
 		} elsif ($self->{state} eq 'lat') {
 			my ($n, $l) = $text =~ /(\b[\d\.]+\b)\s+([NSns])/;
-			$n = -$n if $l eq 'S' || $l eq 's';
-			$self->{pos} = slat($n);
+			if (defined $n && defined $l) {
+				$n = -$n if $l eq 'S' || $l eq 's';
+				$self->{pos} = slat($n);
+			} else {
+				$self->{badpos} = 1;	# no usable latitude: do not invent one
+			}
 			$self->state('post');
 		} elsif ($self->{state} eq 'long') {
 			my ($n, $l) = $text =~ /(\b[\d\.]+\b)\s+([EWew])/;
-			$n = -$n if $l eq 'W' || $l eq 'w';
-			$self->{pos} .= "|" . slong($n);
+			if (defined $n && defined $l) {
+				$n = -$n if $l eq 'W' || $l eq 'w';
+				$self->{pos} .= "|" . slong($n);
+			} else {
+				$self->{badpos} = 1;	# no usable longitude
+			}
 			$self->state('post');
 		} elsif ($self->{state} eq 'grid') {
 			my ($qra) = $text =~ /(\b\w\w\d\d\w\w\b)/;
-			$self->{pos} .= "|" . uc $qra;
-			push @{$self->{list}}, "$self->{call}|location|$self->{pos}";
+			if (defined $qra && !$self->{badpos}) {
+				$self->{pos} .= "|" . uc $qra;
+				push @{$self->{list}}, "$self->{call}|location|$self->{pos}";
+			}
 			$self->state('last');
 		} elsif (($self->{state} eq 'pre' || $self->{state} =~ /^t/) && $text =~ /not\s+found/) {
             push @{$self->{list}}, "$self->{call}|addr|unknown";

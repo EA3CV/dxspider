@@ -8,18 +8,24 @@
 sub mod_existing
 {
 	my ($self, $ref) = @_;
+	my %previous = %$ref;
 	$ref->lockout(1);
-	$ref->put();
+	unless (eval { $ref->put() }) {
+		%$ref = %previous;
+		return $self->msg('e2', 'Unable to lock out ' . $ref->call);
+	}
 	return $self->msg('lockout', $ref->call);
 }
 
 sub add_new
 {
 	my ($self, $call) = @_;
-	my $ref = DXUser->new($call);
-	$ref->lockout(1);
-	$ref->put();
-	return $self->msg('lockoutc', $call);
+	my $ref = eval { DXUser->new($call) };
+	if ($ref) {
+		$ref->lockout(1);
+		return $self->msg('lockoutc', $call) if eval { $ref->put() };
+	}
+	return $self->msg('e2', "Unable to lock out $call");
 }
 
 sub handle

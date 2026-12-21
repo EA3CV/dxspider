@@ -136,6 +136,12 @@ indicates Origin or address validation; check the Host including port,
 public scheme, source IP seen by the backend, forwarded headers and logs.
 502/504 usually indicates upstream connectivity/listener issues. A regular
 200 login page does not prove that the WebSocket upgrade works.
+It also does not prove that Turnstile verifies CAPTCHA. When enabled,
+check the exact hostname of the public URL. In a lab authorizing
+localhost, use localhost in the browser even with an SSH tunnel;
+127.0.0.1 is distinct for Turnstile. Error 110200 means the domain is
+not authorized. Do not change backend IPs or disable protections for
+this error. See INSTALL_DXWEB.en, sections 5 and 6.
 
 From an authorized client, the following performs a real Upgrade request
 without logging in (replace URL/Origin; use trusted certificate):

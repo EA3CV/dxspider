@@ -11,14 +11,19 @@ my @args = split /\s+/, uc $line;
 my $group;
 my @out;
 
-my @group = @{$self->user->group};
+my $user = $self->user;
+my @group = @{$user->group || []};
 
 foreach $group (@args) {
-  @group = grep $_ ne $group, @group; 
+  @group = grep $_ ne $group, @group;
   push @out, $self->msg('leave', $group);
 }
 
-$self->user->group(\@group);
-$self->user->put;
+my %previous = %$user;
+$user->group(\@group);
+unless (eval { $user->put }) {
+  %$user = %previous;
+  return (1, $self->msg('e2', 'Unable to save group list'));
+}
 
 return (1, @out);

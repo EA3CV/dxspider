@@ -531,7 +531,7 @@ sub delay
 	
 	$self->{delayed} = [] unless $self->{delayed};
 	push @{$self->{delayed}}, $s;
-	if (@{$self->{delayed}} >= 20) {
+	if (@{$self->{delayed}} > 20) {
 		shift @{$self->{delayed}};   # lose oldest one
 	}
 }
@@ -778,12 +778,13 @@ sub broadcast_list
 		next if $sort eq 'wcy' && !$dxchan->{wcy};
 		next if $sort eq 'wx' && !$dxchan->{wx};
 
-		$s =~ s/\a//og unless $dxchan->{beep};
+		my $line = $s;
+		$line =~ s/\a//og unless $dxchan->{beep};
 
 		if ($dxchan->{state} eq 'prompt' || $dxchan->{state} eq 'talk') {
-			$dxchan->send($s);	
+			$dxchan->send($line);
 		} else {
-			$dxchan->delay($s);
+			$dxchan->delay($line);
 		}
 	}
 }
@@ -888,9 +889,22 @@ sub refresh_user
 {
 	my $call = shift;
 	my $user = shift;
-	return unless $call && $user && ref $user;
+	return unless $call && ref($user) && UNIVERSAL::isa($user, 'DXUser')
+		&& defined($user->{call}) && $user->{call} eq $call;
 	my $self = DXChannel::get($call);
+	return unless $self && defined($self->{call}) && $self->{call} eq $call;
+	if ($self->{user} && $self->{user} == $user) {
+		# join and leave assign a new list to the same user object
+		$self->{group} = $user->group if $user->group;
+		return $user;
+	}
+
+	# Match alloc(): a replacement record may not yet have these arrays.
+	# Keep the channel group alias consistent with the new user object.
+	$user->new_group unless $user->group;
+	$user->new_buddies unless $user->buddies;
 	$self->{user} = $user;
+	$self->{group} = $user->group;
 	return $user;
 }
 

@@ -122,6 +122,7 @@ sub donetwork
 sub dostdin
 {
     while (defined (my $line = <STDIN>)) {
+        $line =~ s/\r?\n\z//;		# LF or CRLF: the newline is added below
         print $handle "I$call|$line\n";
 		if ($t && ($line =~ /^b/i || $line =~ /^q/i)) {
 			return;

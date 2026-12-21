@@ -232,7 +232,7 @@ sub child
 		return;
 	}
 
-	$line =~ s/^[^[A-Za-z0-9\|]]+//g;
+	$line =~ s/^[^A-Za-z0-9|]+//;
 	
 	my ($call, $title) = split /\|/, $line;
 	return if $call eq 'quit' || $call eq 'QUIT';

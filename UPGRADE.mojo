@@ -43,10 +43,10 @@ Prerequisites:
     http://www.noswearing.com/dictionary in case you run out of swear
     words.
 
-    An installed and known working git based installation. Mojo is not
-    supported under CVS or installation from a tarball.
+    An installed and known working Git-based installation. Mojo requires
+    a Git working tree; installation from a tarball is not supported.
 
-    perl 5.10.1, preferably 5.14.1 or greater. This basically means
+    perl 5.16.1 or greater (cluster.pl requires it). This basically means
     running ubuntu 12.04 or later (or one of the other linux distros
     of similar age or later). The install instructions are for debian
     based systems. IT WILL NOT WORK WITHOUT A "MODERN" PERL. Yes, you
@@ -102,7 +102,7 @@ You will need the following CPAN packages:
 	sudo cpanm \
 	    TimeDate Net::Telnet Curses Digest::SHA Data::Dumper::Simple \
 	    JSON Mojolicious Data::Structure::Util Math::Round EV JSON::XS \
-	    Net::CIDR::Lite DBI DBD::SQLite3 HTML::Parser IO::Socket::INET6 \
+	    Net::CIDR::Lite DBI DBD::SQLite HTML::Parser IO::Socket::INET6 \
 	    Archive::Zip MailTools libwww-perl IO::Pty Authen::SASL \
 	    Net::SMTP::SSL Email::Sender
 	
@@ -252,11 +252,11 @@ This change not only should make the rebuilding of the users file
 about 2.5 times quicker. How much difference this makes in practise
 remains to be seen.
 
-When you done this, in another shell, run
-/spider/perl/create_dxsql.pl. This will convert the DXQSL system to
-dxqsl.v1j (for the sh/dxqsl <call> command). When this is finished,
-run 'load/dxqsl' in a console (or restart the node, but it isn't
-necessary).
+When you done this, stop the node and, in a shell, run
+/spider/perl/create_dxqsl.pl. This is an offline rebuild of the DXQSL
+SQLite database (dxqsl.db by default) from the spot history (for the
+sh/dxqsl <call> command). Any old dxqsl.v1j files are set aside, not
+merged. When this is finished, start the node again.
 
 This has been done to remove Storable - completely - from active use
 in DXSpider. I have started to get more reports of user file

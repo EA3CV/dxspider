@@ -18,8 +18,8 @@ if (is_callsign(uc $f[0])) {
 	$call = shift @f;
 }
 
-my $sort = lc shift @f if $f[0] =~ /^ann|spots|wwv|wcy|route$/i;
-my $hops = shift @f if $f[0] =~ /^\d+$/;
+my $sort = lc shift @f if defined $f[0] && $f[0] =~ /^(?:ann|spots|wwv|wcy|route)$/i;
+my $hops = shift @f if defined $f[0] && $f[0] =~ /^\d+$/;
 
 return (0, $self->msg('sethop1')) unless $call && $sort && defined $hops;
 
@@ -29,7 +29,8 @@ return (0, $self->msg('filter5', '', $sort, $call)) unless $ref;
 
 delete $ref->{hops};
 $ref->{hops} = $hops if $hops;
-$ref->write;
+my $err = $ref->write;
+return (0, $err) if $err;
 $ref->install;
 
-return (0, $self->msg('sethop2', $hops, '', $sort, $call));
+return (1, $self->msg('sethop2', $hops, '', $sort, $call));

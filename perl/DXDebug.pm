@@ -125,8 +125,8 @@ sub dbg
 			my $str = "$t^$tag$l";
 			&$callback($str) if $callback;
 			if ($dbgringlth) {
-				shift @dbgring while (@dbgring > $dbgringlth);
 				push @dbgring, $str;
+				shift @dbgring while (@dbgring > $dbgringlth);
 			}
 			$fp->writeunix($t, $str) unless !$fp || $dbglevel{"nolog$_isdbg"} ; 
 		}
@@ -248,7 +248,7 @@ sub dbgprintring
 	return unless $fp;
 	my $i = shift || 0;
 	my $count = @dbgring;
-	$i =  @dbgring-$i if $i;
+	$i = $i > 0 && $i < $count ? $count - $i : 0;
 	return 0 unless $i < $count;	# do nothing if there is nothing to print
 
 	my $first;

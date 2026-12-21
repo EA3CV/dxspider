@@ -9,6 +9,7 @@ my @f = split /\s+/, $line;
 my @out;
 
 my $name = shift @f if @f;
+return (1, "usage: dbshow <database name> <key> ...") unless defined $name && length $name;
 my $db = DXDb::getdesc($name);
 return (1, $self->msg('db3', $name)) unless $db;
 
@@ -17,10 +18,16 @@ push @db, $name;
 push @db, @{$db->chain} if $db->chain;
 
 my $n;
+my $partial;
 foreach  $n (@db) {
 	$db = DXDb::getdesc($n);
-	return (1, $self->msg('db3', $n)) unless $db;
-	
+	unless ($db) {
+		# keep what has been found and carry on with the rest of the chain
+		push @out, $self->msg('db3', $n);
+		$partial = 1;
+		next;
+	}
+
 	if ($db->remote) {
 
 		# remote databases
@@ -32,7 +39,7 @@ foreach  $n (@db) {
 		push @out, $self->msg('db11', $db->remote);
 		push @f, " " unless @f;
 		for (@f) {
-			my $n = DXDb::newstream($self->call);
+			my $n = DXDb::newstream($self->call, $db->remote);
 			DXProt::route(undef, $db->remote, DXProt::pc44($main::mycall, $db->remote, $n, uc $db->name,uc $_, $self->call));
 		}
 #		last;
@@ -45,10 +52,10 @@ foreach  $n (@db) {
 #		push @out, "@f";
 		for (@f) {
 			push @out, $db->name . " $_";
-			my $value = $db->getkey($_) || "";
+			my $value = $db->getkey($_);
 #			push @out, $db->name . ": $_ :";
-			if ($value) {
-				push @out, split /\n/, $value;
+			if (defined $value) {
+				push @out, length($value) ? split(/\n/, $value) : "";
 				$count++;
 			} else {
 				push @out, $self->msg('db2', uc $_, uc $db->{name});
@@ -61,5 +68,7 @@ foreach  $n (@db) {
 		}
 	}
 }
+
+push @out, "Partial results: one or more chained databases are unavailable" if $partial;
 
 return (1, @out);

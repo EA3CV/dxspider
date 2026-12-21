@@ -67,7 +67,8 @@ sub _genfn
 	my $year = $jdate->year;
 	my $thing = $jdate->thing;
 	
-	my $fn = sprintf "$self->{prefix}/$year/%02d", $thing if $jdate->isa('Julian::Month');
+	my $fn;
+	$fn = sprintf "$self->{prefix}/$year/%02d", $thing if $jdate->isa('Julian::Month');
 	$fn = sprintf "$self->{prefix}/$year/%03d", $thing if $jdate->isa('Julian::Day');
 	$fn .= ".$self->{suffix}" if $self->{suffix};
 	return $fn;
@@ -85,6 +86,10 @@ sub open
 		mkdir($dir, 0777) if ! -e $dir;
 	}
 
+	# Release the previous handle before changing the file cursor. On an
+	# open failure the attempted date remains available to openprev/opennext,
+	# but no stale handle can be reused by write().
+	$self->close;
 	$self->{fn} = $self->_genfn($jdate);
 	
 	$mode = 'r' if !$mode;
@@ -161,7 +166,18 @@ sub write($$$)
 		$self->{mode} ne ">>" || 
 		$jdate->year != $self->{jdate}->year || 
 		$jdate->thing != $self->{jdate}->thing) {
-		$self->open($jdate, ">>") or confess "can't open $self->{fn} $!";
+		unless ($self->open($jdate, ">>")) {
+			# A log that cannot be opened must not stop the node. The error cannot
+			# be reported through the log itself (it would recurse), so it goes to
+			# STDERR, once per file until the file can be opened again.
+			my $err = "$!";
+			if (($self->{open_err} || '') ne $self->{fn}) {
+				$self->{open_err} = $self->{fn};
+				print STDERR "DXLog: can't open $self->{fn} for append: $err\n";
+			}
+			return 0;
+		}
+		delete $self->{open_err};
 	}
 
 	return $self->{fh}->print("$line\n");

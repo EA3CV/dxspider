@@ -111,10 +111,10 @@ sub parse_ssids
             my ($from, $to) = ($1, $2);
 
             return (0, "Invalid SSID range '$part'")
-                if $from > $to;
+                if $from > $to || $to > 99;    # checked before expanding
 
             push @result, ($from .. $to);
-        } elsif ($part =~ /^\d+$/) {
+        } elsif ($part =~ /^\d+$/ && $part <= 99) {
             push @result, $part;
         } else {
             return (0, "Invalid SSID specification '$part'");

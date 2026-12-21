@@ -10,17 +10,28 @@ my ($self, $line) = @_;
 my @args = split /\s+/, uc $line;
 my $buddies;
 my @out;
+my @invalid;
 
-my @buddies = @{$self->user->buddies};
+my $user = $self->user;
+my @buddies = @{$user->buddies || []};
 
 foreach my $call (@args) {
-	push(@out, $self->msg('e22', $call)), next unless is_callsign($call);
+	unless (is_callsign($call)) {
+		my $m = $self->msg('e22', $call);
+		push @out, $m;
+		push @invalid, $m;
+		next;
+	}
 	next if $call eq $self->call;
-	@buddies = grep $_ ne $call, @buddies; 
+	@buddies = grep $_ ne $call, @buddies;
 	push @out, $self->msg('buddyu', $call);
 }
 
-$self->user->buddies(\@buddies);
-$self->user->put;
+my %previous = %$user;
+$user->buddies(\@buddies);
+unless (eval { $user->put }) {
+	%$user = %previous;
+	return (1, @invalid, $self->msg('e2', 'Unable to save buddy list'));
+}
 
 return (1, @out);

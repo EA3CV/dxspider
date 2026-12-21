@@ -51,8 +51,8 @@ sub new
 	
 	$self->{fp} = DXLog::new('debug', 'dat', 'd');
 	
-	my @today = Julian::unixtoj(time);
-	my $fh = $self->{fh} = $self->{fp}->open(@today);
+	my $today = $self->{fp}->unixtoj(time);
+	my $fh = $self->{fh} = $self->{fp}->open($today);
 	$fh->seek(0, 2);
 	$self->{regexp} = $regexp if $regexp;
 	$self->{nolines} = $nolines;

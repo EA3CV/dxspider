@@ -17,6 +17,9 @@ use Mojo::IOLoop::Subprocess;
 use Mojo::JSON     qw(encode_json decode_json);
 use File::Basename qw(dirname);
 use File::Spec;
+use File::Temp qw(tempfile tempdir);
+use Fcntl qw(S_ISREG);
+use Errno qw(ENOENT);
 use File::Path     qw(make_path remove_tree);
 use File::Find     qw(find);
 use Time::HiRes    qw(time);
@@ -42,6 +45,7 @@ sub new {
         error      => undef,
         written    => 0,
         dropped    => 0,
+        uncertain  => 0,
         last_write => undef,
         logger     => $opt{logger},
         create_v2 => 1,
@@ -151,6 +155,13 @@ sub _create_database_schema {
 }
 
 sub _payload_columns { return $_[0] == 2 ? 'payload,codec' : 'payload_json'; }
+
+# Stored samples that cannot be read are left out of the answer. Say so,
+# once per query, instead of dropping them without a trace.
+sub _warn_unreadable {
+    my ( $query, $count ) = @_;
+    warn "history $query: $count stored sample(s) unreadable, ignored\n" if $count;
+}
 sub _payload_decode {
     my ($schema,$json,$codec) = @_;
     return $schema == 2 ? unpack_bytes($codec,$json) : $json;
@@ -199,6 +210,51 @@ sub _archive_old_history {
         die $err;
     }
     return $archive;
+}
+
+# Build a new database privately on the same filesystem. A failed schema
+# creation must not leave an invalid database at the authoritative path.
+sub _create_history_database {
+    my ($self, $path, $version) = @_;
+    for my $suffix ('-wal', '-shm', '-journal') {
+        die 'history_orphan_sqlite_sidecars' if -e "$path$suffix" || -l "$path$suffix";
+    }
+    my $stage = tempdir('.dxhistory-create-XXXXXX', DIR => dirname($path), CLEANUP => 0);
+    my $candidate = "$stage/dxhistory.db";
+    my $writer;
+    my $ok = eval {
+        $writer = DBI->connect("dbi:SQLite:dbname=$candidate", '', '', {
+            RaiseError => 1, PrintError => 0, AutoCommit => 1,
+            sqlite_busy_timeout => 1000,
+        }) or die 'history_create_connect_failed';
+        _create_database_schema($writer, $version);
+        die 'history_schema_verification_failed'
+          unless _database_schema_version($writer) == $version;
+        $writer->disconnect or die 'history_create_disconnect_failed';
+        undef $writer;
+        # Do not publish a database whose committed state still depends on
+        # a private WAL or rollback journal. Normal last-close checkpoints it.
+        for my $suffix ('-wal', '-shm', '-journal') {
+            die 'history_create_sidecars_remaining' if -e "$candidate$suffix" || -l "$candidate$suffix";
+            die 'history_orphan_sqlite_sidecars' if -e "$path$suffix" || -l "$path$suffix";
+        }
+        # link is atomic and refuses an unexpectedly existing destination.
+        link($candidate, $path) or die "history_create_publish_failed: $!";
+        1;
+    };
+    my $err = $@;
+    if ($writer) {
+        eval { $writer->disconnect };
+        undef $writer;
+    }
+    my $clean = eval { remove_tree($stage, {error => \my $errors}); !@$errors && !-e $stage };
+    unless ($clean) {
+        my $msg = "history_create_cleanup_failed: $stage";
+        die "$err; $msg" unless $ok;
+        $self->_log_event('error', $msg);
+    }
+    die $err unless $ok;
+    return 1;
 }
 
 sub _prepare_database {
@@ -253,19 +309,13 @@ sub _prepare_database {
     # Existing databases are NEVER opened with SQLite's implicit-create flag.
     # A transient I/O/permission/busy error must not become schema mismatch.
     my $ok = eval {
-        my %attrs = (
-            RaiseError          => 1,
-            PrintError          => 0,
-            AutoCommit          => 1,
-            sqlite_busy_timeout => 1000,
-        );
-        $attrs{sqlite_open_flags} = 0x00000001
-          if $exists;    # SQLITE_OPEN_READONLY
-        my $dbh = DBI->connect( "dbi:SQLite:dbname=$path", '', '', \%attrs )
-          or die 'history_connect_failed';
-        my $valid = $exists ? _database_schema_version($dbh) : 0;
-        $dbh->disconnect;
         if ($exists) {
+            my $dbh = DBI->connect("dbi:SQLite:dbname=$path", '', '', {
+                RaiseError => 1, PrintError => 0, AutoCommit => 1,
+                sqlite_busy_timeout => 1000, sqlite_open_flags => 0x00000001,
+            }) or die 'history_connect_failed';
+            my $valid = _database_schema_version($dbh);
+            $dbh->disconnect;
             die 'history_schema_incompatible' unless $valid;
 
             # Adding optional indexes is non-destructive, but failure is fatal.
@@ -286,24 +336,8 @@ sub _prepare_database {
             $writer->disconnect;
         }
         else {
-            # Create only when absent. Never unlink an existing DB/WAL/SHM.
-            die 'history_orphan_sqlite_sidecars'
-              if -e "$path-wal" || -e "$path-shm";
-            my $writer = DBI->connect(
-                "dbi:SQLite:dbname=$path",
-                '', '',
-                {
-                    RaiseError          => 1,
-                    PrintError          => 0,
-                    AutoCommit          => 1,
-                    sqlite_busy_timeout => 1000,
-                }
-            ) or die 'history_create_connect_failed';
             my $version = $SCHEMA_VERSION;
-            _create_database_schema($writer,$version);
-            die 'history_schema_verification_failed'
-              unless _database_schema_ok($writer);
-            $writer->disconnect;
+            $self->_create_history_database($path, $version);
             $self->{schema_version} = $version;
             $self->_log_event( 'info',
                 "history database created schema=$version path=$path" );
@@ -316,6 +350,7 @@ sub _prepare_database {
         $self->_log_event( 'error', $self->{error} );
         return 0;
     }
+    $self->{error} = undef;
     $self->_log_event( 'debug',
         "history ready schema=$self->{schema_version} path=$path" );
     return 1;
@@ -330,6 +365,7 @@ sub status {
         busy       => $self->{busy} ? 1 : 0,
         written    => 0 + $self->{written},
         dropped    => 0 + $self->{dropped},
+        uncertain  => 0 + $self->{uncertain},
         last_write => $self->{last_write},
         error      => $self->{error},
         schema_version => $self->{schema_version},
@@ -338,7 +374,7 @@ sub status {
 
 sub enqueue {
     my ( $self, $kind, $payload ) = @_;
-    return 0 unless $self->{enabled};
+    return 0 unless $self->{enabled} && !$self->{closing};
     return 0 unless defined $kind && ref($payload) eq 'HASH';
     return 0
       unless $kind =~
@@ -359,19 +395,56 @@ sub enqueue {
     return 1;
 }
 
+
+# Final flush for an orderly shutdown. New samples are refused from now on.
+# $done->($queued, $busy) is called once: when everything queued has been
+# written, or when $timeout seconds have passed.
+sub drain {
+    my ( $self, $timeout, $done ) = @_;
+    $self->{closing} = 1;
+    my $deadline = time + $timeout;
+    my $step;
+    $step = sub {
+        my $queued = $self->{enabled} ? scalar @{ $self->{queue} } : 0;
+        if ( ( !$queued && !$self->{busy} ) || time >= $deadline ) {
+            $done->( $queued, $self->{busy} ? 1 : 0 );
+            return;
+        }
+        eval { $self->_flush_async; 1 }
+          or $self->_log_event( 'error', "history final flush failed: $@" );
+        Mojo::IOLoop->timer( 0.1 => $step );
+    };
+    $step->();
+    return;
+}
+
 sub _flush_async {
     my ($self) = @_;
     return unless $self->{enabled};
     return if $self->{busy} || $self->{limit_busy};
     return unless @{ $self->{queue} };
+
+    # The database vanished during an earlier flush. Initialise it through the
+    # normal startup path, which validates and creates the schema, instead of
+    # letting the flush writer create an empty file.
+    if ( $self->{reinit} ) {
+        $self->{reinit} = 0;
+        unless ( -e $self->{path} ) {
+            $self->_log_event( 'error',
+                "history database missing; initialising it again path=$self->{path}" );
+            $self->{enabled} = 0;
+            $self->activate;
+            return unless $self->{enabled};
+        }
+    }
     my @batch = splice @{ $self->{queue} }, 0, 32;
     my ( $path, $max_rows, $retention ) = @$self{qw(path max_rows retention)};
     my $schema = $self->{schema_version};
     my $rank_shadow = ($self->{rank_shadow} || $self->{rank_fast}) ? 1 : 0;
     $self->{busy} = 1;
-    my $sp = Mojo::IOLoop::Subprocess->new;
-    $sp->run(
-        sub {
+    my $completed = 0;
+    my $phase = 'pre';    # 'pre': nothing can have been committed yet
+    my $run = sub {
             my ($subprocess) = @_;
             require DBI;
             my $dir = dirname($path);
@@ -384,6 +457,7 @@ sub _flush_async {
                     PrintError          => 0,
                     AutoCommit          => 1,
                     sqlite_busy_timeout => 1000,
+                    sqlite_open_flags   => 0x00000002,    # READWRITE, never CREATE
                 }
             );
             $dbh->do('PRAGMA journal_mode=WAL');
@@ -414,7 +488,10 @@ sub _flush_async {
 "DELETE FROM samples WHERE id IN (SELECT id FROM samples ORDER BY id ASC LIMIT $n)"
                 );
             }
-            $dbh->commit;
+            # From here on the outcome of the transaction is not certain: the
+            # caller must not requeue (and so possibly duplicate) the batch.
+            $phase = 'commit';
+            eval { $dbh->commit; 1 } or die "history_commit_uncertain: $@";
             # Optional bounded shadow maintenance, strictly after original commit.
             # Failure cannot roll back or misreport already-committed samples.
             if ($rank_shadow) {
@@ -424,29 +501,109 @@ sub _flush_async {
                     1;
                 } or warn "rank shadow rebuild failed: $@";
             }
-            $dbh->disconnect;
+            eval { $dbh->disconnect };    # the batch is committed: never report a failure now
             return scalar @batch;
-        },
-        sub {
+    };
+    # A failure before the commit is known to have written nothing (the
+    # transaction is rolled back) and can be retried. Any later failure is
+    # reported as uncertain.
+    my $work = sub {
+            $phase = 'pre';
+            my @r = eval { $run->(@_) };
+            if ( my $e = $@ ) {
+                $e = "$e";
+                die $e if $e =~ /\Ahistory_commit_uncertain:/;
+                die( ( $phase eq 'pre' ? 'history_precommit_failed: ' : 'history_commit_uncertain: ' ) . $e );
+            }
+            return @r;
+    };
+    my $complete = sub {
             my ( $subprocess, $err, $written ) = @_;
+            return if $completed++;
             $self->{busy} = 0;
             if ($err) {
                 $self->{error} = "$err";
-                $self->{dropped} += scalar @batch;
-                $self->_log_event( 'error',
-                        "history flush failed; dropped="
-                      . scalar(@batch)
-                      . ": $err" );
+                $self->{reinit} = 1 unless -e $path;
+                if ( "$err" !~ /\A(?:history_precommit_failed|history_flush_launch_failed):/ ) {
+                    # The batch may or may not be in the database (failed
+                    # commit, lost worker, unknown error): it is neither
+                    # requeued (duplicates) nor counted as dropped or written.
+                    $self->{uncertain} += scalar @batch;
+                    $self->_log_event( 'error',
+                            "history flush outcome uncertain; samples="
+                          . scalar(@batch)
+                          . " not requeued and not counted as written: $err" );
+                }
+                else {
+                    # Failure known to precede any commit. Each sample is
+                    # requeued once, at the front and in order,
+                    # and retried on the next scheduled flush. A sample that
+                    # already failed once, or any sample while the history is
+                    # disabled, is dropped. max_queue still applies: the oldest
+                    # are dropped first, as in enqueue().
+                    my ( @retry, $drop );
+                    $drop = 0;
+                    for my $s (@batch) {
+                        if ( $s->{retried} || !$self->{enabled} ) { ++$drop }
+                        else { $s->{retried} = 1; push @retry, $s }
+                    }
+                    unshift @{ $self->{queue} }, @retry;
+                    my $over = @{ $self->{queue} } - $self->{max_queue};
+                    if ( $over > 0 ) {
+                        splice @{ $self->{queue} }, 0, $over;
+                        $drop += $over;
+                    }
+                    $self->{dropped} += $drop;
+                    $self->_log_event( 'error',
+                            "history flush failed; requeued="
+                          . scalar(@retry)
+                          . " dropped=$drop: $err" );
+                }
             }
             else {
                 $self->{error} = undef;
                 $self->{written} += 0 + ( $written // 0 );
                 $self->{last_write} = time;
             }
+            # No immediate retry after a failure: the next enqueue retries.
             Mojo::IOLoop->next_tick( sub { $self->_flush_async } )
-              if $self->{enabled} && @{ $self->{queue} };
-        }
-    );
+              if !$err && $self->{enabled} && @{ $self->{queue} };
+    };
+    my $started = eval {
+        my $sp = Mojo::IOLoop::Subprocess->new;
+        $sp->run($work, $complete);
+        1;
+    };
+    unless ($started) {
+        my $err = $@;
+        die $err if $completed;
+        $complete->(undef, "history_flush_launch_failed: $err", undef);
+    }
+}
+
+# Read-only requests share one completion contract.  Launch failures must
+# reach the caller even when the worker cannot be constructed or started.
+sub _run_read_async {
+    my ($self, $cb, $work) = @_;
+    my $completed = 0;
+    my $complete = sub {
+        my ($sp, $err, $result) = @_;
+        return if $completed++;
+        $cb->($err ? "$err" : undef, $result);
+    };
+    my $result;
+    my $started = eval {
+        my $sp = Mojo::IOLoop::Subprocess->new;
+        $result = $sp->run($work, $complete);
+        1;
+    };
+    unless ($started) {
+        my $err = $@;
+        die $err if $completed;
+        $self->_log_event('error', "history read launch failed: $err");
+        $complete->(undef, 'history_launch_failed', undef);
+    }
+    return $result;
 }
 
 sub latest_snapshots_async {
@@ -455,8 +612,7 @@ sub latest_snapshots_async {
     die 'latest_snapshots_async requires cb' unless ref($cb) eq 'CODE';
     my $path = $self->{path};
     my $schema = $self->{schema_version};
-    my $sp   = Mojo::IOLoop::Subprocess->new;
-    $sp->run(
+    return $self->_run_read_async($cb,
         sub {
             require DBI;
             my $dbh = DBI->connect(
@@ -476,6 +632,7 @@ sub latest_snapshots_async {
             $schema = _database_schema_version($dbh);
             die 'history_unknown_or_invalid_schema' unless $schema;
             my %out;
+            my $unreadable = 0;
             for my $kind (qw(status connections traffic rbn self_health)) {
                 my $r = $dbh->selectrow_arrayref(
 'SELECT collected_at,' . ($schema == 2 ? 'payload,codec' : 'payload_json,NULL') . ' FROM samples WHERE kind=? ORDER BY collected_at DESC,id DESC LIMIT 1',
@@ -483,16 +640,13 @@ sub latest_snapshots_async {
                 );
                 next unless $r;
                 my $payload = eval { decode_json( _payload_decode($schema,$r->[1],$r->[2]) ) };
-                next unless ref($payload) eq 'HASH';
+                unless ( ref($payload) eq 'HASH' ) { ++$unreadable; next }
                 $out{$kind} =
                   { collected_at => 0 + $r->[0], payload => $payload };
             }
+            _warn_unreadable( 'latest', $unreadable );
             $dbh->disconnect;
             return \%out;
-        },
-        sub {
-            my ( $subprocess, $err, $result ) = @_;
-            $cb->( $err ? "$err" : undef, $result );
         }
     );
 }
@@ -512,8 +666,7 @@ sub query_window_async {
     return $cb->( 'invalid_window', undef ) unless exists $windows{$window};
     my $path    = $self->{path};
     my $seconds = $windows{$window};
-    my $sp      = Mojo::IOLoop::Subprocess->new;
-    $sp->run(
+    return $self->_run_read_async($cb,
         sub {
             require DBI;
             my $now  = time;
@@ -595,10 +748,6 @@ sub query_window_async {
                     path      => $path,
                 },
             };
-        },
-        sub {
-            my ( $subprocess, $err, $result ) = @_;
-            $cb->( $err ? "$err" : undef, $result );
         }
     );
 }
@@ -712,8 +861,7 @@ sub semantic_window_async {
     my $seconds = $windows{$window};
     my $path    = $self->{path};
     my $schema = $self->{schema_version};
-    my $sp      = Mojo::IOLoop::Subprocess->new;
-    $sp->run(
+    return $self->_run_read_async($cb,
         sub {
             require DBI;
             my $now  = time;
@@ -746,10 +894,11 @@ sub semantic_window_async {
                 'SELECT MIN(collected_at),MAX(collected_at) FROM samples');
             $dbh->disconnect;
             my %series;
+            my $unreadable = 0;
             for my $r (@$rows) {
                 my ( $kind, $at, $json, $codec ) = @$r;
                 my $payload = eval { decode_json(_payload_decode($schema,$json,$codec)) };
-                next unless ref($payload) eq 'HASH';
+                unless ( ref($payload) eq 'HASH' ) { ++$unreadable; next }
                 push @{ $series{$kind} },
                   {
                     at      => 0 + $at,
@@ -757,6 +906,7 @@ sub semantic_window_async {
                     boot_id => $payload->{boot_id}
                   };
             }
+            _warn_unreadable( 'window', $unreadable );
             my %result;
             for my $kind ( sort keys %series ) {
                 my $all = $series{$kind};
@@ -876,10 +1026,6 @@ sub semantic_window_async {
                     metadata => 'not aggregated'
                 }
             };
-        },
-        sub {
-            my ( $subprocess, $err, $result ) = @_;
-            $cb->( $err ? "$err" : undef, $result );
         }
     );
 }
@@ -908,8 +1054,7 @@ sub metrics_series_async {
     my $schema = $self->{schema_version};
     my $rank_shadow = $self->{rank_shadow} ? 1 : 0;
     my $rank_fast = $self->{rank_fast} ? 1 : 0;
-    my $sp = Mojo::IOLoop::Subprocess->new;
-    $sp->run(
+    return $self->_run_read_async($cb,
         sub {
             require DBI;
             my $now    = time;
@@ -936,12 +1081,15 @@ sub metrics_series_async {
             SELECT s.kind,s.collected_at,s.payload_json
               FROM samples s
               JOIN (
-                    SELECT kind,CAST((collected_at-?)/? AS INTEGER) AS bucket_no,MAX(id) AS id
+                    SELECT kind,CAST((collected_at-?)/? AS INTEGER) AS bucket_no,MAX(collected_at) AS latest_at
                       FROM samples
                      WHERE collected_at>=?
                        AND kind IN ('status','connections','traffic','rbn','self_health','system')
                      GROUP BY kind,bucket_no
-                   ) q ON q.id=s.id
+                   ) q ON s.id=(
+                        SELECT MAX(t.id) FROM samples t
+                         WHERE t.kind=q.kind AND t.collected_at=q.latest_at
+                    )
             UNION ALL
             SELECT kind,collected_at,payload_json
               FROM samples
@@ -999,11 +1147,15 @@ sub metrics_series_async {
           # neighbour rates and logical-origin rates. Decode each selected JSON
           # payload once and reuse it throughout this request.
             my %decoded_row;
+            my $unreadable_seen;
             my $decode_row = sub {
                 my ($r) = @_;
                 my $key = "$r";
                 return $decoded_row{$key} if exists $decoded_row{$key};
                 my $x = eval { decode_json( _payload_decode($schema,$r->[2],$r->[3]) ) };
+                # rows are decoded on demand: report the first one only
+                warn "history metrics: unreadable stored sample(s), ignored\n"
+                    if ref($x) ne 'HASH' && !$unreadable_seen++;
                 return $decoded_row{$key} = ( ref($x) eq 'HASH' ? $x : undef );
             };
             my @fixed = (
@@ -1631,8 +1783,7 @@ sub metrics_series_async {
                     missing => 'missing buckets are not zero'
                 }
             };
-        },
-        sub { my ( $sp, $err, $r ) = @_; $cb->( $err ? "$err" : undef, $r ) }
+        }
     );
 }
 
@@ -1654,8 +1805,7 @@ sub timeline_async {
     $limit = 1000 if $limit > 1000;
     my ( $seconds, $path ) = ( $windows{$window}, $self->{path} );
     my $schema = $self->{schema_version};
-    my $sp = Mojo::IOLoop::Subprocess->new;
-    $sp->run(
+    return $self->_run_read_async($cb,
         sub {
             require DBI;
             my $now  = time;
@@ -1685,11 +1835,12 @@ sub timeline_async {
             $dbh->disconnect;
             my ( %prev, @events );
             my @state = qw(channels users nodes rbn web pending_connects);
+            my $unreadable = 0;
 
             for my $r (@$rows) {
                 my ( $kind, $at, $json, $codec ) = @$r;
                 my $x = eval { decode_json(_payload_decode($schema,$json,$codec)) };
-                next unless ref $x eq 'HASH';
+                unless ( ref $x eq 'HASH' ) { ++$unreadable; next }
                 my $p = $prev{$kind};
                 if ($p) {
                     my $pb = defined $p->{boot_id} ? "$p->{boot_id}" : '';
@@ -1761,6 +1912,7 @@ sub timeline_async {
                 }
                 $prev{$kind} = $x;
             }
+            _warn_unreadable( 'events', $unreadable );
             @events = sort { $b->{at} <=> $a->{at} } @events;
             splice( @events, $limit ) if @events > $limit;
             my $cs = defined $oldest && $oldest > $from ? $oldest : $from;
@@ -1789,8 +1941,7 @@ sub timeline_async {
                       'state deltas are not inferred across boot boundaries'
                 }
             };
-        },
-        sub { my ( $sp, $err, $r ) = @_; $cb->( $err ? "$err" : undef, $r ) }
+        }
     );
 }
 
@@ -1996,6 +2147,36 @@ sub _history_assert_no_symlink_path {
     return $p;
 }
 
+# Remove temporaries left by an interrupted compression. Only regular files of
+# ours with the exact generated name, unchanged for a day and not locked by a
+# running compression are removed.
+sub _history_remove_stale_temps {
+    my ( $dir, $age ) = @_;
+    require Fcntl;
+    $age //= 86400;
+    opendir( my $dh, $dir ) or return 0;
+    my @names = grep { /\A\.dxweb-gzip-[A-Za-z0-9_]{6}\z/ } readdir $dh;
+    closedir $dh;
+    my $removed = 0;
+    for my $name (@names) {
+        my $path = "$dir/$name";
+        my @named = lstat($path);
+        next unless @named && -f _ && $named[4] == $> && time - $named[9] >= $age;
+        sysopen( my $fh, $path, Fcntl::O_RDONLY() | Fcntl::O_NONBLOCK() | Fcntl::O_NOFOLLOW() )
+          or next;
+        my @held = stat($fh);
+        if (   flock( $fh, Fcntl::LOCK_EX() | Fcntl::LOCK_NB() )
+            && @held
+            && $held[0] == $named[0]
+            && $held[1] == $named[1] )
+        {
+            ++$removed if unlink $path;
+        }
+        close $fh;
+    }
+    return $removed;
+}
+
 sub _history_collect_safe_files {
     my ( $root, $family, $year, $rel ) = @_;
     my $path = _history_assert_no_symlink_path( $root, $rel );
@@ -2033,6 +2214,50 @@ sub _history_file_identity {
     return unless @st && ($st[2] & 0170000)==0100000 && $st[3]==1;
     return join(':',@st[0,1,2,3,4,5,7,9,10]);
 }
+# The original is removed only after the compressed copy is on disk and its
+# contents have been read back and compared with the original.
+sub _gzip_verify {
+    my ($src,$gz,$label)=@_;
+    require IO::Handle;
+    require IO::Uncompress::Gunzip;
+    open(my $out,'+<:raw',$gz) or die "compress_verify_failed:$label:$!";
+    $out->sync or die "compress_sync_failed:$label:$!";
+    close($out) or die "compress_sync_failed:$label:$!";
+    open(my $in,'<:raw',$src) or die "compress_verify_failed:$label:$!";
+    my $z=IO::Uncompress::Gunzip->new($gz,Transparent=>0,MultiStream=>1)
+        or die "compress_verify_failed:$label";
+    while (1) {
+        my ($a,$b)=('','');
+        my $n=$z->read($a,65536);
+        die "compress_verify_failed:$label" unless defined($n) && $n>=0;
+        my $want=$n||1;
+        my $got=0;
+        while ($got<$want) {
+            my $r=read($in,$b,$want-$got,$got);
+            die "compress_verify_failed:$label:$!" unless defined $r;
+            last unless $r;
+            $got+=$r;
+        }
+        die "compress_verify_mismatch:$label" unless $got==$n && substr($a,0,$n) eq $b;
+        last unless $n;
+    }
+    $z->close or die "compress_verify_failed:$label";
+    close($in) or die "compress_verify_failed:$label:$!";
+    return 1;
+}
+
+# Best effort: not every file system allows a directory to be synchronised.
+sub _gzip_sync_dir {
+    my ($path)=@_;
+    require IO::Handle;
+    require File::Basename;
+    if (open(my $dh,'<',File::Basename::dirname($path))) {
+        eval { $dh->sync };
+        close($dh);
+    }
+    return;
+}
+
 sub _gzip_file_safe {
     my ($src,$dst,$label,$expected)=@_;
     require Fcntl;
@@ -2045,7 +2270,10 @@ sub _gzip_file_safe {
     my $identity=_history_file_identity(stat($in));
     die "compress_stat_failed:$label" unless defined $identity;
     die "compress_source_changed:$label" if defined($expected) && $identity ne $expected;
+    _history_remove_stale_temps(File::Basename::dirname($dst));
     my ($out,$tmp)=File::Temp::tempfile('.dxweb-gzip-XXXXXX',DIR=>File::Basename::dirname($dst),UNLINK=>0);
+    # held while the file is in use, so that a clean-up leaves it alone
+    flock($out,Fcntl::LOCK_EX()|Fcntl::LOCK_NB());
     my @temp_stat=stat($out);
     my $published=0;
     my $same_inode=sub {
@@ -2065,8 +2293,10 @@ sub _gzip_file_safe {
         close($in) or die "compress_input_close_failed:$label";
         die "compress_source_changed:$label" unless $source_current->();
         die "compress_temp_changed:$label" unless $same_inode->($tmp);
+        _gzip_verify($src,$tmp,$label);
         link($tmp,$dst) or die "compress_publish_failed:$label:$!";
         $published=1;
+        _gzip_sync_dir($dst);
         die "compress_destination_changed:$label" unless $same_inode->($dst);
         die "compress_temp_cleanup_failed:$label" unless $same_inode->($tmp) && unlink($tmp);
         # Recheck source immediately before deletion. This does not claim to
@@ -2094,14 +2324,25 @@ sub limit_preview_async {
     return $cb->('invalid_limit') unless defined $limit && !ref($limit) && "$limit" =~ /\A[1-9][0-9]{0,11}\z/;
     return $cb->('history_busy') if $self->{busy} || $self->{limit_busy};
     my $path = $self->{path};
-    my $sp = Mojo::IOLoop::Subprocess->new;
-    $sp->run(sub {
+    return $self->_run_read_async($cb, sub {
         require DBI;
         my $db = DBI->connect("dbi:SQLite:dbname=$path",'', '', {RaiseError=>1,PrintError=>0,sqlite_open_flags=>1,sqlite_busy_timeout=>1000});
         my ($count) = $db->selectrow_array('SELECT COUNT(*) FROM samples');
         $db->disconnect;
         return {current=>0+$count,limit=>0+$limit,delete_count=>($count>$limit?$count-$limit:0)};
-    },sub {my ($sp,$err,$r)=@_;$cb->($err?"$err":undef,$r)});
+    });
+}
+
+# Same-directory, exclusively created staging files. Record the path before
+# writing so the transaction failure path can clean up partial files.
+sub _limit_stage {
+    my ($file,$label,$content,$mode,$path_ref)=@_;
+    my ($fh,$path)=tempfile("$file.$label-XXXXXXXX",UNLINK=>0);
+    $$path_ref=$path;
+    binmode $fh or die "limit_config_binmode: $!";
+    print {$fh} $content or die "limit_config_write: $!";
+    close $fh or die "limit_config_close: $!";
+    chmod($mode,$path) or die "limit_config_chmod: $!" if defined $mode;
 }
 
 sub limit_apply_async {
@@ -2111,42 +2352,103 @@ sub limit_apply_async {
     return $cb->('history_busy') if $self->{busy} || $self->{limit_busy};
     $self->{limit_busy}=1;
     my ($path,$file)=@$self{qw(path limit_file)};
-    my $sp=Mojo::IOLoop::Subprocess->new;
-    my $started=eval { $sp->run(sub {
+    my $completed = 0;
+    my $work = sub {
         require DBI;
-        my $db=DBI->connect("dbi:SQLite:dbname=$path",'','',{RaiseError=>1,PrintError=>0,AutoCommit=>1,sqlite_busy_timeout=>2000});
-        $db->begin_work;
-        my ($count)=$db->selectrow_array('SELECT COUNT(*) FROM samples');
-        die 'history_changed_repreview_required' unless $count == $expected_count;
-        my $remove=$count>$limit?$count-$limit:0;
-        # Persist the limit before committing deletion, using a same-dir atomic rename.
-        # On commit failure, restore the previous setting before reporting failure.
-        my $old;
-        if (open my $in,'<',$file) {local $/;$old=<$in>;close $in}
-        my $temp="$file.$$";
-        open my $fh,'>',$temp or die "limit_config_open: $!";
-        print {$fh} "$limit\n" or die "limit_config_write: $!";
-        close $fh or die "limit_config_close: $!";
-        if ($remove) {
-            $db->do('DELETE FROM samples WHERE id IN (SELECT id FROM samples ORDER BY id ASC LIMIT ?)',undef,$remove);
-        }
-        # Persist config after DB commit; on config failure rollback is impossible,
-        # therefore stage config rename first, then DB commit and restore on failure.
-        rename $temp,$file or die "limit_config_rename: $!";
-        my $ok=eval {$db->commit;1};
+        my $db=DBI->connect("dbi:SQLite:dbname=$path",'','',{
+            RaiseError=>1,PrintError=>0,AutoCommit=>1,sqlite_busy_timeout=>2000,
+            sqlite_open_flags=>2
+        });
+        my ($temp,$backup,$old_mode,$published,$transaction,$remove);
+        my $ok=eval {
+            $db->begin_work;
+            $transaction=1;
+            my ($count)=$db->selectrow_array('SELECT COUNT(*) FROM samples');
+            die 'history_changed_repreview_required' unless $count == $expected_count;
+            $remove=$count>$limit?$count-$limit:0;
+
+            # Stage both versions before changing the database or config. An
+            # empty previous file is still an existing file, not absence.
+            my @st=lstat($file);
+            if (@st) {
+                die 'limit_config_not_regular' unless S_ISREG($st[2]);
+                $old_mode=$st[2]&0777;
+                open my $in,'<',$file or die "limit_config_read: $!";
+                binmode $in or die "limit_config_binmode: $!";
+                my $old='';
+                while (1) {
+                    my $n=read($in,my $chunk,4096);
+                    die "limit_config_read: $!" unless defined $n;
+                    last unless $n;
+                    $old.=$chunk;
+                }
+                close $in or die "limit_config_read_close: $!";
+                _limit_stage($file, 'rollback', $old, $old_mode, \$backup);
+            } elsif ($! != ENOENT) {
+                die "limit_config_stat: $!";
+            }
+            _limit_stage($file, 'new', "$limit\n", $old_mode, \$temp);
+            if ($remove) {
+                $db->do('DELETE FROM samples WHERE id IN (SELECT id FROM samples ORDER BY id ASC LIMIT ?)',undef,$remove);
+            }
+            rename $temp,$file or die "limit_config_rename: $!";
+            undef $temp;
+            $published=1;
+            $db->commit;
+            $transaction=0;
+            1;
+        };
         unless ($ok) {
-            my $err=$@;
-            if (defined $old) {open my $fh,'>',$temp or die $err;print {$fh} $old;close $fh;rename $temp,$file}
-            else {unlink $file}
+            my $err=$@ || 'history_limit_apply_failed';
+            if ($transaction) {
+                eval {$db->rollback;1} or $err.="; limit_db_rollback_failed: $@";
+            }
+            if ($published) {
+                if (defined $backup) {
+                    if (rename $backup,$file) {undef $backup}
+                    else {
+                        $err.="; limit_config_restore_failed: $!; recovery=$backup";
+                        # Do not delete the only recovery copy.
+                        undef $backup;
+                    }
+                } elsif (!unlink $file) {
+                    $err.="; limit_config_restore_failed: $!; published=$file";
+                }
+            }
+            for my $staged ($temp,$backup) {
+                next unless defined $staged;
+                unlink $staged or $err.="; limit_config_cleanup_failed: $staged: $!";
+            }
+            eval {$db->disconnect;1} or $err.="; limit_db_disconnect_failed: $@";
             die $err;
         }
-        $db->disconnect;
+        # Commit completed. Cleanup failure must not report a failed deletion.
+        if (defined $backup && !unlink $backup) {
+            warn "limit_config_cleanup_failed: $backup: $!\n";
+        }
+        eval {$db->disconnect;1} or warn "limit_db_disconnect_failed: $@";
         return {limit=>0+$limit,deleted=>0+$remove};
-    },sub {my ($sp,$err,$r)=@_;$self->{limit_busy}=0;$self->{max_rows}=0+$limit unless $err;$cb->($err?"$err":undef,$r);Mojo::IOLoop->next_tick(sub{$self->_flush_async}) if @{$self->{queue}}}); 1; };
-    unless ($started) {
+    };
+    my $complete = sub {
+        my ($sp,$err,$r)=@_;
+        return if $completed++;
         $self->{limit_busy}=0;
-        $cb->('history_apply_launch_failed',undef);
-        Mojo::IOLoop->next_tick(sub{$self->_flush_async}) if @{$self->{queue}};
+        $self->{max_rows}=0+$limit unless $err;
+        # Release queued history before calling an external response handler.
+        Mojo::IOLoop->next_tick(sub{$self->_flush_async})
+            if $self->{enabled} && @{$self->{queue}};
+        $cb->($err?"$err":undef,$r);
+    };
+    my $started = eval {
+        my $sp=Mojo::IOLoop::Subprocess->new;
+        $sp->run($work,$complete);
+        1;
+    };
+    unless ($started) {
+        my $err = $@;
+        die $err if $completed;
+        $self->_log_event('error', "history apply launch failed: $err");
+        $complete->(undef,'history_apply_launch_failed',undef);
     }
 }
 
@@ -2157,8 +2459,7 @@ sub maintenance_async {
     my $path  = $self->{path};
     my $root  = $self->{local_data_root};
     my $parts = $opt{history_path};
-    my $sp    = Mojo::IOLoop::Subprocess->new;
-    $sp->run(
+    return $self->_run_read_async($cb,
         sub {
             require DBI;
             my %r = (
@@ -2256,8 +2557,7 @@ sub maintenance_async {
             $r{history_browser} = _history_tree_snapshot( $root, $parts );
             $r{archive_dir}     = "$root/archives";
             return \%r;
-        },
-        sub { my ( $sp, $err, $r ) = @_; $cb->( $err ? "$err" : undef, $r ) }
+        }
     );
 }
 

@@ -222,6 +222,18 @@ sub download_report {
     eval { $state->{self}->send($msg) } if $state->{self} != $main::me;
 }
 
+# When the URL asked for names a data file, keep that name even if the server
+# redirects elsewhere. Script, page and extensionless URLs keep using the name
+# at the end of the redirection.
+sub download_requested_name {
+    my ($url) = @_;
+    my ($path) = split /[?#]/, $url, 2;
+    my ($name) = $path =~ m{\Ahttps?://[^/]+/(?:.*/)?([A-Za-z0-9][A-Za-z0-9_+%-]*(?:\.[A-Za-z0-9_+%-]+)+)\z}i;
+    return undef unless defined $name;
+    return undef if $name =~ /\.(?:php|cgi|aspx?|jsp|s?html?)\z/i;
+    return $name;
+}
+
 sub download_next {
     my ($state) = @_;
     my $job = shift @{$state->{jobs}};
@@ -282,7 +294,7 @@ sub download_next {
                     } elsif (defined($failure = download_transfer_error($res))) {
                         $remote_failure = 1;
                     } else {
-                        my $fn = $name;
+                        my $fn = $name // download_requested_name($url);
                         unless (defined $fn) {
                             my $path = $tx->req->url->to_abs->path;
                             ($fn) = "$path" =~ m{([^/]+)\z};
@@ -321,7 +333,8 @@ sub handle
     my @jobs = eval { download_expand($url) };
     if ($@) { my $err = $@; chomp $err; return (1, "download: ERROR $err") }
     my $batch = $url =~ /\*/ && defined($jobs[0][1]);
-    my $ua = Mojo::UserAgent->new->insecure(1)->max_redirects(5);
+    # A total limit, generous enough for large files on slow links.
+    my $ua = Mojo::UserAgent->new->insecure(1)->max_redirects(5)->request_timeout(600);
     my $mirror_ua = Mojo::UserAgent->new->insecure(0)->max_redirects(0)->request_timeout(30);
     my $state = {self => $self, ua => $ua, mirror_ua => $mirror_ua, jobs => \@jobs, batch => $batch, ok => 0, failed => 0};
     # Separate connection pools: never reuse an IPv6 connection for IPv4.
@@ -329,7 +342,7 @@ sub handle
     # The original URL (Host and TLS SNI) is preserved.
     if ($ua->can('socket_options')) {
         $state->{ipv4_ua} = Mojo::UserAgent->new->insecure(1)->max_redirects(5)
-            ->socket_options({Family => AF_INET, LocalAddr => '0.0.0.0'});
+            ->request_timeout(600)->socket_options({Family => AF_INET, LocalAddr => '0.0.0.0'});
         $state->{mirror_ipv4_ua} = Mojo::UserAgent->new->insecure(0)->max_redirects(0)
             ->request_timeout(30)->socket_options({Family => AF_INET, LocalAddr => '0.0.0.0'});
         $state->{ipv4_supported} = 1;

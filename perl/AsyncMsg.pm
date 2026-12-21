@@ -27,7 +27,17 @@ $deftimeout = 15;
 
 my %outstanding;
 
-sub new 
+# hide credentials carried in a URL before it is written to a trace
+sub redact_url
+{
+	my $s = shift;
+	return $s unless defined $s;
+	$s =~ s/\b((?:user|username|password|passwd|pw|key|api_?key|token)=)[^;&\s]*/$1***/gi;
+	$s =~ s|(://)[^/\s\@]+\@|$1***\@|g;
+	return $s;
+}
+
+sub new
 {
 	my $pkg = shift;
 	my $call = shift;
@@ -89,6 +99,18 @@ sub handle_getpost
 		return;
 	}
 	
+	# a failed connection or an HTTP error is reported, not shown as a result
+	if (my $error = $tx->error) {
+		my $what = $error->{code} ? "HTTP $error->{code} $error->{message}" : $error->{message};
+		$what = 'unknown error' unless defined $what && length $what;
+		$what =~ s/[\r\n]+/ /g;
+		dbg("AsyncMsg: $conn->{_asstate} error: $what") if isdbg('async');
+		my $prefix = $conn->{prefix} || '';
+		$dxchan->send("${prefix}request failed: $what");
+		$conn->disconnect;
+		return;
+	}
+
 	my @lines = split qr{\r?\n}, $tx->res->body;
 	
 	foreach my $msg(@lines) {
@@ -99,7 +121,14 @@ sub handle_getpost
 			# this will crash if the command has been redefined and the filter is a
 			# function defined there whilst the request is in flight,
 			# but this isn't exactly likely in a production environment.
-			$filter->($conn, $msg, $dxchan);
+			unless (eval { $filter->($conn, $msg, $dxchan); 1 }) {
+				my $err = $@;
+				$err =~ s/[\r\n]+/ /g;
+				dbg("AsyncMsg: $conn->{_asstate} filter failed: $err");
+				$dxchan->send(($conn->{prefix} || '') . 'request failed: filter error');
+				$conn->disconnect;
+				return;
+			}
 		} else {
 			my $prefix = $conn->{prefix} || '';
 			$dxchan->send("$prefix$msg");
@@ -114,12 +143,13 @@ sub handle_getpost
 #
 # expects to be called something like from a cmd.pl file:
 #
-# AsyncMsg->get($self, <host>, <port>, <path>, [<key=>value>...]
+# AsyncMsg->get($self, <host>, <path>, [<key=>value>...]
 # 
 # Standard key => value pairs are:
 #
 # filter => CODE ref (e.g. sub { ... })
 # prefix => <string>                 prefix output with this string
+# port => <number>                   HTTP port (default 80)
 #
 # Anything else is taken and sent as (extra) http header stuff e.g:
 #
@@ -170,9 +200,9 @@ sub _getpost
 	my $ua =  Mojo::UserAgent->new;
 	my $s;
 	$s .= $host;
-	$s .= ":$port" unless $conn->{port} == 80;
+	$s .= ":$conn->{port}" unless $conn->{port} == 80;
 	$s .= $path;
-	dbg("AsyncMsg: $sort $s") if isdbg('async');
+	dbg("AsyncMsg: $sort " . redact_url($s)) if isdbg('async');
 	
 	my $tx = $ua->build_tx($sort => $s);
 	$ua->on(error => sub { $conn->_error(@_); });
@@ -215,7 +245,7 @@ sub _error
 	my ($conn, $ua, $err) = @_;
 	return if $conn->{_asyncmsg_closed};
 	$err = "HTTP request failed" unless defined $err && length $err;
-	dbg("AsyncMsg: $conn->{host}:$conn->{port} path $conn->{path} error $err") if isdbg('async');
+	dbg(redact_url("AsyncMsg: $conn->{host}:$conn->{port} path $conn->{path} error $err")) if isdbg('async');
 	$conn->_dxchan_send("$conn->{prefix}$err");
 	$conn->disconnect;
 }

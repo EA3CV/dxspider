@@ -48,16 +48,35 @@ sub handler
 
 	return unless $now != $lasttime;
 
-	# handle things on the timer chain
-	my $t;
-	foreach $t (@timerchain) {
-		if ($now >= $t->{t}) {
-			&{$t->{proc}}() if $t->{proc};
-			$t->{t} = $now + $t->{interval} if exists $t->{interval};
+	# Callbacks may delete timers or add new ones. Walk a snapshot so that
+	# deleting an entry cannot skip the next timer in the chain.
+	my @pending = @timerchain;
+	foreach my $t (@pending) {
+		next unless $t->{proc} && $now >= $t->{t};
+		my $proc = $t->{proc};
+		if (exists $t->{interval}) {
+			_call($proc);
+			$t->{t} = $now + $t->{interval} if $t->{proc};
+		} else {
+			# Retire one-shot timers before invoking their callback, even
+			# if it disconnects a connection or throws an exception.
+			$t->del;
+			_call($proc);
 		}
 	}
 
 	$lasttime = $now;
+}
+
+# A die in one callback must not stop the other timers. It is always logged;
+# confess and croak exit the program and are not caught here.
+sub _call
+{
+	my $proc = shift;
+	local $@;
+	unless (eval { &$proc(); 1 }) {
+		dbg("DXTimer: callback failed: $@");
+	}
 }
 
 sub DESTROY

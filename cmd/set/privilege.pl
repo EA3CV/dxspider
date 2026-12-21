@@ -20,7 +20,7 @@ if ($self->priv < 9 || $self->remotecmd || $self->inscript) {
 	return (1, $self->msg('e5'));
 }
 
-if ($priv < 0 || $priv > 9) {
+unless (defined $priv && $priv =~ /^[0-9]$/) {
   return (1, $self->msg('e5')); 
 }
 
@@ -28,7 +28,9 @@ foreach $call (@args) {
 	$call = uc $call;
 	unless ($self->remotecmd || $self->inscript) {
 		if ($ref = DXChannel::get($call)) {
-			$ref->priv($priv);
+			# a public web session always runs at 0: only the record changes
+			$ref->priv($priv) unless $ref->isa('Web::UserChannel')
+				&& (($ref->{web_owner} && $ref->{web_owner}{web_role}) || '') ne 'dxweb-admin';
 			$ref->user->priv($priv);
 			$ref->user->put();
 			# Revoke the administrative browser generation after persistence.

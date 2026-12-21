@@ -67,10 +67,11 @@ while (@f) {
 $n = 10 unless $n;
 @ref = @all unless $sel || @ref;
 
+if (@ref && ($from != 0 || $to != $all[@all-1]->msgno)) {
+	@ref = grep {$_->msgno >= $from && $_->msgno <= $to} @ref;
+}
+
 if (@ref) {
-	if ($from != 0 || $to != $all[@all-1]->msgno) {
-		@ref = grep {$_->msgno >= $from && $_->msgno <= $to} @ref;
-	}
 	my $i = @ref - $n;
 	$i = 0 unless $i > 0;
 	my $count;

@@ -215,15 +215,18 @@ sub dequeue
 					} else {
 						$conn->send_now("Sorry $msg is an invalid callsign");
 						$conn->disconnect;
+						last;
 					}
 				} else {
 					$conn->send_now("Sorry $msg is an invalid callsign");
 					$conn->disconnect;
+					last;
 				}
 			} elsif ($conn->{state} eq 'WP' ) {
 				my $uref = DXUser::get_current($conn->{call});
 				$msg =~ s/[\r\n]+$//;
-				if ($uref && $msg eq $uref->passwd) {
+				# a record without a password never matches, not even an empty line
+				if ($uref && defined $uref->passwd && length $uref->passwd && $msg eq $uref->passwd) {
 					my $sort = $conn->{csort};
 					$conn->{echo} = $conn->{decho};
 					delete $conn->{decho};
@@ -233,6 +236,7 @@ sub dequeue
 				} else {
 					$conn->send_now("Sorry");
 					$conn->disconnect;
+					last;
 				}
 			} elsif ($conn->{state} eq 'WC') {
 				if (exists $conn->{cmd} && @{$conn->{cmd}}) {
@@ -289,11 +293,18 @@ sub start_connect
 {
 	my $call = shift;
 	my $fn = shift;
-	my $conn = ExtMsg->new(\&main::new_channel); 
+
+	# open the script before anything is registered for this callsign
+	my $f = new IO::File $fn;
+	unless ($f) {
+		dbg("start_connect $call: cannot open $fn: $!");
+		return;
+	}
+
+	my $conn = ExtMsg->new(\&main::new_channel);
 	$conn->{outgoing} = 1;
 	$conn->conns($call);
-	
-	my $f = new IO::File $fn;
+
 	push @{$conn->{cmd}}, <$f>;
 	$f->close;
 	$conn->{state} = 'WC';
@@ -360,6 +371,7 @@ sub _doconnect
 		$r = $conn->connect($line);
 	} elsif ($sort eq 'ax25' || $sort eq 'prog') {
 		$r = $conn->start_program($line, $sort);
+		dbg("connect $conn->{cnum}: '$sort' connections are not supported by this node, disconnected") unless $r;
 	} else {
 		dbg("invalid type of connection ($sort)");
 	}
@@ -445,7 +457,8 @@ sub _doclient
 	my $conn = shift;
 	my $line = shift;
 	my @f = split /\s+/, $line;
-	my $call = uc $f[0] if $f[0];
+	my $call;
+	$call = uc $f[0] if $f[0];
 	$conn->conns($call);
 	$conn->{csort} = $f[1] if $f[1];
 	$conn->{state} = 'C';

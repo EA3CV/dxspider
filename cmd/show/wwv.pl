@@ -27,7 +27,7 @@ while ($f = shift @f) {                 # next field
 }
 
 $from = 1 unless $from;
-$to = 5 unless $to;
+$to = 10 unless $to;
 
 push @out, $self->msg('wwv3');
 my @in = Geomag::search($from, $to, $main::systime);

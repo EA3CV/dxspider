@@ -39,9 +39,9 @@ if ($self->state eq "prompt") {
 		my $w = shift @f;
 		if ($w =~ /^\d+$/) {
 			$msgno = $w;
-		} elsif ($w =~ /^(B|NOP)/i) {
+		} elsif (uc $w eq 'B' || $w =~ /^NOP/i) {	# same flags as send.pl
 			$loc->{private} = '0';
-		} elsif ($w =~ /^P/i) {
+		} elsif (uc $w eq 'P' || $w =~ /^PRI/i) {
 			;
 		} elsif (uc $w eq 'RR') {
 			$loc->{rrreq} = '1';
@@ -57,7 +57,10 @@ if ($self->state eq "prompt") {
 	
 	$oref = DXMsg::get($msgno) if $msgno;
 	return (1, $self->msg('m4', $i)) unless $oref;
-	
+	# same access rule as read.pl
+	return (1, $self->msg('read3', $msgno))
+		if $self->priv < 5 && $oref->private && $oref->to ne $self->call && $oref->from ne $self->call;
+
 	# now save all the 'to' callsigns for later
 	my $to;
 	if ($loc->{private}) {

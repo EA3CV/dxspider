@@ -279,7 +279,8 @@ sub disconnect
 	my $conn = shift;
 	my $count = $conn->{disconnecting}++;
 	my $dbg = isdbg('connll');
-	my ($pkg, $fn, $line) = caller if $dbg;
+	my ($pkg, $fn, $line);
+	($pkg, $fn, $line) = caller if $dbg;
 
 	if ($count >= 2) {
 		dbgtrace((ref $conn) . "::disconnect on call $conn->{call} attempt $conn->{disconnecting} called from ${pkg}::${fn} line $line FORCING CLOSE ") if $dbg;

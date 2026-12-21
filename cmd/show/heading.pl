@@ -12,7 +12,7 @@ my $l;
 my @out;
 my $lat = $self->user->lat;
 my $long = $self->user->long;
-if (!$long && !$lat) {
+if (!(defined($lat) && length($lat) && defined($long) && length($long))) {
         push @out, $self->msg('heade1');
         $lat = $main::mylatitude;
         $long = $main::mylongitude;

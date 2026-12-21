@@ -156,70 +156,60 @@ sub spot_search
 {
 	my $self = shift;
 	my ($expr, $dayfrom, $dayto, $from, $to, $hint, $dofilter, $dxchan) = @_;
-	$dayfrom = 0 if !$dayfrom;
-	$dayto = $Spot::maxdays unless $dayto;
-	$dayto = $dayfrom + $Spot::maxdays if $dayto < $dayfrom;
-	$from = 0 unless $from;
-	$to = $Spot::defaultspots unless $to;
+	$dayfrom ||= 0;
+	$from ||= 0;
+	$to ||= $Spot::defaultspots;
 	$to = $from + $Spot::maxspots
 		if $to - $from > $Spot::maxspots || $to - $from <= 0;
-	
-	dbg("DXSql expr: $expr") if isdbg('search');
-	if ($expr =~ /\$r->/) {
-		$expr =~ s/(?:==|eq)/ = /g;
-		$expr =~ s/\$r->\[10\]/spotteritu/g;
-		$expr =~ s/\$r->\[11\]/spottercq/g;
-		$expr =~ s/\$r->\[12\]/spotstate/g;
-		$expr =~ s/\$r->\[13\]/spotterstate/g;
-		$expr =~ s/\$r->\[14\]/ipaddr/g;
-		$expr =~ s/\$r->\[0\]/freq/g;
-		$expr =~ s/\$r->\[1\]/spotcall/g;
-		$expr =~ s/\$r->\[2\]/time/g;
-		$expr =~ s/\$r->\[3\]/comment/g;
-		$expr =~ s/\$r->\[4\]/spotter/g;
-		$expr =~ s/\$r->\[5\]/spotdxcc/g;
-		$expr =~ s/\$r->\[6\]/spotterdxcc/g;
-		$expr =~ s/\$r->\[7\]/origin/g;
-		$expr =~ s/\$r->\[8\]/spotitu/g;
-		$expr =~ s/\$r->\[9\]/spotcq/g;
-		$expr =~ s/\|\|/ or /g;
-		$expr =~ s/\&\&/ and /g;
-		$expr =~ s/=~\s*m\{\^([%\w]+)[^\}]*\}/ like '$1\%'/g;
-	} else {
-		$expr = '';
-	}  
-	my $fdays = $dayfrom ? "time <= " . ($main::systime - ($dayfrom * 86400)) : "";
-	my $days = "time >= " . ($main::systime - ($dayto * 86400));
-	my $trange = $fdays ? "($fdays and $days)" : $days;
-	$expr .= $expr ? " and $trange" : $trange;
-	my $base = qq{select freq,spotcall,time,comment,spotter,spotdxcc,spotterdxcc,
-origin,spotitu,spotcq,spotteritu,spottercq,spotstate,spotterstate,ipaddr from spot
-where $expr order by time desc, rowid desc};
+	return () if $Spot::maxdays <= 0;
+	my $last = $dayfrom + $Spot::maxdays - 1;
+	$dayto = $last if !defined($dayto) || $dayto eq '' || $dayto < $dayfrom || $dayto > $last;
 
-	if ($dofilter && $dxchan && $dxchan->{spotsfilter}) {
-		my $sth = $self->{dbh}->prepare($base);
-		$sth->execute;
-		my @out;
-		my $count = 0;
+	# The filter grammar is Perl, not SQL. Restrict by UTC calendar days
+	# in SQL, then use the same predicate as the file/cache search. Never
+	# approximate regular expressions or Boolean precedence with SQL LIKE.
+	$expr ||= '1';
+	my $unfiltered = $expr eq '1' && !($dofilter && $dxchan && $dxchan->{spotsfilter});
+	require Filter;
+	my ($ecode, $err) = Filter::compile_expr($expr);
+	die "DXSql spot predicate: $err" unless $ecode;
+	my $midnight = int(time() / 86400) * 86400;
+	my @bind = ($midnight - $dayto * 86400, $midnight - $dayfrom * 86400 + 86400);
+	my $sql = q{select freq,spotcall,time,comment,spotter,spotdxcc,spotterdxcc,
+origin,spotitu,spotcq,spotteritu,spottercq,spotstate,spotterstate,ipaddr from spot
+where time >= ? and time < ? order by time desc, rowid desc};
+	# Only push the result limit into SQL when no Perl filtering is needed.
+	my $offset = $from > 0 ? $from - 1 : 0;
+	if ($unfiltered) {
+		$sql .= ' limit ? offset ?';
+		push @bind, $to - $offset, $offset;
+	}
+	dbg("DXSql spot search: $sql") if isdbg('search');
+	my $sth = $self->prepare($sql) or die 'DXSql spot search prepare failed';
+	my @out;
+	my $ok = eval {
+		$sth->execute(@bind) or die 'DXSql spot search execute failed';
+		my $count = $unfiltered ? $offset : 0;
 		while (my $r = $sth->fetchrow_arrayref) {
-			my ($gotone, undef) = $dxchan->{spotsfilter}->it(@$r);
-			next unless $gotone;
+			if ($dofilter && $dxchan && $dxchan->{spotsfilter}) {
+				my ($gotone, undef) = $dxchan->{spotsfilter}->it(@$r);
+				next unless $gotone;
+			}
+			next unless &$ecode($r);
 			++$count;
 			next if $count < $from;
 			push @out, [@$r];
 			last if $count >= $to;
 		}
-		$sth->finish;
-		return @out;
-	}
-
-	my $offset = $from > 0 ? $from - 1 : 0;
-	my $limit = $to - $offset;
-	return () if $limit <= 0;
-	my $s = "$base limit ? offset ?";
-	dbg("DXSql expr: $s") if isdbg('search');
-	my $ref = $self->{dbh}->selectall_arrayref($s, undef, $limit, $offset);
-	return @$ref;
+		die 'DXSql spot search fetch failed' if $sth->err;
+		1;
+	};
+	my $error = $@;
+	my $finished = eval { $sth->finish };
+	die $error unless $ok;
+	die 'DXSql spot search finish failed' unless $finished;
+	return @out;
 }
 
 1;
+

@@ -24,24 +24,12 @@ use strict;
 use Geo::TAF;
 
 my $in;
-my $t;
 
 while (<STDIN>) {
 	chomp;
 	if (/^\s*$/) {
-		if ($in) {
-			$t = new Geo::TAF;
-			if ($in =~ /(?:METAR|TAF)/) {
-				$t->decode($in);
-			} elsif ($in =~ /[QA]\d\d\d\d/) {
-				$t->metar($in);
-			} else {
-				$t->taf($in);
-			}
-			print_taf($t);
-			undef $in;
-			undef $t ;
-		}
+		decode_report($in) if $in;
+		undef $in;
 	} else {
 		if ($in) {
 			$in .= $_;
@@ -52,7 +40,21 @@ while (<STDIN>) {
 	}
 }
 
-print_taf($t) if $t;
+decode_report($in) if $in;
+
+sub decode_report
+{
+	my $in = shift;
+	my $t = new Geo::TAF;
+	if ($in =~ /(?:METAR|TAF)/) {
+		$t->decode($in);
+	} elsif ($in =~ /[QA]\d\d\d\d/) {
+		$t->metar($in);
+	} else {
+		$t->taf($in);
+	}
+	print_taf($t);
+}
 
 sub print_taf
 {

@@ -8,7 +8,6 @@ local*
 *.oooo
 *.ooooo
 *.tmp
-CVS
 tmp
 *.bak
 .#*

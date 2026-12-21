@@ -21,9 +21,12 @@ sub handle
 
 	$line = uc $line;
 	dbg("IK3QAR: call = $line") if isdbg('ik3qar');
-	$op="call=$line\&node=$main::mycall\&passwd=$Internet::ik3qar_pw\&user=$call";	
+	require Mojo::Util;
+	my ($qcall, $qnode, $qpw, $quser) = map { Mojo::Util::url_escape($_ // '') }
+		$line, $main::mycall, $Internet::ik3qar_pw, $call;
+	$op="call=$qcall\&node=$qnode\&passwd=$qpw\&user=$quser";
 	my $path = "/manager/dxc/dxcluster.php?$op";
-	dbg("IK3QAR: url=$path") if isdbg('ik3qar');
+	dbg("IK3QAR: url=" . AsyncMsg::redact_url($path)) if isdbg('ik3qar');
 	Log('call', "$call: SH/IK3QAR $line");
 	
 	my $r = AsyncMsg->get($self, $url, $path, prefix=>'qar> ',

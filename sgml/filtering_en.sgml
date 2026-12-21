@@ -609,7 +609,7 @@ Similarly, call_itu and call_zone use ITU regions that can also be obtained
 using the show/prefix &lt;prefix&gt; command (see above.)
 
 <tscreen><verb>
-Syntax:  accept/spot [0-9] call_itu <numbers>  
+Syntax:  reject/spot [0-9] call_itu <numbers>
 </verb></tscreen>
 
 Example ...

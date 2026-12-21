@@ -30,18 +30,22 @@ Programming Notes
   [in 'local_cmd' of course]).
 
 * The snippets of program you put here are wrapped in an eval { } and
-  are subroutines derived from the DXChannel class. They effectively
-  the following declaration :-
+  become a subroutine called 'handle' in a package of their own, derived
+  from the DXCommandmode class. They effectively have the following
+  declaration :-
 
-  sub Emb_<cmdname>($self, $args)
+  package DXCommandmode::cmd_<cmdname>;
+  our @ISA = qw{DXCommandmode};
+
+  sub handle
   {
      ...
      your code here
      ...
   }
 
-* slash characters are replaced by '_' so the equivalent name for 'show/qth'
-  is 'Emb_show_qth'.
+* slash characters are replaced by '_' so the package for 'show/qth'
+  is 'DXCommandmode::cmd_show_qth'.
 
 * you would normally do a 'my ($self, $line) = @_;' as the first thing. There
   are a complete set of accessors for DXUser, DXCommandmode and DXChannel

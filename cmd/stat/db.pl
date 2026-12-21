@@ -14,7 +14,7 @@ return (1, $self->msg('m16')) if @list == 0;
 foreach my $name (@list) {
   my $ref = DXDb::getdesc($name);
   if ($ref) {
-    @out = print_all_fields($self, $ref, "DB Parameters $name");
+    push @out, print_all_fields($self, $ref, "DB Parameters $name");
   } else {
     push @out, $self->msg('db3', $name);
   }

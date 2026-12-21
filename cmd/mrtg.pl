@@ -53,7 +53,7 @@ sub do_it
 {
 	my %want = @_;
 	
-	my $mc = new Mrtg or return (1, "cannot initialise Mrtg $!");
+	my $mc = Mrtg->new(nocfg => $want{dataonly} ? 1 : 0) or return (1, "cannot initialise Mrtg $!");
 
 	# do Data in / out totals
 	my $din = $Msg::total_in;

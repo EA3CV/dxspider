@@ -303,7 +303,7 @@ sub new
 	my $self = $pkg->SUPER::new($call);
 	$self->{parent} = ref $pkg ? [ $pkg->{call} ] : [ ];
 	$self->{version} = shift || 5401;
-	$self->{flags} = shift || Route::here(1);
+	$self->{flags} = shift // Route::here(1);
 	$self->{users} = [];
 	$self->{nodes} = [];
 	$self->{PC92C_dxchan} = {};
@@ -434,13 +434,22 @@ sub write_cache
 	my @s;
 	eval {
 		while (my ($k, $v) = each  %list) {
+			# the node's own entry is created at startup, never restore it
+			next if length($main::mycall // '') && $k eq uc $main::mycall;
 		    push @s, "$k:" . $json->encode($v) . "\n";
 	    }
 	};
 	if (!$@ && @s) {
-		my $fh = IO::File->new(">$cachefn") or dbg("Route::Node: Error writing $cachefn $!"), return;
-		print $fh "$_" for (sort @s);
-		$fh->close;
+		# write a temporary file and replace the cache only when it is complete
+		my $tmp = "$cachefn.tmp.$$";
+		my $fh = IO::File->new(">$tmp") or dbg("Route::Node: Error writing $tmp $!"), return;
+		my $ok = print $fh sort @s;
+		$ok = $fh->close && $ok;
+		unless ($ok && rename($tmp, $cachefn)) {
+			dbg("Route::Node: Error writing $cachefn $!");
+			unlink $tmp;
+			return;
+		}
 	} else {
 		dbg("Route::Node::write_cache error '$@'");
 		return;
@@ -462,7 +471,14 @@ sub read_cache
 	while (my $l = <$fh>) {
 		chomp $l;
 		my ($k, $v) = split /:/, $l, 2;
-		$list{$k} = bless $json->decode($v) or carp("Route::Node json error $! decoding '$v'"), next;
+		# caches written by earlier versions may contain the node itself
+		next if length($main::mycall // '') && $k eq uc $main::mycall;
+		my $ref = defined $v ? $json->decode($v) : undef;
+		unless (ref $ref eq 'HASH') {
+			dbg("Route::Node: invalid line for '$k' in $cachefn ignored");
+			next;
+		}
+		$list{$k} = bless $ref;
 		++$count;
 	}
 	$fh->close if $fh;;

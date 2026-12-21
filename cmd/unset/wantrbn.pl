@@ -17,9 +17,14 @@ foreach $call (@args) {
 	$call = uc $call;
 	my $user = DXUser::get_current($call);
 	if ($user) {
+		my %previous = %$user;
 		$user->wantrbn(0);
-		$user->put;
-		push @out, $self->msg('wantd', 'RBN', $call);
+		if (eval { $user->put }) {
+			push @out, $self->msg('wantd', 'RBN', $call);
+		} else {
+			%$user = %previous;
+			push @out, $self->msg('e2', "Unable to save $call");
+		}
 	} else {
 		push @out, $self->msg('e3', "Unset wantrbn", $call);
 	}

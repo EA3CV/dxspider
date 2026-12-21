@@ -70,11 +70,18 @@ if (-e $ofn) {
 }
 
 
+# the temporary output is removed unless it has replaced the final one
+my ($tmpfn, $published);
+END { unlink $tmpfn if defined $tmpfn && !$published && -e $tmpfn }
+
 # do a conversion if required
 if ($convert) {
 	my ($key, $val, $action, $count, $err) = ('','',0,0,0);
 	my $ta = [gettimeofday];
-	my $ofh = IO::File->new(">$ofn") or die "cannot open $ofn ($!)\n";
+	# build the new file under another name: a previous valid $ofn is replaced
+	# only when this conversion has finished and has produced records
+	$tmpfn = "$ofn.tmp";
+	unlink $tmpfn;
 		
 	my %oldu;
 	my %newu;
@@ -82,7 +89,7 @@ if ($convert) {
 	LogDbg('',"Converting the User from V$convert format to $fn.v3j ");
 	LogDbg('',"This will take a while, maybe as much as 30 secs on very slow disks and/or machines");
 	my $idbm = tie (%oldu, 'DB_File', localdata("users.v$convert"), O_RDONLY, 0666, $DB_BTREE) or confess "can't open user file: $fn.v$convert ($!) [rebuild it from user_asc?]";
-	my $odbm = tie (%newu, 'DB_File', $ofn, O_CREAT|O_RDWR, 0666, $DB_BTREE) or confess "can't open user file: $ofn ($!)";
+	my $odbm = tie (%newu, 'DB_File', $tmpfn, O_CREAT|O_RDWR, 0666, $DB_BTREE) or confess "can't open user file: $tmpfn ($!)";
 	for ($action = R_FIRST; !$idbm->seq($key, $val, $action); $action = R_NEXT) {
 		my $ref;
 		if ($convert == 3) {
@@ -111,7 +118,15 @@ if ($convert) {
 	undef $odbm;
 	my $t = _diffms($ta);
 	LogDbg('',"Conversion from users.v$convert to $ofn completed $count records $err errors $t mS");
-	$ofh->close;
+	if ($count == 0) {
+		print STDERR "convert-users-v3-to-v3j.pl: no user records were converted ($err errors): $ofn not written\n";
+		exit 1;
+	}
+	unless (rename($tmpfn, $ofn)) {
+		print STDERR "convert-users-v3-to-v3j.pl: cannot rename $tmpfn to $ofn: $!\n";
+		exit 1;
+	}
+	$published = 1;
 }
 
 exit 0;

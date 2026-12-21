@@ -56,7 +56,8 @@ my $in;
 #$line =~ s/[^\w\/]//g;
 #$line =~ s/\//\.\*\//g;
 
-$line =~ s{[^\w/]}{}g;
+$line =~ s{[^\w/\s]}{}g;		# keep the spaces: "help kill full"
+$line =~ s{\s+}{ }g;
 $line =~ s{/}{.*/}g;
 $line =~ s/^\s+//g;
 $line =~ s/[\s\r]+$//g;

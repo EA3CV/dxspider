@@ -156,12 +156,14 @@ if ($r) {
 close IN;
 
 
-open(OUT, ">$prefix/prefix_data.pl") or die "Can't open $prefix/prefix_data.pl ($!)";
+# Build the file in memory and replace the existing one only when it is complete.
+my $prefix_data = '';
+open(OUT, '>', \$prefix_data) or die "Can't build prefix data ($!)";
 
 print OUT "\%pre = (\n";
 foreach my $k (sort keys %pre) {
 	my $ans = printpre($k);
-	print OUT "  '$k' => '$ans',\n";
+	print OUT "  '", quoted($k), "' => '$ans',\n";
 }
 print OUT ");\n\n";
 
@@ -182,12 +184,17 @@ foreach my $l (sort {$a <=> $b} keys %locn) {
 	print OUT " utcoff => $utcoff,";
 	print OUT " lat => $latd,";
 	print OUT " long => $longd,";
-	print OUT " qra => '$qra'";
+	print OUT " qra => '", quoted($qra), "'";
 	print OUT " }, 'Prefix'),\n";
 }
 print OUT ");\n\n";
 
-close(OUT);
+close(OUT) or die "Can't build prefix data ($!)";
+my $werr = DXUtil::write_file_atomic("$prefix/prefix_data.pl", $prefix_data);
+if (defined $werr) {
+	chomp $werr;
+	die "Can't write $prefix/prefix_data.pl ($werr)\n";
+}
 
 sub addpre
 {
@@ -239,10 +246,31 @@ sub ct
 	}
 }
 
+# escape a value for a single quoted Perl string
+sub quoted
+{
+	my $s = shift;
+	$s =~ s/([\\\'])/\\$1/g;
+	return $s;
+}
+
 sub addloc
 {
 	my $locstr = shift;
-	$locstr =~ s/\'/\\'/g;
+
+	# name dxcc itu cq utcoff latd latm lats latl longd longm longs longl
+	# The numbers are written into a Perl file as they are, or used to
+	# calculate what is: anything else stops the run before it is written.
+	my @f = split / /, $locstr, -1;
+	for my $i (1, 2, 3, 4, 5, 6, 9, 10) {
+		my $re = $i <= 3 ? qr/^[0-9]+$/ : qr/^[-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$/;
+		die "create_prefix.pl: invalid location record '$locstr' in $ifn; prefix_data.pl not changed\n"
+			unless defined $f[$i] && $f[$i] =~ $re;
+	}
+	# a leading zero would be read back as an octal number
+	s/^([-+]?)0+(?=[0-9])/$1/ for @f[1..4];
+
+	$locstr = quoted(join ' ', @f);
 	my $loc = $loc{$locstr} = $nextloc++;
 	$locn{$loc} = $locstr;
 	return $loc;

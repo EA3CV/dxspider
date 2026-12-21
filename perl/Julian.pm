@@ -70,6 +70,7 @@ sub new($$)
 sub sub($$)
 {
 	my ($old, $amount) = @_;
+	return $old->add(-$amount) if $amount < 0;
 	my $self = $old->copy;
 	my $diny = _isleap($self->[0]) ? 366 : 365;
 	$self->[1] -= $amount;
@@ -84,6 +85,7 @@ sub sub($$)
 sub add($$)
 {
 	my ($old, $amount) = @_;
+	return $old->sub(-$amount) if $amount < 0;
 	my $self = $old->copy;
 	my $diny = _isleap($self->[0]) ? 366 : 365;
 	$self->[1] += $amount;
@@ -129,6 +131,7 @@ sub new($$)
 sub sub($$)
 {
 	my ($old, $amount) = @_;
+	return $old->add(-$amount) if $amount < 0;
 	my $self = $old->copy;
 	
 	$self->[1] -= $amount;
@@ -142,6 +145,7 @@ sub sub($$)
 sub add($$)
 {
 	my ($old, $amount) = @_;
+	return $old->sub(-$amount) if $amount < 0;
 	my $self = $old->copy;
 
 	$self->[1] += $amount;
@@ -155,7 +159,7 @@ sub add($$)
 sub as_string
 {
 	my $self = shift;
-	return "$Julian::month[$self->[1]]-$self->[0]";
+	return "$Julian::month[$self->[1]-1]-$self->[0]";
 }
 
 

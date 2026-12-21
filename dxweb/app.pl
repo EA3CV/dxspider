@@ -30,7 +30,8 @@ use Encode ();
 
 
 # Session policy shared with DXWeb Admin (read-only in this process).
-my $SESSION_POLICY_PATH = "$FindBin::Bin/../local_data/dxweb-session-policy.json";
+my $SESSION_POLICY_PATH = ($ENV{DXSPIDER_ROOT} // "$FindBin::Bin/..")
+    . '/local_data/dxweb-session-policy.json';
 sub session_policy_read {
     return {map { $_ => {enabled => 0, minutes => 15} } qw(dxweb dxweb_admin)}
         unless -e $SESSION_POLICY_PATH;
@@ -39,16 +40,7 @@ sub session_policy_read {
     my $raw = <$fh>;
     close $fh or die "Cannot close session policy: $!";
     my $p = decode_json($raw);
-    die 'Invalid session policy' unless ref($p) eq 'HASH';
-    for my $name (qw(dxweb dxweb_admin)) {
-        my $e = $p->{$name};
-        die 'Invalid session policy entry' unless ref($e) eq 'HASH'
-            && defined($e->{minutes}) && !ref($e->{minutes})
-            && "$e->{minutes}" =~ /\A[0-9]+\z/
-            && $e->{minutes} >= 1 && $e->{minutes} <= 2147483647
-            && defined($e->{enabled})
-            && (ref($e->{enabled}) eq 'JSON::PP::Boolean' || ref($e->{enabled}) eq 'Mojo::JSON::_Bool');
-    }
+    die 'Invalid session policy' unless DXWeb::Admission::session_policy_valid($p, \&encode_json);
     return $p;
 }
 
@@ -87,6 +79,10 @@ $SIG{HUP} = 'IGNORE';
 my $DXS_HOST          = $ENV{DXS_HOST}          // '127.0.0.1';
 my $DXS_PORT          = $ENV{DXS_PORT}          // 27754;
 my $RECONNECT         = $ENV{RECONNECT_SEC}     // 3;
+unless ($RECONNECT =~ /\A\s*(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?\s*\z/ && $RECONNECT > 0) {
+    warn "Invalid RECONNECT_SEC, using 3 seconds\n";
+    $RECONNECT = 3;
+}
 my $DXS_OUTBOUND_MAX = 512 * 1024;
 my $DXS_FRAME_MAX = 256 * 1024;
 # Preserve local nginx deployments; direct installations may disable header trust.
@@ -95,7 +91,7 @@ die 'DXWEB_TRUST_LOOPBACK_PROXY must be 0 or 1' unless $TRUST_LOCAL_PROXY =~ /\A
 my $TRUSTED_PROXIES = DXWeb::Admission::parse_trusted_proxies($ENV{DXWEB_TRUSTED_PROXIES});
 my $CSP_ENFORCE = $ENV{DXWEB_CSP_ENFORCE} // 0;
 die 'DXWEB_CSP_ENFORCE must be 0 or 1' unless $CSP_ENFORCE =~ /\A[01]\z/;
-my $MAX_INPUT_BYTES   = $ENV{MAX_INPUT_BYTES}   // 262144;
+my $MAX_INPUT_BYTES   = $ENV{MAX_INPUT_BYTES}   // (512 * 1024);
 my $MAX_HISTORY       = $ENV{MAX_HISTORY}       // 250;
 my $MAX_HISTORY_BYTES = $ENV{MAX_HISTORY_BYTES} // 524288;
 my $MAX_FANOUT_ITEMS  = $ENV{MAX_FANOUT_ITEMS}  // 256;
@@ -163,6 +159,22 @@ sub registration_rejected( $id, $reason ) {
         )
     );
 }
+# Answer instead of staying silent; nothing is forwarded to the node.
+sub node_not_ready( $id, $action ) {
+    return registration_rejected( $id, 'DXSpider not ready' )
+      if $action eq 'reg_request';
+    ws_send_guarded(
+        $id,
+        encode_json(
+            {
+                type   => $action,
+                status => 'error',
+                error  => 'DXSpider not ready'
+            }
+        )
+    );
+}
+
 my %state = (
     state           => 'disconnected',
     web_call        => undef,
@@ -176,7 +188,7 @@ my ( %clients,       %pending );
 my ( @history,       @fanout );
 my ( $history_bytes, $fanout_bytes, $fanout_scheduled ) = ( 0, 0, 0 );
 my %counters = map { $_ => 0 }
-  qw(human rbn ann wwv wcy wx total reconnects input_overflow transport_output_overflow fanout_dropped ws_sent ws_dropped ws_slow_disconnects replay_pauses replay_stalls replay_completed auth_ok auth_failed commands);
+  qw(human rbn ann wwv wcy wx total reconnects input_overflow transport_output_overflow transport_write_errors fanout_dropped ws_sent ws_dropped ws_slow_disconnects replay_pauses replay_stalls replay_completed auth_ok auth_failed commands);
 my $last_feed_at;
 
 sub ws_stream($tx) {
@@ -185,8 +197,11 @@ sub ws_stream($tx) {
     return defined($id) ? Mojo::IOLoop->stream($id) : undef;
 }
 
-sub public_status() {
-    return {
+sub public_status($private = 0) {
+    # The address of the node and the text of its errors are only for
+    # authenticated clients. The keys stay, so that service checks that read
+    # this structure keep working.
+    my $status = {
         type => 'status',
         %state,
         dxs_host          => $DXS_HOST,
@@ -199,11 +214,13 @@ sub public_status() {
         fanout_items      => scalar(@fanout),
         fanout_bytes      => $fanout_bytes
     };
+    @{$status}{qw(error dxs_host dxs_port)} = (undef) x 3 unless $private;
+    return $status;
 }
 
 sub client_status($id) {
-    my $o  = public_status();
     my $cl = $clients{$id};
+    my $o  = public_status( $cl && $cl->{authenticated} );
     $o->{authenticated} = ( $cl && $cl->{authenticated} ) ? \1 : \0;
     if ( $cl && $cl->{authenticated} ) {
         $o->{call}          = $cl->{call};
@@ -314,6 +331,7 @@ sub set_state( $n, $e = undef ) {
     $state{state}    = $n;
     $state{error}    = $e;
     $state{web_call} = undef if $n eq 'disconnected' || $n eq 'connecting';
+    $state{node_call} = undef if $n eq 'disconnected' || $n eq 'connecting';
     $state{connected_since} = time if $n eq 'tcp_connected';
     for my $id ( keys %clients ) {
         ws_send_guarded( $id, encode_json( client_status($id) ) );
@@ -379,7 +397,11 @@ sub send_line($l) {
         $s->close; # fail closed: existing close handler reconciles all requests
         return 0;
     }
-    $s->write($l."\n");
+    unless (eval { $s->write($l."\n"); 1 }) {
+        ++$counters{transport_write_errors};
+        $s->close; # use the same reconciliation path as output overflow
+        return 0;
+    }
     return 1;
 }
 
@@ -431,13 +453,15 @@ sub dxs_request( $cid, $action, $o ) {
         generation => ($clients{$cid} && $clients{$cid}{authenticated}
                         ? $clients{$cid}{generation} : undef)
     };
-    send_dxs($o);
+    unless (send_dxs($o)) {
+        delete $pending{$id};
+        return;
+    }
     return $id;
 }
 
-# Expire only operations that do not change authentication or presence.
-# Auth/logout/feed require separate ownership-aware reconciliation; never
-# discard those IDs merely because a timer fired.
+# Auth and logout use ownership-aware reconciliation.  Ordinary request
+# timeouts do not change presence; feed setup is handled separately.
 sub cancel_pending_auth($rid) {
     my $p = delete $pending{$rid} or return;
     return unless ( $p->{action} // '' ) eq 'auth';
@@ -449,6 +473,56 @@ sub cancel_pending_auth($rid) {
             call    => $p->{call}
         }
     ) if $p->{call} && $stream;
+}
+
+# Release local ownership immediately, even when WebSocket finish is delayed.
+# The generation on USER_DEL prevents a late release from deleting a newer
+# session.  The normal finish event can safely call this again.
+# Log only server-defined categories and numeric metadata. Never log the
+# peer-supplied close text, credentials, callsign, IP or command arguments.
+sub ws_close_summary($id, $cl, $reason, $code, $now) {
+    my %known = map { $_ => 1 } qw(browser_finish browser_disconnect
+        slow_consumer send_failure send_failed auth_timeout logout_timeout
+        logout_failed logout_unavailable authority_lost server_shutdown
+        replaced credential_changed authorization_revoked operator_idle_timeout
+        authentication_deadline heartbeat_timeout ping_failure
+        invalid_message_encoding message_too_large invalid_json_message
+        invalid_message_type too_many_pending_requests authentication_rate_limit);
+    $reason = $cl->{close_reason} // $reason;
+    $reason = 'other' unless defined($reason) && $known{$reason};
+    $code = 'unknown' unless defined($code) && !ref($code)
+        && $code =~ /\A[0-9]{4}\z/ && $code >= 1000 && $code <= 4999;
+    my $age = defined($cl->{opened_at}) ? int($now - $cl->{opened_at}) : 0;
+    $age = 0 if $age < 0;
+    my $auth = $cl->{authenticated} ? 1 : 0;
+    my $session_age = $auth && defined($cl->{authenticated_at})
+        ? int($now - $cl->{authenticated_at}) : 'unknown';
+    $session_age = 0 if $session_age ne 'unknown' && $session_age < 0;
+    return "DXWEB_SESSION_CLOSE app=dxweb client=$id reason=$reason "
+        . "observed_code=$code transport_age_s=$age authenticated=$auth "
+        . "session_age_s=$session_age\n";
+}
+
+sub release_client($id, $reason = 'browser_finish', $code = undef) {
+    my $cl = delete $clients{$id} or return;
+    warn ws_close_summary($id, $cl, $reason, $code, time);
+    Mojo::IOLoop->remove($cl->{idle_timer}) if defined $cl->{idle_timer};
+    Mojo::IOLoop->remove($cl->{heartbeat}) if defined $cl->{heartbeat};
+    $admission->disconnect($cl->{ip});
+    if ($cl->{authenticated} && $state{state} eq 'ready') {
+        send_dxs({type => 'user_del', id => $request_id++,
+            call => $cl->{call}, generation => $cl->{generation}});
+    }
+    for my $rid (keys %pending) {
+        my $entry = $pending{$rid} or next;
+        next unless defined($entry->{client}) && $entry->{client} == $id;
+        if (($entry->{action} // '') eq 'auth') {
+            cancel_pending_auth($rid);
+        } else {
+            delete $pending{$rid};
+        }
+    }
+    return $cl;
 }
 
 sub expire_safe_requests() {
@@ -479,10 +553,25 @@ sub expire_safe_requests() {
     for my $rid ( keys %pending ) {
         my $p = $pending{$rid};
         next unless $p && defined $p->{created_at};
-        next if $p->{action} =~ /\A(?:auth|logout|feed)\z/;
+        next if $p->{action} eq 'auth';
         next if $now - $p->{created_at} < $REQUEST_TIMEOUT_SEC;
         delete $pending{$rid};
+        if ($p->{action} eq 'feed') {
+            if ($state{state} eq 'configuring_feeds') {
+                set_state('feed_error', 'request_timeout');
+                $stream->close if $stream;
+            }
+            next;
+        }
         my $cid = $p->{client};
+        if ($p->{action} eq 'logout') {
+            my $cl = defined($cid) ? $clients{$cid} : undef;
+            if ($cl && $cl->{authenticated} && request_session_current($cl, $p)) {
+                my $gone = release_client($cid, 'logout_timeout');
+                eval { $gone->{tx}->finish(1011 => 'logout timeout') } if $gone;
+            }
+            next;
+        }
         next unless defined $cid && $clients{$cid};
         ws_send_guarded(
             $cid,
@@ -508,12 +597,15 @@ sub replay_history( $id, $pos = 0 ) {
     my $cl = $clients{$id} or return;
     return if $cl->{closing} || !$cl->{authenticated};
     my $generation    = ++$cl->{replay_generation};
+    my $session_generation = $cl->{generation};
     my @snapshot      = @history;
     my $last_progress = time;
     my $pump;
     $pump = sub {
         my $current = $clients{$id} or return;
-        return if $current->{closing} || !$current->{authenticated};
+        return if $current != $cl || $current->{closing} || !$current->{authenticated};
+        return if defined($session_generation) != defined($current->{generation})
+            || (defined($session_generation) && "$session_generation" ne "$current->{generation}");
         return if ( $current->{replay_generation} // 0 ) != $generation;
         my $tx = $current->{tx};
         my $s  = ws_stream($tx);
@@ -536,7 +628,10 @@ sub replay_history( $id, $pos = 0 ) {
                 return;
             }
             my $waiting = $s->bytes_waiting;
-            if ( !$s->can_write || $waiting + $n > $REPLAY_BUFFER_LIMIT ) {
+            # The replay threshold is a pacing limit, not a frame-size limit.
+            # A larger valid frame can proceed once the buffer is empty.
+            my $limit = $n > $REPLAY_BUFFER_LIMIT ? $n : $REPLAY_BUFFER_LIMIT;
+            if ( !$s->can_write || $waiting + $n > $limit ) {
                 if ( time - $last_progress >= $REPLAY_STALL_SEC ) {
                     $counters{replay_stalls}++;
                     $counters{ws_dropped}++;
@@ -701,6 +796,10 @@ sub handle_response($msg) {
             delete $cl->{generation};
             delete $cl->{registered};
             delete $cl->{password_used};
+        } else {
+            my $gone = release_client($cid, 'logout_failed');
+            eval { $gone->{tx}->finish(1011 => 'logout failed') } if $gone;
+            return;
         }
         ws_send_guarded(
             $cid,
@@ -799,6 +898,7 @@ sub handle_line($line) {
         eval { $m = decode_json $body };
         return if $@ || ref($m) ne 'HASH';
         if ( ( $m->{type} // '' ) eq 'hello' ) {
+            return unless $state{state} eq 'wait_hello';
             if (   ( $m->{status} // '' ) eq 'ok'
                 && ( $m->{role} // '' ) eq 'dxweb'
                 && ( $m->{auth} // '' ) eq 'dxspider' )
@@ -817,7 +917,10 @@ sub handle_line($line) {
                     }
                 );
             }
-            else { set_state( 'hello_error', $m->{error} // 'hello failed' ); }
+            else {
+                set_state( 'hello_error', $m->{error} // 'hello failed' );
+                $stream->close if $stream;
+            }
             return;
         }
         if ( ( $m->{type} // '' ) eq 'session_evicted' ) {
@@ -847,15 +950,24 @@ sub handle_line($line) {
             return;
         }
         if ( ( $m->{type} // '' ) eq 'response' ) {
-            if ( ( $m->{action} // '' ) eq 'feed'
-                && $state{state} eq 'configuring_feeds' )
-            {
-                delete $pending{ $m->{id} };
-                set_state(
-                    ( $m->{status} // '' ) eq 'ok' ? 'ready' : 'feed_error',
-                    $m->{error} );
+            if ( $state{state} eq 'configuring_feeds' ) {
+                # Only the current internal feed request can complete setup.
+                return unless ($m->{action} // '') eq 'feed'
+                    && defined($m->{id}) && !ref($m->{id});
+                my $p = $pending{$m->{id}} or return;
+                return unless ($p->{action} // '') eq 'feed'
+                    && defined($p->{client}) && $p->{client} == 0;
+                delete $pending{$m->{id}};
+                if (($m->{status} // '') eq 'ok') {
+                    $stream->timeout(0) if $stream;
+                    set_state('ready');
+                } else {
+                    set_state('feed_error', $m->{error});
+                    $stream->close if $stream;
+                }
                 return;
             }
+            return if ($m->{action} // '') eq 'feed';
             handle_response($m);
             return;
         }
@@ -891,7 +1003,8 @@ sub connect_dxs() {
                 return;
             }
             $stream = $s;
-            $s->timeout(0);
+            # A silent peer must not strand the technical handshake.
+            $s->timeout(30);
             $s->high_water_mark($DXS_OUTBOUND_MAX);
             $buffer = '';
             set_state('tcp_connected');
@@ -899,14 +1012,16 @@ sub connect_dxs() {
                 read => sub( $this, $bytes ) {
                     return unless $stream && $this == $stream;
                     $buffer .= $bytes;
-                    if ( length $buffer > $MAX_INPUT_BYTES ) {
-                        $counters{input_overflow}++;
-                        $buffer = '';
-                        $this->close;
-                        return;
-                    }
                     while (1) {
                         my $n = index( $buffer, "\n" );
+                        # TCP reads can contain several frames. Bound each
+                        # wire frame (including LF), not the combined read.
+                        if ( ($n < 0 ? length($buffer) : $n + 1) > $MAX_INPUT_BYTES ) {
+                            $counters{input_overflow}++;
+                            $buffer = '';
+                            $this->close;
+                            return;
+                        }
                         last if $n < 0;
                         my $l = substr( $buffer, 0, $n, '' );
                         substr( $buffer, 0, 1, '' );
@@ -922,10 +1037,10 @@ sub connect_dxs() {
                     $buffer  = '';
                     %pending = ();
                     for my $id (keys %clients) {
-                        my $cl=delete $clients{$id} or next;
-                        $admission->disconnect($cl->{ip});
+                        my $cl=$clients{$id} or next;
                         $cl->{authenticated}=0;
-                        eval { $cl->{tx}->finish(1012 => 'DXSpider connection lost') };
+                        my $gone=release_client($id, 'authority_lost') or next;
+                        eval { $gone->{tx}->finish(1012 => 'DXSpider connection lost') };
                     }
                     $counters{reconnects}++;
                     set_state( 'disconnected', 'DXSpider connection closed' );
@@ -934,6 +1049,7 @@ sub connect_dxs() {
             );
             $s->on(
                 error => sub( $this, $err ) {
+                    return unless $stream && $this == $stream;
                     set_state( 'transport_error', $err );
                     $this->close;
                 }
@@ -1068,9 +1184,11 @@ websocket '/ws' => sub($c) {
         return unless $clients{$id};
         if (operator_idle_expired($clients{$id}, 'dxweb')) {
             warn "DXWEB_OPERATOR_IDLE_EXPIRED app=dxweb client=$id\n";
+            $clients{$id}{close_reason} //= 'operator_idle_timeout';
             $c->finish(1008 => 'operator idle timeout');
         }
     });
+    $clients{$id}{idle_timer} = $idle_timer;
     my $last_pong = time;
 
     # Mojolicious 9.49 emits 'frame' for control frames, not 'pong'.
@@ -1087,14 +1205,15 @@ websocket '/ws' => sub($c) {
             if (   !$clients{$id}{authenticated}
                 && time - $clients{$id}{opened_at} > $WS_UNVERIFIED_SEC )
             {
+                $clients{$id}{close_reason} //= 'authentication_deadline';
                 $c->finish( 1008 => 'authentication deadline' );
                 return;
             }
             if ( time - $last_pong > $WS_PONG_GRACE_SEC ) {
-                $clients{$id}{close_reason} = 'heartbeat_timeout';
                 warn
                   "DXWEB_WS_CLOSE client=$id reason=heartbeat_timeout pong_age="
                   . ( time - $last_pong ) . "\n";
+                $clients{$id}{close_reason} //= 'heartbeat_timeout';
                 $c->finish( 1001 => 'heartbeat timeout' );
                 return;
             }
@@ -1104,11 +1223,13 @@ websocket '/ws' => sub($c) {
             if ( !$ok ) {
                 warn "DXWEB_WS_PING_ERROR client=$id error="
                   . ( $@ || 'unknown' ) . "\n";
+                $clients{$id}{close_reason} //= 'ping_failure';
                 $c->finish( 1011 => 'ping failure' );
                 return;
             }
         }
     );
+    $clients{$id}{heartbeat} = $heartbeat;
     ws_send_guarded( $id, encode_json( client_status($id) ) );
 
     # History is replayed only after an accepted login.
@@ -1118,25 +1239,30 @@ websocket '/ws' => sub($c) {
             my $octets = eval { Encode::encode('UTF-8', $raw,
                 Encode::FB_CROAK() | Encode::LEAVE_SRC()) };
             if ($@ || !defined $octets) {
+                $clients{$id}{close_reason} //= 'invalid_message_encoding';
                 $c->finish(1007 => 'invalid message encoding');
                 return;
             }
             if ( length($octets) > $MAX_WS_MSG_BYTES ) {
+                $clients{$id}{close_reason} //= 'message_too_large';
                 $c->finish( 1009 => 'message too large' );
                 return;
             }
             my $m;
             eval { $m = decode_json $octets };
             if ($@ || ref $m ne 'HASH') {
+                $clients{$id}{close_reason} //= 'invalid_json_message';
                 $c->finish(1007 => 'invalid JSON message');
                 return;
             }
             if (!defined($m->{type}) || ref($m->{type}) || $m->{type} !~ /\A[a-zA-Z_]{1,64}\z/) {
+                $clients{$id}{close_reason} //= 'invalid_message_type';
                 $c->finish(1007 => 'invalid message type');
                 return;
             }
             my $t = lc($m->{type});
             if (operator_idle_expired($clients{$id}, 'dxweb')) {
+                $clients{$id}{close_reason} //= 'operator_idle_timeout';
                 $c->finish(1008 => 'operator idle timeout');
                 return;
             }
@@ -1147,10 +1273,14 @@ websocket '/ws' => sub($c) {
             }
             if ( $t eq 'auth' ) {
                 unless ( browser_request_allowed($id) ) {
+                    $clients{$id}{close_reason} //= 'too_many_pending_requests';
                     $c->finish( 1013 => 'too many pending requests' );
                     return;
                 }
-                return unless $state{state} eq 'ready';
+                unless ( $state{state} eq 'ready' ) {
+                    node_not_ready( $id, 'auth' );
+                    return;
+                }
                 return if $clients{$id}{authenticated};
 
                 # Only one in-flight authentication per browser connection.
@@ -1158,13 +1288,18 @@ websocket '/ws' => sub($c) {
                 # flag could become stale after disconnect or DXS reconnect.
                 return if has_pending_action( $id, 'auth' );
                 unless ( $admission->auth_allowed( $clients{$id}{ip} ) ) {
+                    $clients{$id}{close_reason} //= 'authentication_rate_limit';
                     $c->finish( 1008 => 'authentication rate limit' );
                     return;
                 }
                 my $call      = $m->{call} // '';
                 my $pass      = exists $m->{password} ? $m->{password} : undef;
                 my $send_auth = sub {
-                    return unless $clients{$id} && $state{state} eq 'ready';
+                    return unless $clients{$id};
+                    unless ( $state{state} eq 'ready' ) {
+                        node_not_ready( $id, 'auth' );
+                        return;
+                    }
                     return if has_pending_action( $id, 'auth' );
                     dxs_request(
                         $id, 'auth',
@@ -1242,14 +1377,22 @@ websocket '/ws' => sub($c) {
             }
             if ( $t eq 'reg_request' ) {
                 unless ( browser_request_allowed($id) ) {
+                    $clients{$id}{close_reason} //= 'too_many_pending_requests';
                     $c->finish( 1013 => 'too many pending requests' );
                     return;
                 }
-                return unless $state{state} eq 'ready';
+                unless ( $state{state} eq 'ready' ) {
+                    node_not_ready( $id, 'reg_request' );
+                    return;
+                }
                 return if has_pending_action( $id, 'reg_request' );
                 my $d       = turnstile_settings();
                 my $forward = sub {
-                    return unless $clients{$id} && $state{state} eq 'ready';
+                    return unless $clients{$id};
+                    unless ( $state{state} eq 'ready' ) {
+                        node_not_ready( $id, 'reg_request' );
+                        return;
+                    }
                     return if has_pending_action( $id, 'reg_request' );
                     my $call    = $m->{call}    // '';
                     my $email   = $m->{email}   // '';
@@ -1346,6 +1489,7 @@ websocket '/ws' => sub($c) {
             return if has_pending_action( $id, 'logout' );
             if ( $t eq 'command' ) {
                 unless ( browser_request_allowed($id) ) {
+                    $clients{$id}{close_reason} //= 'too_many_pending_requests';
                     $c->finish( 1013 => 'too many pending requests' );
                     return;
                 }
@@ -1363,6 +1507,7 @@ websocket '/ws' => sub($c) {
             }
             if ( $t eq 'profile' ) {
                 unless ( browser_request_allowed($id) ) {
+                    $clients{$id}{close_reason} //= 'too_many_pending_requests';
                     $c->finish( 1013 => 'too many pending requests' );
                     return;
                 }
@@ -1411,6 +1556,7 @@ websocket '/ws' => sub($c) {
             }
             if ( $t eq 'spot' ) {
                 unless ( browser_request_allowed($id) ) {
+                    $clients{$id}{close_reason} //= 'too_many_pending_requests';
                     $c->finish( 1013 => 'too many pending requests' );
                     return;
                 }
@@ -1431,6 +1577,7 @@ websocket '/ws' => sub($c) {
             }
             if ( $t eq 'ann' ) {
                 unless ( browser_request_allowed($id) ) {
+                    $clients{$id}{close_reason} //= 'too_many_pending_requests';
                     $c->finish( 1013 => 'too many pending requests' );
                     return;
                 }
@@ -1451,31 +1598,9 @@ websocket '/ws' => sub($c) {
     );
     $c->on(
         finish => sub {
-            Mojo::IOLoop->remove($idle_timer);
-            Mojo::IOLoop->remove($heartbeat);
+            my ($controller, $code) = @_;
             # Reservation is released by the actual Siteverify completion.
-            my $cl = delete $clients{$id};
-            $admission->disconnect( $cl->{ip} ) if $cl;
-            if ( $cl && $cl->{authenticated} && $state{state} eq 'ready' ) {
-                send_dxs(
-                    {
-                        type       => 'user_del',
-                        id         => $request_id++,
-                        call       => $cl->{call},
-                        generation => $cl->{generation}
-                    }
-                );
-            }
-            for my $rid ( keys %pending ) {
-                my $entry=$pending{$rid} or next;
-                next unless defined($entry->{client}) && $entry->{client} == $id;
-                if ( ( $entry->{action} // '' ) eq 'auth' ) {
-                    cancel_pending_auth($rid);
-                }
-                else {
-                    delete $pending{$rid};
-                }
-            }
+            release_client($id, 'browser_finish', $code);
         }
     );
 };

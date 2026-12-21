@@ -49,7 +49,8 @@
 
 #define DEFPACLEN 236
 #define MAXPACLEN 236
-#define MAXCALLSIGN 9
+#define MAXCALLSIGN 25			/* as accepted by the node */
+#define MAXPLAINCALL 9			/* limit for the plain forms in iscallreg */
 
 #define DBUF 1
 #define DMSG 2
@@ -133,6 +134,20 @@ myregex_t iscallreg[] = {		/* regexes to determine whether this is a reasonable 
 	}
 };
 
+/*
+ * the node's is_callsign() form, which allows a prefix and suffixes with '/'
+ * and longer calls. The SSID stays within the AX25 range.
+ */
+myregex_t fullcallreg = {
+	"^([0-9]?[A-Z]{1,2}[0-9]{0,2}/)?[0-9]?[A-Z]{1,2}[0-9]{1,5}[A-Z]{1,8}"
+	"(-(1[0-5]|[0-9]))?(/[0-9A-Z]{1,7})?(/(AM?|MM?|P))?$", 0
+};
+
+/* things which look like that but which the node refuses */
+myregex_t notcallreg = {
+	"^(Q[0-9A-Z]+|R[A0-9]+N+D[O0-9]+M+)$", 0
+};
+
 void terminate(int);
 
 /*
@@ -199,11 +214,27 @@ int iscallsign(char *s)
 	if (strlen(s) > MAXCALLSIGN)
 		return 0;
 	
-	for (rp = iscallreg; rp->in; ++rp) {
-		if (regexec(rp->regex, s, 0, 0, 0) == 0)
-			return 1;
+	if (strlen(s) <= MAXPLAINCALL) {
+		for (rp = iscallreg; rp->in; ++rp) {
+			if (regexec(rp->regex, s, 0, 0, 0) == 0)
+				return 1;
+		}
 	}
-	return 0;
+	return regexec(fullcallreg.regex, s, 0, 0, 0) == 0
+		&& regexec(notcallreg.regex, s, 0, 0, 0) != 0;
+}
+
+/* compile one of the callsign regexes */
+void compile_callreg(myregex_t *rp)
+{
+	regex_t reg;
+	int r = regcomp(&reg, rp->in, REG_EXTENDED|REG_ICASE|REG_NOSUB);
+	if (r)
+		die("regcomp returned %d for '%s'", r, rp->in);
+	rp->regex = malloc(sizeof(regex_t));
+	if (!rp->regex)
+		die("out of room - compiling regexes");
+	*rp->regex = reg;
 }
 
 void reaper(int i)
@@ -312,8 +343,13 @@ void send_msg(fcb_t *f, char let, UC *s, int l)
 		for (p = s; p < s+l; ++p) {
 			if (mp->inp >= mp->data + (myl - 4)) {
 				int off = mp->inp - mp->data;
+				cmsg_t *grown;
 				myl += 256;
-				mp = realloc(mp, myl);
+				/* the same size as cmsg_new(): header as well as data */
+				grown = realloc(mp, sizeof(cmsg_t) + myl+4+1);
+				if (!grown)
+					die("no room in send_msg");
+				mp = grown;
 				mp->inp = mp->data + off;
 			}
 			
@@ -419,7 +455,10 @@ int fcb_handler(sel_t *sp, int in, int out, int err)
 				/* character processing */
 				switch (*p) {
 				case '\t':
-					if (int_tabs) {
+					if (mp->inp >= &mp->data[MAXBUFL-8]) {
+						/* too long: as for any other character */
+						mp->inp = mp->data;
+					} else if (int_tabs) {
 						memset(mp->inp, ' ', tabsize);
 						mp->inp += tabsize;
 						++p;
@@ -635,7 +674,7 @@ void process_stdin()
 						++hasa;
 					if (isdigit(ch))
 						++hasn;
-				    if (isalnum(ch) || ch == '-')
+				    if (isalnum(ch) || ch == '-' || ch == '/')
 						callsign[i] = ch;
 					else
 						die("invalid callsign");
@@ -696,11 +735,11 @@ void process_node()
 				ending++;
 				return;
 			case 'E':
-				if (isdigit(*p))
+				if (p && isdigit(*p))
 					in->echo = *p - '0';
 				break;
 			case 'B':
-				if (isdigit(*p))
+				if (p && isdigit(*p))
 					in->buffer_it = *p - '0';
 				break;
 			case 'D':
@@ -869,16 +908,10 @@ int main(int argc, char *argv[])
 	/* compile regexes for iscallsign */
 	{
 		myregex_t *rp;
-		for (rp = iscallreg; rp->in; ++rp) {
-			regex_t reg;
-			int r = regcomp(&reg, rp->in, REG_EXTENDED|REG_ICASE|REG_NOSUB);
-			if (r)
-				die("regcomp returned %d for '%s'", r, rp->in);
-			rp->regex = malloc(sizeof(regex_t));
-			if (!rp->regex)
-				die("out of room - compiling regexes");
-			*rp->regex = reg;
-		}
+		for (rp = iscallreg; rp->in; ++rp)
+			compile_callreg(rp);
+		compile_callreg(&fullcallreg);
+		compile_callreg(&notcallreg);
 	}
 	
 	/* set up environment */

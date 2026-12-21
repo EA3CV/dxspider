@@ -29,10 +29,20 @@ foreach $call (@args) {
 	} else {
 		$user = DXUser::get($call);
 		return (1, $self->msg('usernf', $call)) if !$user;
+		# nobody takes privileges from a higher level; the sysop's own call needs full privilege
+		if (($user->priv || 0) > $self->priv || ($call eq uc $main::myalias && $self->priv < 9)) {
+			push @out, "$call: " . $self->msg('e5');
+			next;
+		}
+		my %previous = %$user;
 		$user->sort('U');
 		$user->priv(0);
-		$user->put();
-		push @out, $self->msg('nodeu', $call);
+		if (eval { $user->put() }) {
+			push @out, $self->msg('nodeu', $call);
+		} else {
+			%$user = %previous;
+			push @out, $self->msg('e2', "Unable to save $call");
+		}
 	}
 }
 return (1, @out);

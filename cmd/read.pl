@@ -27,8 +27,9 @@ if (@f == 0) {
 return (1, $self->msg('read1')) if @f == 0;
 
 for $msgno (@f) {
-	$ref = DXMsg::get($msgno);
-	if (!$ref) {
+	# only plain numbers; as in dir, deleted messages exist only for sysops
+	$ref = $msgno =~ /\A\d+\z/ ? DXMsg::get($msgno) : undef;
+	if (!$ref || ($self->priv < 5 && $ref->delete)) {
 		push @out, $self->msg('read2', $msgno);
 		next;
 	}
@@ -36,9 +37,14 @@ for $msgno (@f) {
 		push @out, $self->msg('read3', $msgno);
 		next;
 	}
+	my $text = $ref->try_read_msg_body;
+	unless ($text) {
+		push @out, "Msg: $msgno cannot be read";
+		next;
+	}
 	push @out, sprintf "Msg: %d From: %s Date: %6.6s %5.5s Subj: %-30.30s", $msgno,
 		$ref->from, cldate($ref->t), ztime($ref->t), $ref->subject;
-	@body = $ref->read_msg_body;
+	@body = @$text;
 	push @out, @body;
 	
 	# mark it as read
@@ -60,6 +66,10 @@ for $msgno (@f) {
 			$rref->gotit( [ "$main::mycall" ] );
 			$rref->store( [ "Return receipt from delivering node. Message read by $to." ] );
 			DXMsg::add_dir($rref);
+			# the receipt now exists: clear the request and persist it, so that
+			# reading the message again does not generate another one
+			$ref->rrreq(0);
+			$ref->store(\@body);
 			DXMsg::queue_msg(0);
 		}
 	

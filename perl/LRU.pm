@@ -40,7 +40,7 @@ sub newbase
 	my $name = shift;
 	my $max = shift;
 	my $callback = shift;
-	confess "LRU->newbase requires a name and maximal count" unless $name && $max;
+	confess "LRU->newbase requires a name and maximal count" unless $name && $max && $max =~ /^\d+$/ && $max > 0;
 	return $pkg->SUPER::new({ }, $max, 0, $name, $callback);
 }
 

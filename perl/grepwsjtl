@@ -11,7 +11,12 @@
 # -mmm - print the mmm lines before the match. So -10 will print
 # ten lines including the line matching the regular expression. 
 #
-# <regexp> is the regular expression you are searching for, 
+# NOTE: earlier versions of this program had the two numeric options the
+# other way round (a bare number was taken as the number of lines and
+# -number as the day). Scripts that use grepwsjtl must be changed to the
+# syntax above, which is the one grepdbg uses.
+#
+# <regexp> is the regular expression you are searching for,
 # a caseless search is done. There can be more than one <regexp>
 # a <regexp> preceeded by a '!' is treated as NOT <regexp>. Each
 # <regexp> is implcitly ANDed together. 
@@ -58,9 +63,12 @@ foreach my $arg (@ARGV) {
 			usage();
 			exit(0);
 		}
-		push @list, $arg;
-	} elsif ($arg =~ /^\d+$/) {
+		# -nnn is the number of lines to print, as in the header and in grepdbg
+		usage() unless $arg =~ /^\d+$/;
 		$nolines = $arg;
+	} elsif ($arg =~ /^\d+$/) {
+		# nn is the number of days before today, as in the header and in grepdbg
+		push @list, $arg;
 	} elsif ($arg =~ /\.pm$/) {
 		if (-e $arg) {
 			my $fn = $arg;

@@ -58,7 +58,7 @@ sub _dxcss_refresh_existing
     $self->{homenode} = uc $mycall;
     $self->{sort} = $is_alias ? 'U' : 'S';
     $self->{priv} = 9;
-    $self->put(preserve_lastseen => 1);
+    $self->put(preserve_lastseen => 1) or die "Cannot update DXUser $self->{call}\n";
 }
 
 sub create_it
@@ -72,14 +72,13 @@ sub create_it
             _dxcss_refresh_existing($ref, 0);
             dbg "existing call $mycall preserved and refreshed for DxCSS";
         } else {
-            dbg "old call $mycall deleted";
-            $ref->del();
+            # Replace the completed record without deleting the old row first.
             $ref = undef;
         }
     }
 
     unless ($ref && $dxcss) {
-        my $self = DXUser->new(uc $mycall);
+        my $self = DXUser->alloc(uc $mycall);
         $self->{alias} = uc $myalias;
         $self->{name} = $myname;
         $self->{qth} = $myqth;
@@ -94,7 +93,7 @@ sub create_it
         $self->{lastin} = time;
         $self->{dxok} = 1;
         $self->{annok} = 1;
-        $self->close();
+        $self->close() or die "Cannot write DXUser $self->{call}\n";
         dbg "new call $mycall added";
     }
 
@@ -104,14 +103,13 @@ sub create_it
             _dxcss_refresh_existing($ref, 1);
             dbg "existing call $myalias preserved and refreshed for DxCSS";
         } else {
-            dbg "old call $myalias deleted";
-            $ref->del();
+            # Replace the completed record without deleting the old row first.
             $ref = undef;
         }
     }
 
     unless ($ref && $dxcss) {
-        my $self = DXUser->new(uc $myalias);
+        my $self = DXUser->alloc(uc $myalias);
         $self->{name} = $myname;
         $self->{qth} = $myqth;
         $self->{qra} = uc $mylocator;
@@ -127,7 +125,7 @@ sub create_it
         $self->{annok} = 1;
         $self->{lang} = 'en';
         $self->{group} = [qw(local #9000)];
-        $self->close();
+        $self->close() or die "Cannot write DXUser $self->{call}\n";
         dbg "new call $myalias added";
     }
 }
@@ -145,7 +143,7 @@ if (-e $lockfn) {
 
 dbg "Start update sysop with $myalias on $main::mycall";
 dbginit();
-DXUser::init();
+DXUser::init(1);
 create_it();
 DXUser::finish();
 dbg "Update of $myalias on cluster $mycall successful";

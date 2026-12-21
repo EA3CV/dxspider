@@ -13,16 +13,14 @@ return (1, $self->msg('e5')) if $self->priv < 9 || $self->remotecmd || $self->in
 
 my ($date_req, $time_req);
 my $app_req = '>';
-if ($line =~ /-d/) {			# add a date to the end of the filename
-	$line =~ s/\s*-d\s*//;
+# the options are words of their own: a "-d" inside a name is not an option
+if ($line =~ s/(^|\s)-d(?=\s|$)\s*/$1/) {	# add a date to the end of the filename
 	$date_req = 1;
 }
-if ($line =~ /-t/) {			# add a time to the end of the filename
-	$line =~ s/\s*-t\s*//;
+if ($line =~ s/(^|\s)-t(?=\s|$)\s*/$1/) {	# add a time to the end of the filename
 	$time_req = 1;
 }
-if ($line =~ /-a/) {			# append to the file
-	$line =~ s/\s*-a\s*//;
+if ($line =~ s/(^|\s)-a(?=\s|$)\s*/$1/) {	# append to the file
 	$app_req = '>>';
 }
 
@@ -37,18 +35,23 @@ $fn .= '_' . ztime if $time_req;
 $fn =~ s/\s+//g;
 
 my @cmd;
-if ($rest =~ /^\s*\"/) {
+if (defined $rest && $rest =~ /^\s*\"/) {
 	@cmd = split /\s*\"[\s,]?\"?/, $rest;
 } else {
 	push @cmd, $rest;
 }
-open OF, "$app_req$fn" or return (1, $self->msg('e30', $fn));
+# without a command there is nothing to save: leave the file alone
+@cmd = grep { defined $_ && /\S/ } @cmd;
+return (1, $self->msg('e30', $fn)) unless @cmd;
+open my $of, $app_req, $fn or return (1, $self->msg('e30', $fn));
+my $written = 1;
 for (@cmd) {
 	++$self->{_nospawn};
-	print OF map {"$_\n"} $self->run_cmd($_);
+	print {$of} map {"$_\n"} $self->run_cmd($_) or $written = 0;
 	$self->{_nospawn} = 0 if exists $self->{_nospawn} && --$self->{_nospawn} <= 0;
 }
-close OF;
+close $of or $written = 0;
+return (1, $self->msg('e30', $fn)) unless $written;
 return (1, $self->msg('ok'));
 
 

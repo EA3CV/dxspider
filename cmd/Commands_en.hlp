@@ -83,11 +83,11 @@ You can use any of the following things in this line:-
   call_itu <prefixes or numbers>     or: G,GM,GW
   call_zone <prefixes or numbers>
   call_state <states>                eg: VA,NH,RI,NH
-  origin <prefixes>      really the interface it came in on
-  origin_dxcc <prefixes or numbers>    eg: 61,62 (from eg: sh/pre G)
-  origin_itu <prefixes or numbers>     or: G,GM,GW
-  origin_zone <prefixes or numbers>
-  origin_state <states>                eg: VA,NH,RI,NH
+  channel <prefixes>     the interface it came in on
+  channel_dxcc <prefixes or numbers>   eg: 61,62 (from eg: sh/pre G)
+  channel_itu <prefixes or numbers>    or: G,GM,GW
+  channel_zone <prefixes or numbers>
+  channel_state <states>               eg: VA,NH,RI,NH
 
 some examples:-
 
@@ -124,11 +124,11 @@ You can use any of the following things in this line:-
   call_dxcc <prefixes or numbers>    eg: 61,62 (from eg: sh/pre G)
   call_itu <prefixes or numbers>     or: G,GM,GW
   call_zone <prefixes or numbers>
-  call_state <states>                eg: VA,NH,RI,ME
+  call_state <states/provinces>    MA,ON,QC,BC
   by_dxcc <prefixes or numbers>
   by_itu <prefixes or numbers>
   by_zone <prefixes or numbers>
-  by_state <states>                eg: VA,NH,RI,ME
+  by_state <states/provinces>    MA,ON,QC,BC
   origin <prefixes>
   channel <prefixes>
 
@@ -149,12 +149,14 @@ You can use the tag 'all' to accept everything, eg:
 
   acc/spot 3 all
 
-for US states 
+for US states and Canadian provinces in USDB
 
   acc/spots by_state VA,NH,RI,MA,ME
 
 but this probably for advanced users...
 
+State/province codes are two letters from USDB (USA and Canada), e.g. MA,ON,QC,BC.
+The callsign must have a matching USDB record; no province is inferred from its prefix.
 
 === 8^ACCEPT/SPOTS <call> [input] [0-9] <pattern>^Spot filter sysop version
 This version allows a sysop to set a filter for a callsign as well as the
@@ -329,11 +331,10 @@ see CLEAR/SPOTS for a more detailed explanation.
 A sysop can clear an input or normal output filter for a user or the
 node_default or user_default. 
 
-=== 6^CLEAR/DUPEFILE^Clear out the dupefile completely
-The system maintains a list of duplicate announces and spots (amongst many
-other things). Sometimes this file gets corrupted during operation
-(although not very often). This command will remove the file and start
-again from scratch.
+=== 6^CLEAR/DUPEFILE^Clear out the duplicate cache completely
+The system keeps a list of duplicate announces and spots (amongst many
+other things) in memory. This command empties that list and starts again
+from scratch.
 
 Try this if you get several duplicate DX Spots, one after another.
 
@@ -1021,7 +1022,7 @@ You can credit someone else by saying:-
 The <freq> is compared against the available bands set up in the 
 cluster.  See SHOW/BANDS for more information.
 
-=== 9^DXQSL_EXPORT <filename>^Export SH/DXSQL information to a file
+=== 9^DXQSL_EXPORT <filename>^Export SH/DXQSL information to a file
 The SHOW/DXQSL command shows any QSL managers that have been extracted
 from comments on a DX spot.
 
@@ -1035,26 +1036,32 @@ permission for.
 
 See also DXQSL_IMPORT to import one of these files.
 
-=== 9^DXQSL_IMPORT <filename>^Import SH/DXSQL information from a file
+=== 9^DXQSL_IMPORT <filename>^Import SH/DXQSL information from a file
 The SHOW/DXQSL command shows any QSL managers that have been extracted
 from comments on a DX spot.
 
-Use this command to restore a file created by the DXSQL_EXPORT command.
-For example:
+Use this command to merge a file created by DXQSL_EXPORT into the current
+QSL database. For example:
 
-   DXQSL_IMPORT /tmp/qsl.csv
+   DXQSL_IMPORT /path/to/qsl.csv
 
-The data in this file will UPDATE any information that may already be
-present. This may not be what you want. To make the data the same as
-the import file then you must:
+Existing manager counts are added to, not replaced. Importing the same
+file twice can therefore increase counts again. For an existing manager,
+the timestamp and reporting station are updated only if the imported
+timestamp is newer.
 
-* stop the node
-* remove /spider/data/qsl.v1
-* restart the node
-* login as sysop
-* do the import
-
-Preferably before too many DX spots with qsl manager info come in.
+This command is not an exact database restore. The current backend is
+SQLite, and its location depends on the effective QSL DSN. Back up the
+actual database using a consistent SQLite backup before importing.
+The default database is dxqsl.db in the configured local_data directory;
+a configured qsldsn overrides that path. Identify the effective database
+before making a backup. A complete SQLite backup includes the migration
+metadata, if present, as well as the QSL records.
+For an exact restore, use a verified database backup and a validated
+maintenance procedure for the installation, with all database writers
+stopped. Validate the recovery on a separate copy before using it. Do not
+remove legacy files in an attempt to clear the active SQLite database.
+Do not use a CSV import as a substitute for a complete database backup.
 
 === 0^ECHO <line>^Echo the line to the output
 This command is useful in scripts and so forth for printing the
@@ -1094,6 +1101,9 @@ Export a message to a file. This command can only be executed on a local
 console with a fully privileged user. The file produced will be in a form
 ready to be imported back into the cluster by placing it in the import 
 directory (/spider/msg/import).
+Files retained in hidden .import-* directories after an incomplete import
+require review before retrying: some recipients may already have received
+a message. The log identifies the retained file.
 
 This command cannot overwrite an existing file. This is to provide some 
 measure of security. Any files written will owned by the same user as the 
@@ -1104,14 +1114,17 @@ access. For example:-
 
 === 9^EXPORT_USERS [<filename>]^Export the users database to ascii
 Export the users database to a file in ascii format. If no filename
-is given then it will export the file to /spider/data/user_asc.
+is given then it will export the file to /spider/local_data/user_json.
+Any other name has its '/' and '.' characters removed and is written
+in /tmp.
 
 If the file already exists it will be renamed to <filename>.o. In fact
 up to 5 generations of the file can be kept each one with an extra 'o' on the
-suffix. 
+suffix.
 
-BE WARNED: this will write to any file you have write access to. No check is
-made on the filename (if any) that you specify.
+BE WARNED: this is not just a copy. While exporting, old, unused and
+spurious user records are DELETED from the database and malformed
+callsigns are RENAMED. See 'sh/log Export' for details.
 
 === 0^FILTERING...^Filtering things in DXSpider
 There are a number of things you can filter in the DXSpider system. They
@@ -1891,11 +1904,11 @@ You can use any of the following things in this line:-
   call_dxcc <prefixes or numbers>    eg: 61,62 (from eg: sh/pre G)
   call_itu <prefixes or numbers>     or: G,GM,GW
   call_zone <prefixes or numbers>
-  call_state <states>                eg: VA,NH,RI,ME
+  call_state <states/provinces>    MA,ON,QC,BC
   by_dxcc <prefixes or numbers>
   by_itu <prefixes or numbers>
   by_zone <prefixes or numbers>
-  by_state <states>                eg: VA,NH,RI,ME
+  by_state <states/provinces>    MA,ON,QC,BC
   origin <prefixes>
   channel <prefixes>
 
@@ -1918,6 +1931,9 @@ You can use the tag 'all' to reject everything eg:
 
 but this probably for advanced users...
 
+State/province codes are two letters from USDB (USA and Canada), e.g. MA,ON,QC,BC.
+The callsign must have a matching USDB record; no province is inferred from its prefix.
+
 === 8^REJECT/ROUTE <call> [0-9] <pattern>^Set an 'reject' filter line for routing
 Create an 'reject this routing PC Protocol' line for a filter. 
 
@@ -1932,11 +1948,11 @@ You can use any of the following things in this line:-
   call_itu <prefixes or numbers>     or: G,GM,GW
   call_zone <prefixes or numbers>
   call_state <states>                eg: VA,NH,RI,ME
-  origin <prefixes>      really the interface it came in on
-  origin_dxcc <prefixes or numbers>    eg: 61,62 (from eg: sh/pre G)
-  origin_itu <prefixes or numbers>     or: G,GM,GW
-  origin_zone <prefixes or numbers>
-  origin_state <states>                eg: VA,NH,RI,ME
+  channel <prefixes>     the interface it came in on
+  channel_dxcc <prefixes or numbers>   eg: 61,62 (from eg: sh/pre G)
+  channel_itu <prefixes or numbers>    or: G,GM,GW
+  channel_zone <prefixes or numbers>
+  channel_state <states>               eg: VA,NH,RI,ME
 
 some examples:-
 
@@ -2521,8 +2537,10 @@ and these can overlap with other nodes' views.
 === 0^SET/LOCATION <lat & long>^Set your latitude and longitude
 === 9^SET/SYS_LOCATION <lat & long>^Set your cluster latitude and longitude
 In order to get accurate headings and such like you must tell the system
-what your latitude and longitude is. If you have not yet done a SET/QRA
-then this command will set your QRA locator for you. For example:-
+what your latitude and longitude is. SET/LOCATION also recalculates your
+QRA locator and replaces a different existing value. SET/SYS_LOCATION
+sets the node coordinates and derives a locator only if none is set.
+For example:-
   SET/LOCATION 52 22 N 0 57 E
 
 === 0^SET/LOGININFO^Inform when a station logs in/out locally
@@ -2536,21 +2554,15 @@ callsigns in the User database that both that AND callsigns-xx and will
 (un)lock those records. If a specific callsign-xx is used then only that callsign
 will (un)locked.
 
-If you only want to (un)lock a bare callsign then add '-0' e.g G1TLH-0.
+There is no form that (un)locks only the bare callsign: '-0' is not accepted.
 
-=== 8^SET/MAXCONNECT <value> [<call> ..]^Set max incoming connections for user/node
-Set the maximum no of connections (parents) an incoming user or node is
-allowed to have. If this incoming connection takes it over the separate
-limits for users and nodes (defaults: 3 and 8 respectively), then the
-connection is refused (with a polite message).
-
-The idea behind this to limit the number of copies of messages that
-are sent to users (and nodes). Nodes really don't need to have more than
-5 or 6 partners and users don't need more than two connections into the
-cluster cloud.
-
-This check is only for INCOMING connections, no check is performed for
-outgoing connections.
+=== 8^SET/MAXCONNECT <value> <call> [<call> ..]^Set max incoming connections for user/node
+Store an individual connection limit for each specified user or node.
+The core configuration defaults are 12 for users and 0 for nodes;
+local configuration may override them. This is not a guarantee of
+admission: other connection, routing and reconnection policies remain
+applicable. Native and web enforcement are not yet verified equivalent.
+The configured limit and connection frequency are different settings.
 
 === 0^SET/NAME <your name>^Set your name
 Tell the system what your name is eg:-
@@ -2693,9 +2705,9 @@ normal.
 
 === 9^SET/SYS_QRA <locator>^Set your cluster QRA Grid locator
 === 0^SET/QRA <locator>^Set your QRA Grid locator
-Tell the system what your QRA (or Maidenhead) locator is. If you have not
-done a SET/LOCATION then your latitude and longitude will be set roughly
-correctly (assuming your locator is correct ;-). For example:-
+Tell the system what your QRA (or Maidenhead) locator is. This also
+recalculates your approximate latitude and longitude from the locator,
+replacing existing coordinates if they differ. For example:-
   SET/QRA JO02LQ
 
 === 0^SET/QTH <your qth>^Set your QTH
@@ -2776,8 +2788,9 @@ end of a DX announcement (there is just enough room).
 
 A spotter's state will appear on the RHS of the time (like 
 SET/DXGRID) and the spotted's State will appear on the LHS of the
-time field. Any information found will override any locator 
-information from SET/DXGRID.
+time field. If SET/DXGRID is also enabled and a locator is available,
+the locator takes precedence. The choice is made separately for each
+station; the US State can be shown if no locator is selected.
 
 Some user programs cannot cope with this. You can use this command 
 to reset (or set) this feature.
@@ -3280,7 +3293,7 @@ order to just see the base callsign's lock status, use the ssid '-0'. E.g. G1TLH
 
 The ALL keyword will search through the user database for callsigns that are locked.
 
-=== 8^SHOW/LOG [<callsign>]^Show excerpts from the system log
+=== 6^SHOW/LOG [<callsign>]^Show excerpts from the system log
 This command outputs a short section of the system log.  On its own
 it will output a general logfile.  With the optional callsign it will
 show output from the log associated with that callsign.
@@ -3335,7 +3348,7 @@ may have thrown in.
 === 0^SHOW/MUF <prefix> [<hours>][long]^Show the likely propagation to a prefix
 This command allow you to estimate the likelihood of you contacting
 a station with the prefix you have specified. The output assumes a modest
-power of 20dBW and receiver sensitivity of -123dBm (about 0.15muV/10dB SINAD)
+power of 20dBW and receiver sensitivity of -128dBm.
 
 The result predicts the most likely operating frequencies and signal
 levels for high frequency (shortwave) radio propagation paths on
@@ -3370,7 +3383,7 @@ hours required after the prefix. For example:-
 
   SH/MUF W
 
-produces:
+produced this historical example (with a different receiver sensitivity):
 
   RxSens: -123 dBM SFI: 159   R: 193   Month: 10   Day: 21
   Power :   20 dBW    Distance:  6283 km    Delay: 22.4 ms
@@ -3491,7 +3504,7 @@ You can check the raw input spots yourself with:-
 
 This gives you more background information.
 
-=== 9^SHOW/REGISTERED [<prefix>]^Show the registered users
+=== 9^SHOW/REGISTERED [ALL|<call>]^Show the registered users
 
 === 0^SHOW/ROUTE <callsign> ...^Show the route to the callsign
 This command allows you to see to which node the callsigns specified are
@@ -3549,7 +3562,6 @@ passing PC61 from another node.
 === 0^SHOW/STARTUP^View your own startup script
 View the contents of a startup script created with SET/STARTUP.
 
-=== 6^SHOW/STATION ALL [<regex>]^Show list of users in the system
 === 0^SHOW/STATION [<callsign> ..]^Show information about a callsign
 Show the information known about a callsign and whether (and where)
 that callsign is connected to the cluster.
@@ -3599,11 +3611,11 @@ time and UTC as the computer has it right now. If you give some prefixes
 then it will show UTC and UTC + the local offset (not including DST) at
 the prefixes or callsigns that you specify.
 
-=== 0^SHOW/USDB [call ..]^Show information held on the FCC Call database
-Show the City and State of a Callsign held on the FCC database if
-his is being run on this system, eg:-
+=== 0^SHOW/USDB [call ..]^Show USDB callsign information (USA and Canada)
+Show the city and state or province for callsigns stored in USDB.
+Canadian records must be present in the installed database.
 
-  sh/usdb k1xx
+  sh/usdb k1xx ve3cgr
 
 === 0^SHOW/VHFSTATS [days] [date]^Show the VHF DX Statistics
 Show the VHF DX spots breakdown by band for the last 
@@ -3731,18 +3743,13 @@ numbers but nothing will happen when you input a string. Any match is
 case sensitive.
 
 === 0^TALK <call> [<text>]^Send a text message to another station
-=== 0^TALK <call> > <node> [<text>]^Send a text message to another station via a node
+=== 0^TALK <call> > <node> [<text>]^Same as TALK <call>: the node is ignored
 Send a short message to any other station that is visible on the cluster
 system. You can send it to anyone you can see with a SHOW/CONFIGURATION 
 command, they don't have to be connected locally.
 
-The second form of TALK is used when other cluster nodes are connected
-with restricted information. This usually means that they don't send 
-the user information usually associated with logging on and off the cluster.
-
-If you know that G3JNB is likely to be present on GB7TLH, but you can only
-see GB7TLH in the SH/C list but with no users, then you would use the
-second form of the talk message.
+The second form of TALK is still accepted for compatibility, but the node
+is ignored: the message is routed exactly as with the first form.
 
 If you want to have a ragchew with someone you can leave the text message
 out and the system will go into 'Talk' mode. What this means is that a

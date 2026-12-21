@@ -75,6 +75,9 @@ if (is_freq($f[1]) && $f[0] =~ m{^[\w\d]+(?:/[\w\d]+){0,2}$}) {
 } else {
 	return (1, $self->msg('dx3'));
 }
+# A spotted identifier must have a letter; retain special callsign syntax.
+return ( 1, $self->msg('dx3') ) unless $spotted =~ /[A-Za-z]/;
+
 $line =~ s/^\s*$f[0]//;
 $line =~ s/^\s*$f[1]//;
 $line = unpad($line);

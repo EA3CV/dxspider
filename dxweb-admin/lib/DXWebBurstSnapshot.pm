@@ -15,8 +15,9 @@ use Mojo::JSON     qw(encode_json);
 use Time::HiRes    qw(time);
 use File::Basename qw(dirname);
 use File::Path     qw(make_path);
+use File::Temp     qw(tempfile);
 
-our $VERSION        = '0.2.2';
+our $VERSION        = '0.2.3';
 our $SCHEMA_VERSION = 2;
 
 sub new {
@@ -33,6 +34,7 @@ sub new {
         window            => $opt{window} // '1h',
         timer             => undef,
         inflight          => 0,
+        generation        => 0,
         last_write        => undef,
         error             => undef,
         logger            => $opt{logger},
@@ -63,7 +65,13 @@ sub status {
         path       => $s->{path}
     };
 }
-sub start { my ($s) = @_; $s->{active} = 1; $s->_schedule(1); return $s }
+sub start {
+    my ($s) = @_;
+    ++$s->{generation} unless $s->{active};
+    $s->{active} = 1;
+    $s->_schedule(1);
+    return $s;
+}
 
 sub stop {
     my ($s) = @_;
@@ -86,12 +94,19 @@ sub refresh {
     return unless $s->{active};
     return $s->_schedule( $s->{interval} ) if $s->{inflight};
     $s->{inflight} = 1;
-    $s->{history}->metrics_series_async(
-        window => $s->{window},
-        cb     => sub {
+    my $generation = $s->{generation};
+    my $completed = 0;
+    my $complete = sub {
             my ( $err, $r ) = @_;
+            return if $completed++;
             $s->{inflight} = 0;
             return unless $s->{active};
+            # Keep only one query outstanding, but never publish a result
+            # from before a stop/start transition.
+            if ($generation != $s->{generation}) {
+                $s->_schedule(1);
+                return;
+            }
             if ( $err || ref($r) ne 'HASH' ) {
                 $s->{error} = $err || 'invalid_metrics_result';
                 $s->_log_failure_once( 'warn',
@@ -143,8 +158,18 @@ sub refresh {
                     "burst snapshot write failed: $s->{error}" );
             }
             $s->_schedule( $s->{interval} );
-        }
-    );
+    };
+    my $started = eval {
+        $s->{history}->metrics_series_async(
+            window => $s->{window}, cb => $complete
+        );
+        1;
+    };
+    unless ($started) {
+        my $err = $@;
+        die $err if $completed;
+        $complete->("metrics_launch_failed: $err", undef);
+    }
 }
 
 sub _write_atomic {
@@ -154,13 +179,23 @@ sub _write_atomic {
     my $path = $s->{path};
     my $dir  = dirname($path);
     make_path($dir) unless -d $dir;
-    my $tmp = "$path.tmp.$$";
-    open my $fh, '>', $tmp or die "snapshot_open_failed:$!";
-    binmode $fh;
-    print {$fh} $json, "\n" or die "snapshot_write_failed:$!";
-    close $fh or die "snapshot_close_failed:$!";
-    chmod 0644, $tmp or die "snapshot_chmod_failed:$!";
-    rename $tmp, $path or die "snapshot_rename_failed:$!";
+    my ( $fh, $tmp ) = tempfile( "$path.tmp.XXXXXXXX", UNLINK => 0 );
+    my $ok = eval {
+        binmode $fh or die "snapshot_binmode_failed:$!";
+        print {$fh} $json, "\n" or die "snapshot_write_failed:$!";
+        close $fh or die "snapshot_close_failed:$!";
+        chmod 0644, $tmp or die "snapshot_chmod_failed:$!";
+        rename $tmp, $path or die "snapshot_rename_failed:$!";
+        1;
+    };
+    unless ($ok) {
+        my $error = $@ || 'snapshot_write_failed';
+        close $fh if defined fileno($fh);
+        unless ( unlink $tmp ) {
+            $error .= " (candidate cleanup failed: $!)" if -e $tmp;
+        }
+        die $error;
+    }
     return 1;
 }
 1;

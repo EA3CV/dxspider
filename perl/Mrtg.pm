@@ -26,9 +26,12 @@ sub new
 	$self->{html} = $args{html} || "$main::root/html/mrtg";
 	$self->{cfg} = $args{cfg} || "$self->{dir}/mrtg.cfg";
 
+	# nocfg: only the data files are wanted, so leave an existing cfg alone
+	return $self if $args{nocfg};
+
 	my $mc = new IO::File ">$self->{cfg}" or return undef;
 	$self->{mc} = $mc;
-	
+
 	# print out the header
 	print $mc <<"EOF";
 ### Global Defaults
@@ -47,7 +50,7 @@ EOF
 sub run
 {
 	my $self = shift;
-	$self->{mc}->close;
+	$self->{mc}->close if $self->{mc};
 	return `mrtg --lock-file=$self->{dir}/mrtg.lock --confcache-file=$self->{dir}/mrtg.confcache $self->{cfg}`;
 }
 
@@ -72,13 +75,15 @@ sub cfgprint
 	my $opt = join ', ', @$options, qw(withzeroes growright nopercent integer);
 	$yticsfactor ||= 1;
 
+	return unless $self->{mc};
+
 	$self->{mc}->print(<<"EOF");
 
 #
 # $title
 #
 
-Target[$name]: `cat /spider/mrtg/$name`
+Target[$name]: `cat $self->{dir}/$name`
 MaxBytes[$name]: $max
 Title[$name]: $title
 Options[$name]: $opt

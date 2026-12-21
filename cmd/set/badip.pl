@@ -25,7 +25,11 @@ for my $ip (@in) {
         next;
     }
     my $covered = eval { DXCIDR::covered_suffix($suffix, $ip) };
-    return (1, "set/badip: $ip $@") if $@;
+    if ($@) {
+        # entries already written must still be loaded
+        push @out, "set/badip: $ip $@";
+        last;
+    }
     if ($covered) {
         push @out, "set/badip: $ip exists, not added";
         next;
@@ -35,11 +39,14 @@ for my $ip (@in) {
         next;
     }
     push @added, $ip;
-    # Rebuild from durable sources: the selected file and all other suffixes.
-    DXCIDR::reload();
 }
 my $count = @added;
 my $list = join ' ', @in;
+# Rebuild once, after all the changes, from the selected file and all other suffixes.
+if ($count && !defined DXCIDR::reload()) {
+    push @out, "set/badip: @added written but reload failed; previous index retained";
+    return (1, @out);
+}
 if ($count) {
     push @out, "set/badip: added $count entries to badip.$suffix : '$list'";
 }

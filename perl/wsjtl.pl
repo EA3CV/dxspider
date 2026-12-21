@@ -85,6 +85,10 @@ our %slot;			  # where the connected TCP client structures live
 
 dbginit('wsjtl');
 
+# The log handle is buffered. Flushing an empty buffer writes nothing, so an
+# idle listener does no disk writes.
+Mojo::IOLoop->recurring(5 => sub { DXLog::flushall() });
+
 my @queue;
 
 $uh = DXUDP->new;
@@ -121,10 +125,13 @@ sub _accept
 	my $port = $handle->peerport;
 
 	
-	my $s = $slot{"$host:$port"} = { addr => "$host:$port"};
+	my $key = "$host:$port";
+	my $s = $slot{$key} = { addr => $key};
 	my $stream = $s->{stream} = Mojo::IOLoop::Stream->new($handle);
-	$stream->on(error => sub { $stream->close; delete $s->{addr}});
-	$stream->on(close => sub { delete $s->{addr}});
+	# forget the connection when it ends, but only if the slot is still ours
+	my $forget = sub { delete $slot{$key} if $slot{$key} && $slot{$key} == $s; delete $s->{addr}; delete $s->{stream} };
+	$stream->on(error => sub { $stream->close; $forget->() });
+	$stream->on(close => sub { $forget->() });
 	$stream->on(read => sub {_tcpread($s, $_[1])});
 	$stream->timeout(0);
 	$stream->start;
@@ -142,6 +149,7 @@ sub distribute
 {
 	my $in = shift;
 	foreach my $c (values %slot) {
+		next unless $c->{stream};
 		$c->{stream}->write("$in\r\n");
 	}
 }

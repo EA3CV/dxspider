@@ -18,9 +18,13 @@ return (1, $self->msg('e9')) if !$line;
 
 $user = DXUser::get_current($call);
 if ($user) {
+	my %previous = %$user;
 	$user->prompt($line);
+	unless (eval { $user->put() }) {
+		%$user = %previous;
+		return (1, $self->msg('e2', 'Unable to save user preference'));
+	}
 	$self->{prompt} = $line;    # this is like this because $self->prompt is a function that does something else
-	$user->put();
 	return (1, $self->msg('prs', $line));
 } else {
 	return (1, $self->msg('namee2', $call));

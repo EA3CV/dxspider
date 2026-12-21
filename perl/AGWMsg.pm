@@ -65,7 +65,7 @@ sub init
 		dbg("Cannot connect to AGW Engine at $addr/$port $!");
 		return;
 	}
-	Msg::blocking($sock, 0);
+	$sock->blocking(0);
 	Msg::set_event_handler($sock, read=>\&_rcv, error=>\&_error);
 	
 	# send a P frame for the login if required
@@ -239,7 +239,7 @@ sub _error
 	$finishing++;
 	dbg("AGW connection error on $addr/$port $!");
 	Msg::set_event_handler($sock, read=>undef, write=>undef, error=>undef);
-	for (%circuit) {
+	for (values %circuit) {
 		&{$_->{eproc}}() if $_->{eproc};
 		$_->disconnect;
 	}

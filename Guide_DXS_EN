@@ -549,10 +549,12 @@ the schedule interpreted by DXSpider.
 40 * * * * run_cmd('load/badip')
 
 # AutoUpdate USDB
+# usdbraw.gz is removed only if the import succeeds.
+# load/usdb is scheduled separately and runs even if the import fails;
+# in that case the previous database is kept and loaded again.
 0 1 * * * run_cmd('download https://ftp.w1nr.net/usdbraw.gz')
-2 1 * * * spawn('/spider/perl/create_usdb.pl /spider/local_data/usdbraw.gz')
+2 1 * * * spawn('/spider/perl/create_usdb.pl /spider/local_data/usdbraw.gz && rm -f /spider/local_data/usdbraw.gz')
 6 1 * * * run_cmd('load/usdb')
-9 1 * * * spawn('rm -f /spider/local_data/usdbraw.gz')
 
 # AutoUpdate Keps
 0 2 * * * run_cmd('download http://www.amsat.org/amsat/ftp/keps/current/nasabare.txt')
@@ -595,7 +597,7 @@ terminal. The privileges shown are the minimum required by the code.
  request/register <CALL> <email> <EN|ES> [ssid-list]
      SYSOP (priv >= 9): requests registration for the specified CALL.
      ssid-list accepts 1, 1,2,5, 1-5 or 1,3-5,10.
-     Example: request/register user@example.org ES 1,2-4
+     Example: request/register N0CALL user@example.org ES 1,2-4
   show/register [CALL|ID]
      SYSOP (priv >= 9): no argument lists pending requests;
      CALL shows history; ID shows the request details.

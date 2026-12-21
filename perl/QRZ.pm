@@ -65,7 +65,7 @@ sub text
 	$text =~ s/[\s\r\n]+$//g;
     print "$self->{state} text $text\n" if $self->{debug};	
 	if (length $text) {
-		if ($self->{state} eq 'pre' && $text =~ /$self->{call}/i ) {
+		if ($self->{state} eq 'pre' && $text =~ /\Q$self->{call}\E/i ) {
 			$self->state('addr');
 			$self->{addr} = "";
 			$self->{laddr} = 0;

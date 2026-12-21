@@ -132,7 +132,7 @@ sub handle_10
 		DXHealth::operator_event('badlist', 'badnode', $self->{call}, $pc->[6], 'PC10');
 		dbg($line) if isdbg('nologchan');
 		$via ||= '*';
-		dbg("PCPROT: Bad Node $pc->[6]/$via, dropped");
+		dbg("PCPROT: Bad Node $pc->[6]/$via, packet dropped");
 		return;
 	}
 
@@ -166,6 +166,13 @@ sub handle_10
 
 	# convert this to a PC93, coming from mycall with origin set and process it as such
 	my $ref = Route::get($pc->[6]);
+	unless ($ref) {
+		# no route for the origin: the frame is not processed (as before, when
+		# the missing route raised an error here), but the error is now handled
+		# and logged. Whether to carry on without an IP address is not decided.
+		dbg("PCPROT: PC10 from $self->{call}: no route for origin $pc->[6], dropped");
+		return;
+	}
 	my $ip = $ref->ip;
 	$main::me->normal(pc93($to, $from, $via, $pc->[3], $pc->[6]), $ip);
 }
@@ -187,6 +194,14 @@ sub handle_11
 	my $recurse = shift || 0;
 
 	return if $self->check_available($origin, $pcno);
+
+	# Reject nonblank DX identifiers without a letter before processing or
+	# forwarding the spot. Keep the existing permissive special-call syntax.
+	if ( defined $pc->[2] && $pc->[2] =~ /\S/ && $pc->[2] !~ /[A-Za-z]/ ) {
+		dbg($line) if isdbg('nologchan');
+		dbg("PCPROT: DX callsign has no letters, dropped");
+		return;
+	}
 
 	# route 'foreign' pc26s
 	if ($pcno == 26) {
@@ -219,7 +234,7 @@ sub handle_11
 	if ($badnode->in($pc->[7], $preserve_node_ssid)) {
 		DXHealth::operator_event('badlist', 'badnode', $self->{call}, $pc->[7], sprintf('PC%02d', $pcno));
 		dbg($line) if isdbg('nologchan');
-		dbg("PCPROT: Bad Node $pc->[7], dropped");
+		dbg("PCPROT: Bad Node $pc->[7], packet dropped");
 		return;
 	}
 
@@ -312,6 +327,7 @@ sub handle_11
 	my $key = join '|', @spot[0..2,4,7]; # not including text
 
 	my $dupe_reason = '';			# returned by reference for dupes found
+	my $replaces;					# key of the waiting PC11 which this PC61 replaces
 
 	unless ($recurse) {
 
@@ -325,18 +341,9 @@ sub handle_11
 #					return;
 #				}
 
-				++$pc11_to_61;
-
-				my $percent = $pc11_rx ? $pc11_to_61 * 100 / $pc11_rx : 0;
-				dbg(sprintf("PROMOTED $self->{call}: BETTER $pc->[0] $key, using pc61, WAITING pc11 DUMPED: $pc61_rx pc11: $pc11_rx better pc61: $pc11_to_61 (%0.1f%%)", $percent)) if isdbg("spot");
-
-				delete $pc11_saved{$key}; # because we have promoted it, no longer needed.
-
-				# so unlike the promotion by route, there is a stored, but uncounted PC11
-				# which have discarded. But we have chosen to use better PC61 that's just come in
-				# so we allow the PC61 to be counted later, but count the now discarded PC11
-				# because it *did* come in.
-				++$pc11_rx;
+				# it is only discarded once the address of this PC61 has been
+				# accepted: see below
+				$replaces = $key;
 			}
 		}
 
@@ -417,7 +424,22 @@ sub handle_11
 				DXHealth::operator_event('pc61_drop', 'non_public_ip', $self->{call}, $pc->[7], 'PC61');
 				dbg($line) if isdbg('nologchan');
 				dbg("PCPROT: PC61 $ip is not a public Internet address, dropped");
-				return;
+				return;		# a waiting PC11 is kept: this PC61 is not usable
+			}
+
+			# from here on this PC61 decides what happens to the spot
+			if (defined $replaces && $pc11_saved{$replaces}) {
+				++$pc11_to_61;
+				my $percent = $pc11_rx ? $pc11_to_61 * 100 / $pc11_rx : 0;
+				dbg(sprintf("PROMOTED $self->{call}: BETTER $pc->[0] $replaces, using pc61, WAITING pc11 DUMPED: $pc61_rx pc11: $pc11_rx better pc61: $pc11_to_61 (%0.1f%%)", $percent)) if isdbg("spot");
+
+				delete $pc11_saved{$replaces}; # because we have promoted it, no longer needed.
+
+				# so unlike the promotion by route, there is a stored, but uncounted PC11
+				# which have discarded. But we have chosen to use better PC61 that's just come in
+				# so we have counted the PC61 above, and count the now discarded PC11
+				# because it *did* come in.
+				++$pc11_rx;
 			}
 
 			if (DXCIDR::find($ip)) {
@@ -429,6 +451,11 @@ sub handle_11
 		} else {
 			dbg($line) if isdbg('nologchan');
 			dbg("PCPROT: PC61 $ip is not an IP address, dropped");
+			# this PC61 carries on, so it replaces the waiting PC11 as before
+			if (defined $replaces && delete $pc11_saved{$replaces}) {
+				++$pc11_to_61;
+				++$pc11_rx;
+			}
 		}
 	}
 
@@ -669,7 +696,7 @@ sub handle_12
 	if ($badnode->in($pc->[5], $preserve_node_ssid)) {
 		DXHealth::operator_event('badlist', 'badnode', $self->{call}, $pc->[5], 'PC12');
 		dbg($line) if isdbg('nologchan');
-		dbg("PCPROT: Bad Node $pc->[5], dropped");
+		dbg("PCPROT: Bad Node $pc->[5], packet dropped");
 		return;
 	}
 
@@ -863,16 +890,21 @@ sub handle_16
 			push @rout, @ans if $h && @ans;
 		}
 
-		# add this station to the user database, if required
-		my $user = DXUser::get_current($ncall);
-		$user = DXUser->new($call) unless $user;
-		$user->homenode($parent->call) if !$user->homenode;
-		$user->node($parent->call);
-		$user->lastin($main::systime) unless DXChannel::get($call);
-		$user->put;
+		# add this station to the user database, if required. A user with a
+		# session here (channel or web) keeps the record of that session
+		unless (DXChannel::get($call) || $main::routeroot->is_user($call)) {
+			my $user = DXUser::get_current($call);
+			$user = DXUser->new($call) unless $user;
+			$user->homenode($parent->call) if !$user->homenode;
+			$user->node($parent->call);
+			$user->lastin($main::systime);
+			$user->put;
+		}
 
 		# send info to all logged in thingies
-		$self->tell_login('loginu', "$ncall: $call") if $user->is_local_node;
+		# it is the node that is local or not, as when the user leaves
+		my $node_user = DXUser::get_current($ncall);
+		$self->tell_login('loginu', "$ncall: $call") if $node_user && $node_user->is_local_node;
 		$self->tell_buddies('loginb', $call, $ncall);
 	}
 	if (@rout) {
@@ -1111,14 +1143,8 @@ sub check_add_user
 		dbg(sprintf "DXProt: PC92 new user record for $call created type: %s priv: %d lockout: %d", $user->sort, $user->priv, $user->lockout);
 	}
 
-	# this is to fix a problem I introduced some build ago by using this function for users
-	# whereas it was only being used for nodes.
-	if ($user->is_user && $user->lockout && ($user->priv || 0) == 1) {
-		dbg(sprintf "DXProt: PC92 user record for $call type: %s priv: %d lockout: %d updated, depriv'd and unlocked", $user->sort, $user->priv, $user->lockout);
-		$user->priv(0);
-		$user->lockout(0);
-		++$changed;
-	}
+	# An existing record is never unlocked from here: what arrives from the
+	# network must not undo a lockout. Use unset/lockout.
 	$user->put if $changed;				# just to make sure it gets written away!!!
 	return $user;
 }
@@ -1656,6 +1682,13 @@ sub handle_41
 		return;
 	}
 
+	# only types 1 to 5 carry data: any other is passed on, but must not
+	# create or change a user
+	unless ($sort =~ /^\s*0*[1-5]\s*$/) {
+		DXChannel::broadcast_nodes($line, $self) unless $self->{isolate};
+		return;
+	}
+
 	# add this station to the user database, if required
 	my $user = DXUser::get_current($call);
 	$user = DXUser->new($call) unless $user;
@@ -1669,7 +1702,7 @@ sub handle_41
 	} elsif ($sort == 2) {
 		$user->qth($val);
 	} elsif ($sort == 3) {
-		if (is_latlong($val)) {
+		if (DXBearing::valid_latlong($val)) {
 			my ($lat, $long) = DXBearing::stoll($val);
 			$user->lat($lat) if $lat;
 			$user->long($long) if $long;
@@ -1968,20 +2001,25 @@ sub _encode_pc92_call
 			$extra .= ":" . $version;
 		}
 	}
-	if (($ext & 2) && $ref->ip) {
+	if ($ext & 2) {
 		my $ip = $ref->ip;
-		# Normalize only locally owned objects; preserve remote routing data.
-		my $local = $call eq $main::mycall;
-		unless ($local) {
-			my $chan = DXChannel::get($call);
-			$local = $chan && $chan->is_user && $chan->hostname;
-		}
-		if ($local) {
+		if ($call eq $main::mycall) {
+			# The origin has one authoritative public identity, even if a
+			# route cache or the channel is temporarily inconsistent.
 			require DXPublicIP;
-			$ip = DXPublicIP::normalize_owned($ip);
+			$ip = DXPublicIP::public_address();
+		} elsif ($ip) {
+			my $chan = DXChannel::get($call);
+			if ($chan && $chan->is_user && $chan->hostname) {
+				require DXPublicIP;
+				# Only the actual local transport can justify replacing a
+				# previous public alias. A real public client is not an alias.
+				my $real = $chan->hostname;
+				my $normalized = DXPublicIP::normalize($real);
+				$ip = $normalized if $normalized ne $real;
+			}
 		}
-		# Do not publish private/loopback addresses for our own origin.
-		if ($call ne $main::mycall || is_public_ip($ip)) {
+		if ($ip && ($call ne $main::mycall || is_public_ip($ip))) {
 			$ip =~ s/:/,/g;
 			$extra .= ':' . $ip;
 		}
@@ -2204,6 +2242,13 @@ sub _del_thingy
 			}
 		} else {
 			$ref = Route::User::get($call);
+			# a user known only on other nodes is not leaving this one. One
+			# with no parent at all is still cleaned up.
+			if ($ref && !$parent->is_user($call) && @{$ref->{parent}}
+					&& !grep { $_ eq $parent->call } @{$ref->{parent}}) {
+				dbg("ROUTE: user $call is not on " . $parent->call . ", not deleted") if isdbg('routelow');
+				$ref = undef;
+			}
 			if ($ref) {
 				dbg("ROUTE: deleting user $call from " . $parent->call) if isdbg('routelow');
 				_pc92_acd_tell_buddies($dxchan, 'logoutb', $call, $parent->call);
@@ -2277,7 +2322,8 @@ sub check_pc9x_t
 	# check that the time of this pc9x is within tolerance (default 15 mins either way)
 	my $now = $main::systime - $main::systime_daystart ;
 	my $diff = abs($now - $t);
-	if ($acd_midnight_cutoff && $t > $now
+	# (yesterday's: further ahead than a fast clock can be)
+	if ($acd_midnight_cutoff && $t - $now > $pc9x_time_tolerance
 	    && $t > 86400 - $pc9x_time_tolerance && $now > 3) {
 		return undef;
 	}
@@ -2602,7 +2648,8 @@ sub _pc92_acd_early_time_invalid
     my $diff = abs($now - $t);
     # An ID close to the end of yesterday is only admissible during the
     # first three seconds after UTC midnight, never for the whole tolerance.
-    return 1 if $t > $now && $t > 86400 - $pc9x_time_tolerance
+    # A time only slightly ahead is a fast clock, not yesterday.
+    return 1 if $t - $now > $pc9x_time_tolerance && $t > 86400 - $pc9x_time_tolerance
         && $now > 3;
     return ($diff < $pc9x_time_tolerance || 86400 - $diff < $pc9x_time_tolerance) ? 0 : 1;
 }
@@ -2769,7 +2816,8 @@ sub _pc92_acd_user_checkpoint
     for my $entry (@$pc[5 .. $#$pc - 1]) {
         next if _pc92_acd_transit_only($entry);
         my ($call) = _decode_pc92_call($entry);
-        $calls{$call} = 1 if $call;
+        # A local NODE OBJECT is transit information, never a DXUser update.
+        $calls{$call} = 1 if $call && $call ne $main::mycall;
     }
     if (length($pc->[4] || '')) {
         my ($relay) = _decode_pc92_call($pc->[4]);
@@ -2778,7 +2826,10 @@ sub _pc92_acd_user_checkpoint
     my %saved;
     for my $call (keys %calls) {
         my $user = DXUser::get_current($call);
-        $saved{$call} = [$user, $user ? _pc92_route_object_snapshot($user) : undef];
+        # DXChannel::alloc shares the user's group array. Keep that identity
+        # separately from the value snapshot, even if the field is replaced.
+        my $group = $user && ref($user->{group}) eq 'ARRAY' ? $user->{group} : undef;
+        $saved{$call} = [$user, $user ? _pc92_route_object_snapshot($user) : undef, $group];
     }
     return \%saved;
 }
@@ -2787,9 +2838,15 @@ sub _pc92_acd_user_restore
 {
     my ($saved) = @_;
     for my $call (keys %$saved) {
-        my ($original, $fields) = @{$saved->{$call}};
+        my ($original, $fields, $group) = @{$saved->{$call}};
         if ($original) {
-            %$original = %{_pc92_route_object_snapshot($fields)};
+            my $restored = _pc92_route_object_snapshot($fields);
+            if (defined $group) {
+                # Restore values without detaching the live channel's alias.
+                @$group = @{$restored->{group}};
+                $restored->{group} = $group;
+            }
+            %$original = %$restored;
             $DXUser::lru->put($call, $original) if $DXUser::lru;
         } else {
             $DXUser::lru->remove($call) if $DXUser::lru;
@@ -2987,7 +3044,9 @@ sub _pc92_acd_guarded
             _pc92_admission_trace($self, $pc, 'object_decode_failed');
             return;
         }
-        if ($call eq $main::mycall
+        # A NODE reference to this receiver is legitimate. Keep rejecting
+        # USER claims on the local callsign and all other identity conflicts.
+        if (($call eq $main::mycall && !($flag & 4))
             || ($call eq $main::myalias && ($flag & 4))
             || (!($flag & 4) && ($flag & 2))
             || (!($flag & 4) && _pc92_user_is_known_node($call, undef, $self, $pc->[3]))) {
@@ -3274,9 +3333,13 @@ sub _pc92_handle_92_original
 	my $sort = $pc->[3];
 	my $hops = $pc->[-1];
 
-	# Physical transport accounting precedes duplicate rejection; it does not
-	# inspect RELAY or OBJECTs.
-	DXHealth::pc92_physical_in($self->{call}, $sort, length($line));
+	# Physical IN is recorded at the validated DXProt::normal boundary.
+
+	# Only these sorts are implemented: any other must not change anything.
+	unless ($sort =~ /\A[ACDKFR]\z/) {
+		dbg("PCPROT: unknown action '$sort', ignored") if isdbg('chanerr') || isdbg('routelow');
+		return;
+	}
 
 	# Cheap read-only duplicate/old-ID rejection before RELAY or OBJECT work.
 	# check_pc9x_t remains the authoritative admission/update after validation.
@@ -3354,14 +3417,15 @@ sub _pc92_handle_92_original
 		}
 	}
 
-	# A/C/D: reject conflicting local OBJECTs before lastid or route changes.
+	# A/C/D: reject identity conflicts before lastid or route changes.
+	# A NODE reference to this receiver is valid but must not mutate it.
 	# The preflight-admitted transit-only exception is not a local identity.
 	if ($sort eq 'A' || $sort eq 'C' || $sort eq 'D') {
 		for my $i (5 .. $#$pc - 1) {
 			next if _pc92_acd_transit_only($pc->[$i]);
 			my ($flag, $call) = $pc->[$i] =~ /\A([0-7])([^:]+)/;
 			return unless defined $flag && defined $call;
-			if ($call eq $main::mycall ||
+			if (($call eq $main::mycall && !($flag & 4)) ||
 			    ($call eq $main::myalias && ($flag & 4)) ||
 			    (!($flag & 4) && ($flag & 2)) ||
 			    (!($flag & 4) && _pc92_user_is_known_node($call, undef, $self, $sort))) {
@@ -3524,6 +3588,10 @@ sub _pc92_handle_92_original
 
 				unless ($user->is_spider || $user->is_ccluster) {
 					$user->sort('S');
+					# Discovering a node does not authorise a link.  A user
+					# record has no explicit node authorisation; require it
+					# even when an ordinary user session is currently present.
+					$user->lockout(1) if $oldsort =~ /\A[UW]\z/;
 					dbg(sprintf "PCPROT: PC92 K rec, node $call updated sort: $oldsort->S");
 					++$changed;
 				}
@@ -3594,6 +3662,9 @@ sub _pc92_handle_92_original
 			my $dxc;
 			next unless $_ && @$_;
 			if ($_->[0] eq $main::mycall) {
+				# Count this omission: a D containing only the local NODE
+				# must not become an implicit deletion of its RELAY.
+				++$pc92_acd_ignored;
 				dbg("PCPROT: $self->{call} : type $sort $_->[0] refers to me, ignored") if isdbg('route');
 				next;
 			}
@@ -3733,9 +3804,13 @@ sub _pc92_handle_92_original
 			}
 			# del users here
 			foreach my $r (@$dnodes) {
+				# Do not delete the local identity through C reconciliation
+				# if a pre-existing remote table already references it.
+				next if $r eq $main::mycall;
 				push @rdel,_del_thingy($parent, [$r, 1], $self);
 			}
 			foreach my $r (@$dusers) {
+				next if $r eq $main::mycall;
 				push @rdel,_del_thingy($parent, [$r, 0], $self);
 			}
 
@@ -3884,7 +3959,7 @@ sub handle_93
 	if ($badnode->in($onode, $preserve_node_ssid)) {
 		DXHealth::operator_event('badlist', 'badnode', $self->{call}, $onode, 'PC93');
 		dbg($line) if isdbg('nologchan');
-		dbg("PCPROT: Bad Node $onode, dropped");
+		dbg("PCPROT: Bad Node $onode, packet dropped");
 		return;
 	}
 

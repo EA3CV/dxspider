@@ -25,6 +25,10 @@ use DXDebug;
 use DXLog;
 use IO::File;
 use Fcntl;
+use Storable ();
+use File::Temp ();
+use Cwd ();
+use Text::ParseWords qw(shellwords);
 
 eval {
 	require Net::SMTP;
@@ -262,7 +266,16 @@ sub handle_30
 		set_fwq($fromnode, $stream, $ref); # new ref
 		set_busy($fromnode, $ref); # interlock
 		dbg("incoming subject ack stream $stream\n") if isdbg('msg');
-		$ref->{lines} = [ $ref->read_msg_body ];
+		my $body = $ref->try_read_msg_body;
+		unless ($body) {
+			# never send an empty message in place of one that cannot be read;
+			# the message stays queued and is not marked as sent or deleted
+			Log('msg', "Message $ref->{msgno} cannot be read, aborting stream $stream to $fromnode");
+			$dxchan->send(DXProt::pc42($fromnode, $tonode, $stream));
+			$ref->stop_msg($fromnode);
+			return;
+		}
+		$ref->{lines} = $body;
 		$ref->send_tranche($dxchan);
 		$ref->{lastt} = $main::systime;
 	} else {
@@ -297,20 +310,26 @@ sub handle_32
 	dbg("stream $stream: EOM received\n") if isdbg('msg');
 	my $ref = get_fwq($fromnode, $stream);
 	if ($ref) {
-		$dxchan->send(DXProt::pc33($fromnode, $tonode, $stream));	# acknowledge it
+		# the acknowledgement is sent once the message has been dealt with: after
+		# it has been stored, or when it is deliberately not stored (too old,
+		# duplicate, bad address or bad words) - never before storing it
+		my $ack = sub { $dxchan->send(DXProt::pc33($fromnode, $tonode, $stream)) };
 				
 		# get the next msg no - note that this has NOTHING to do with the stream number in PC protocol
 		# store the file or message
 		# remove extraneous rubbish from the hash
 		# remove it from the work in progress vector
 		# stuff it on the msg queue
+		$ack->() unless $ref->{lines};		# nothing to store
 		if ($ref->{lines}) {
 			if ($ref->{file}) {
 				$ref->store($ref->{lines});
+				$ack->();
 			} else {
 
 				# is it too old
 				if ($ref->{t}+$maxage < $main::systime ) {
+					$ack->();
 					$ref->stop_msg($fromnode);
 					dbg("old message from $ref->{from} -> $ref->{to} " . atime($ref->{t}) . " ignored") if isdbg('msg');
 					Log('msg', "old message from $ref->{from} -> $ref->{to} " . cldatetime($ref->{t}) . " ignored");
@@ -321,6 +340,7 @@ sub handle_32
 				my $m;
 				for $m (@msg) {
 					if (substr($ref->{subject},0,28) eq substr($m->{subject},0,28) && $ref->{t} == $m->{t} && $ref->{from} eq $m->{from} && $ref->{to} eq $m->{to}) {
+						$ack->();
 						$ref->stop_msg($fromnode);
 						my $msgno = $m->{msgno};
 						dbg("duplicate message from $ref->{from} -> $ref->{to} to msg: $msgno") if isdbg('msg');
@@ -334,6 +354,7 @@ sub handle_32
 						
 				# look for 'bad' to addresses 
 				if ($ref->dump_it($dxchan->call)) {
+					$ack->();
 					$ref->stop_msg($fromnode);
 					dbg("'Bad' message $ref->{to}") if isdbg('msg');
 					Log('msg', "'Bad' message $ref->{to}");
@@ -357,13 +378,15 @@ sub handle_32
 						my $line = shift @$r;
 						LogDbg('msg', "line: $line (using words: ". join(',', @$r).")");
 					}
+					$ack->();
 					$ref->stop_msg($fromnode);
 					return;
 				}
-							
+
 				$ref->{msgno} = next_transno("Msgno");
 				push @{$ref->{gotit}}, $fromnode; # mark this up as being received
 				$ref->store($ref->{lines});
+				$ack->();				# only now is it safely stored
 				$ref->notify;
 				add_dir($ref);
 				Log('msg', "Message $ref->{msgno} from $ref->{from} received from $fromnode for $ref->{to}");
@@ -386,8 +409,11 @@ sub handle_33
 	my $ref = get_fwq($fromnode, $stream);
 	if ($ref) {
 		if ($ref->{private}) {	# remove it if it private and gone off site#
-			Log('msg', "Message $ref->{msgno} from $ref->{from} sent to $fromnode and deleted");
-			$ref->mark_delete;
+			if ($ref->mark_delete) {
+				Log('msg', "Message $ref->{msgno} from $ref->{from} sent to $fromnode and deleted");
+			} else {
+				Log('msg', "Message $ref->{msgno} from $ref->{from} sent to $fromnode but could not be marked for deletion");
+			}
 		} else {
 			Log('msg', "Message $ref->{msgno} from $ref->{from} sent to $fromnode");
 			push @{$ref->{gotit}}, $fromnode; # mark this up as being received
@@ -424,7 +450,10 @@ sub handle_40
 	foreach $part (@part) {
 		$fn .= "/$part";
 		next if -e $fn;
-		last SWITCH if !mkdir $fn, 0777;
+		if (!mkdir $fn, 0775) {		# never writable by other users
+			dbg("cannot create directory $fn: $!\n") if isdbg('msg');
+			return;
+		}
 		dbg("created directory $fn\n") if isdbg('msg');
 	}
 	my $stream = next_transno($fromnode);
@@ -464,8 +493,11 @@ sub handle_49
 	
 	for (@msg) {
 		if ($_->{from} eq $_[1] && $_->{subject} eq $_[2]) {
-			$_->mark_delete;
-			Log('msg', "Message $_->{msgno} from $_->{from} ($_->{subject}) fully deleted");
+			if ($_->mark_delete) {
+				Log('msg', "Message $_->{msgno} from $_->{from} ($_->{subject}) fully deleted");
+			} else {
+				Log('msg', "Message $_->{msgno} from $_->{from} ($_->{subject}) could not be marked for deletion");
+			}
 			DXChannel::broadcast_nodes($line, $dxchan);
 		}
 	}
@@ -482,8 +514,15 @@ sub notify
 	my $dxchan = DXChannel::get($to);
 	if (((*Net::SMTP && $email_server) || $email_prog) && $uref && $uref->wantemail) {
 		my $email = $uref->email;
+		my $body = $email ? $ref->try_read_msg_body : undef;
+		if ($email && !$body) {
+			# do not email an empty message in place of one that cannot be read
+			dbg("email forwarding skipped, cannot read msg $ref->{msgno}") if isdbg('msg');
+			$email = undef;
+		}
 		if ($email) {
-			my @rcpt = ref $email ? @{$email} : $email;
+			# an "address" starting with '-' would be taken as an option
+			my @rcpt = grep { defined && length && !/^-/ } map { split ' ' } ref $email ? @{$email} : $email;
 			my $fromaddr = $email_from || $main::myemail;
 			my @headers = ("To: $ref->{to}", 
 						   "From: $fromaddr",
@@ -494,11 +533,13 @@ sub notify
 						  );
 			my @data = ("Msgno: $ref->{msgno} To: $to From: $ref->{from}\@$ref->{origin} Gateway: $main::mycall", 
 						"", 
-						$ref->read_msg_body
+						@$body
 					   );
 			my $msg;
 			undef $!;
-			if (*Net::SMTP && $email_server) {
+			if (!@rcpt) {
+				dbg("email forwarding skipped, no usable address for $to") if isdbg('msg');
+			} elsif (*Net::SMTP && $email_server) {
 				$msg = Net::SMTP->new($email_server);
 				if ($msg) {
 					$msg->mail($fromaddr);
@@ -507,13 +548,16 @@ sub notify
 					$msg->quit;
 				}
 			} elsif ($email_prog) {
-				$msg = new IO::File "|$email_prog " . join(' ', @rcpt);
-				if ($msg) {
+				# list form: no shell, so addresses are only ever arguments
+				my @cmd = shellwords($email_prog);
+				if (@cmd && open($msg, '|-', @cmd, @rcpt)) {
 					print $msg map {"$_\r\n"} @headers, '', @data, '.';
-					$msg->close;
+					close $msg;
+				} else {
+					undef $msg;
 				}
 			}
-			dbg("email forwarding error $!") if isdbg('msg') && !$msg && defined $!; 
+			dbg("email forwarding error $!") if isdbg('msg') && @rcpt && !$msg && defined $!;
 		}
 	}
 	$dxchan->send($dxchan->msg('m9')) if $dxchan && $dxchan->is_user;
@@ -530,18 +574,23 @@ sub store
 	if ($ref->{file}) {			# a file
 		dbg("To be stored in $ref->{to}\n") if isdbg('msg');
 		
-		my $fh = new IO::File "$ref->{to}", "w";
-		if (defined $fh) {
+		# Written to a temporary file which replaces the old one only when
+		# complete; owner and mode of an existing file are kept. A symbolic
+		# link is still followed, as it was when the file was written in place.
+		my $fn = -l $ref->{to} ? (Cwd::abs_path($ref->{to}) // $ref->{to}) : $ref->{to};
+		my $werr = DXUtil::write_file_atomic($fn, sub {
+			my $fh = shift;
 			my $line;
 			foreach $line (@{$lines}) {
-				print $fh "$line\n";
+				print $fh "$line\n" or die "cannot write: $!";
 			}
-			$fh->close;
-			dbg("file $ref->{to} stored\n") if isdbg('msg');
-			Log('msg', "file $ref->{to} from $ref->{from} stored" );
-		} else {
-			confess "can't open file $ref->{to} $!";  
+		});
+		if (defined $werr) {
+			chomp $werr;
+			confess "cannot write file $ref->{to}: $werr";
 		}
+		dbg("file $ref->{to} stored\n") if isdbg('msg');
+		Log('msg', "file $ref->{to} from $ref->{from} stored" );
 	} else {					# a normal message
 
 		# attempt to open the message file
@@ -549,41 +598,42 @@ sub store
 		
 		dbg("To be stored in $fn\n") if isdbg('msg');
 		
-		# now save the file, overwriting what's there, YES I KNOW OK! (I will change it if it's a problem)
-		# Administrative notices are written to a temporary file first, so
-		# a crash cannot leave a partially written, apparently valid notice.
-		my $target = $fn;
-		$fn .= ".tmp.$$" if $ref->{local_only};
-		my $fh = new IO::File "$fn", "w";
-		if (defined $fh) {
-			my $rr = $ref->{rrreq} ? '1' : '0';
-			my $priv = $ref->{private} ? '1': '0';
-			my $del = $ref->{delete} ? '1' : '0';
-			my $delt = $ref->{deletetime} || ($ref->{t} + $maxage);
-			my $keep = $ref->{keep} || '0';
-			print $fh "=== $ref->{msgno}^$ref->{to}^$ref->{from}^$ref->{t}^$priv^$ref->{subject}^$ref->{origin}^$ref->{'read'}^$rr^$del^$delt^$keep^" . ($ref->{local_only} ? 1 : 0) . "\n";
-			print $fh "=== ", join('^', @{$ref->{gotit}}), "\n";
+		# The new contents are written to a temporary file in the same directory
+		# and replace the message file only when complete (owner and mode of an
+		# existing file are kept), so a failed write leaves the previous message
+		# in place. There is no fsync: this protects against write errors, not
+		# against loss of power.
+		my $rr = $ref->{rrreq} ? '1' : '0';
+		my $priv = $ref->{private} ? '1': '0';
+		my $del = $ref->{delete} ? '1' : '0';
+		my $delt = $ref->{deletetime} || ($ref->{t} + $maxage);
+		my $keep = $ref->{keep} || '0';
+		my $size = 0;
+		# '^' separates the header fields and a header is one line: neither can
+		# be part of a field. The format itself is unchanged.
+		for my $field (qw(to from subject origin)) {
+			$ref->{$field} =~ tr/^\r\n/~  / if defined $ref->{$field};
+		}
+		my $werr = DXUtil::write_file_atomic($fn, sub {
+			my $fh = shift;
+			print $fh "=== $ref->{msgno}^$ref->{to}^$ref->{from}^$ref->{t}^$priv^$ref->{subject}^$ref->{origin}^$ref->{'read'}^$rr^$del^$delt^$keep^" . ($ref->{local_only} ? 1 : 0) . "\n"
+				or die "cannot write message header: $!";
+			print $fh "=== ", join('^', @{$ref->{gotit}}), "\n"
+				or die "cannot write message header: $!";
 			my $line;
-			$ref->{size} = 0;
 			foreach $line (@{$lines}) {
 				$line =~ s/[\x00-\x08\x0a-\x1f\x80-\x9f]/./g;
-				$ref->{size} += (length $line) + 1;
-				print $fh "$line\n";
+				$size += (length $line) + 1;
+				print $fh "$line\n" or die "cannot write message body: $!";
 			}
-			unless ($fh->close) {
-				unlink $fn if $ref->{local_only};
-				confess "cannot close message file $fn: $!";
-			}
-			if ($ref->{local_only} && !rename($fn, $target)) {
-				my $err = $!;
-				unlink $fn;
-				confess "cannot publish local message $target: $err";
-			}
-			dbg("msg $ref->{msgno} stored\n") if isdbg('msg');
-			Log('msg', "msg $ref->{msgno} from $ref->{from} to $ref->{to} stored" );
-		} else {
-			confess "can't open msg file $fn $!";  
+		});
+		if (defined $werr) {
+			chomp $werr;
+			confess "cannot write message file $fn: $werr";
 		}
+		$ref->{size} = $size;
+		dbg("msg $ref->{msgno} stored\n") if isdbg('msg');
+		Log('msg', "msg $ref->{msgno} from $ref->{from} to $ref->{to} stored" );
 	}
 
 }
@@ -608,7 +658,14 @@ sub del_msg
 		dbg("Msgno $self->{msgno} expunged$call") if isdbg('msg');
 		
 		# remove the file
-		unlink filename($self->{msgno});
+		my $mfn = filename($self->{msgno});
+			unless (unlink($mfn) || $!{ENOENT}) {
+				# the message has already left the active list: say so, because a
+				# file that stays on disk is read again by init after a restart
+				my $err = "$!";
+				Log('err', "Msgno $self->{msgno} expunged but $mfn cannot be removed: $err");
+				dbg("Msgno $self->{msgno} expunged but $mfn cannot be removed: $err") if isdbg('msg');
+			}
 	}
 }
 
@@ -617,13 +674,18 @@ sub mark_delete
 	my $ref = shift;
 	my $t = shift;
 
-	return if $ref->{keep};
-	
+	return 1 if $ref->{keep};
+
+	# a message whose body cannot be read is neither rewritten nor marked
+	my $body = $ref->try_read_msg_body;
+	return 0 unless $body;
+
 	$t = $main::systime + $residencetime unless defined $t;
-	
+
 	$ref->{delete}++;
 	$ref->{deletetime} = $t;
-	$ref->store( [$ref->read_msg_body] );
+	$ref->store($body);
+	return 1;
 }
 
 sub unmark_delete
@@ -631,7 +693,7 @@ sub unmark_delete
 	my $ref = shift;
 	my $t = shift;
 	$ref->{delete} = 0;
-	$ref->{deletetime} = 0;
+	$ref->{deletetime} = $ref->{t} + $maxage;	# the normal retention, as alloc() and store() use
 }
 
 # clean out old messages from the message queue
@@ -685,9 +747,10 @@ sub read_msg_header
 	$ref = DXMsg->alloc(@f);
 	
 	$line = <$file>;			# second line
+	$line = '' unless defined $line;	# a missing second line is corrupt
 	chomp $line;
 	$size -= length $line;
-	if (! $line =~ /^===/o) {
+	if ($line !~ /^===/o) {
 	    dbg("corrupt second line in $fn ($line)");
 	    Log('err', "corrupt second line in $fn ($line)");
 		return undef;
@@ -703,8 +766,13 @@ sub read_msg_header
 	return $ref;
 }
 
-# read in a message header
-sub read_msg_body
+# read in a message body
+#
+# Returns a reference to the list of body lines (empty for a valid message
+# with no body) or undef if the file cannot be opened or read completely, or
+# does not start with a message header. Callers that rewrite, forward or copy
+# the body must use this and must not continue on undef.
+sub try_read_msg_body
 {
 	my $self = shift;
 	my $msgno = $self->{msgno};
@@ -712,19 +780,37 @@ sub read_msg_body
 	my $line;
 	my $fn = filename($msgno);
 	my @out;
-	
+
 	$file = new IO::File;
 	if (!open($file, $fn)) {
 		dbg("Error reading $fn $!");
 		Log('err' ,"Error reading $fn $!");
-		return ();
+		return undef;
 	}
-	@out = map {chomp; $_} <$file>;
-	close($file);
-	
+	@out = <$file>;
+	if ($file->error || !close($file)) {
+		dbg("Error reading $fn $!");
+		Log('err' ,"Error reading $fn $!");
+		return undef;
+	}
+	chomp @out;
+
+	unless (@out && $out[0] =~ /^=== /) {
+		dbg("Error reading $fn: no message header");
+		Log('err' ,"Error reading $fn: no message header");
+		return undef;
+	}
 	shift @out if $out[0] =~ /^=== /;
-	shift @out if $out[0] =~ /^=== /;
-	return @out;
+	shift @out if @out && $out[0] =~ /^=== /;
+	return \@out;
+}
+
+# list form kept for compatibility: an unreadable body is indistinguishable
+# from an empty one, so it must not be used to rewrite, forward or copy a message
+sub read_msg_body
+{
+	my $body = shift->try_read_msg_body;
+	return $body ? @$body : ();
 }
 
 # send a tranche of lines to the other end
@@ -876,7 +962,7 @@ sub local_registration_exists
 sub store_local_registration
 {
     my ($to, $subject, $lines) = @_;
-    die "invalid local registration recipient" unless defined $to && $to =~ /^[A-Z0-9-]+$/;
+    die "invalid local registration recipient" unless defined $to && $to =~ m{^[A-Z0-9/-]+\z};
     die "invalid local registration body" unless ref($lines) eq 'ARRAY';
     my $ref = DXMsg->alloc(next_transno('Msgno'), $to,
         $main::mycall, $main::systime || time, 1, $subject,
@@ -1021,11 +1107,26 @@ sub next_transno
 		$fh->autoflush(1);
 		$msgno = $fh->getline || '0';
 		chomp $msgno;
-		$msgno++;
+		if ($name eq 'Msgno') {
+			# Never hand out a number whose message file already exists, for
+			# instance after the counter was lost or restored from an older copy.
+			# The file name only has six digits. There is no locking: this relies
+			# on the cluster being the only process allocating message numbers.
+			$msgno = 0 unless $msgno =~ /^\d+$/;
+			$msgno++;
+			$msgno++ while -e filename($msgno);
+			if ($msgno > 999999) {
+				$fh->close;
+				confess "no message numbers left in $msgdir";
+			}
+		} else {
+			$msgno++;
+		}
 		seek $fh, 0, 0;
-		$fh->print("$msgno\n");
+		unless ($fh->print("$msgno\n") && truncate($fh, length("$msgno\n")) && $fh->close) {
+			confess "cannot update $fn $!";
+		}
 		dbg("msgno $msgno allocated for $name\n") if isdbg('msg');
-		$fh->close;
 	} else {
 		confess "can't open $fn $!";
 	}
@@ -1055,9 +1156,26 @@ sub init
 		
 		$ref = read_msg_header("$msgdir/$_");
 		unless ($ref) {
-			dbg("Deleting $_");
-			Log('err', "Deleting $_");
-			unlink "$msgdir/$_";
+			# A message is never deleted because its header could not be read.
+			# A file that cannot be opened (permissions, a transient error) is
+			# left where it is; one that opens but is not a valid message is
+			# moved to a quarantine name. Nothing is removed automatically.
+			my $fn = "$msgdir/$_";
+			my $fh = IO::File->new($fn, 'r');
+			unless ($fh) {
+				dbg("Cannot read $_ ($!), left in place and not loaded");
+				Log('err', "Cannot read $fn ($!), left in place and not loaded");
+				next;
+			}
+			$fh->close;
+			my $q = quarantine_msg($fn);
+			if ($q) {
+				dbg("Unreadable header in $_, moved to $q");
+				Log('err', "Unreadable header in $fn, moved to $q");
+			} else {
+				dbg("Unreadable header in $_, could not be quarantined ($!), left in place");
+				Log('err', "Unreadable header in $fn, could not be quarantined ($!), left in place");
+			}
 			next;
 		}
 		
@@ -1078,12 +1196,50 @@ sub init
 	DXReg::_flush_pending_local_sp() if $main::reg_enable && DXReg::ready();
 }
 
+# Move a message file whose header is corrupt out of the way, without ever
+# overwriting another file and without deleting anything: the file is linked
+# under a name that does not exist yet (name.bad, name.bad.1, ...) and the
+# original name is then removed. The new name does not match the message file
+# pattern, so it is ignored when the directory is read. Returns the new name,
+# or undef (with $! set) if the file could not be moved; it is then left in place.
+sub quarantine_msg
+{
+	my $fn = shift;
+	for my $n (0 .. 999) {
+		my $q = $n ? "$fn.bad.$n" : "$fn.bad";
+		next if -e $q || -l $q;
+		unless (link($fn, $q)) {
+			next if $!{EEXIST};
+			return undef;
+		}
+		unless (unlink($fn)) {
+			my $err = $!;
+			unlink($q);
+			$! = $err;
+			return undef;
+		}
+		return $q;
+	}
+	$! = 17;					# EEXIST: no free quarantine name
+	return undef;
+}
+
 # add the message to the directory listing
 sub add_dir
 {
 	my $ref = shift;
 	confess "tried to add a non-ref to the msg directory" if !ref $ref;
-	push @msg, $ref;
+	# keep the directory in message number order, which get() relies on
+	my ($lo, $hi) = (0, scalar @msg);
+	while ($lo < $hi) {
+		my $mid = int(($lo + $hi) / 2);
+		if ($msg[$mid]{msgno} <= $ref->{msgno}) {
+			$lo = $mid + 1;
+		} else {
+			$hi = $mid;
+		}
+	}
+	splice @msg, $lo, 0, $ref;
 }
 
 # return all the current messages
@@ -1170,6 +1326,12 @@ sub do_send_stuff
 										'0',
 										$loc->{rrreq});
 					$ref->swop_it($self->call);
+					# the same bad message rules that init() applies to stored messages
+					if ($ref->dump_it('')) {
+						LogDbg('msg', $self->call . " message to $ref->{to} rejected by badmsg");
+						push @out, $self->msg('e2', "Message to $ref->{to} not saved: rejected by the bad message rules");
+						next;
+					}
 					$ref->store($loc->{lines});
 					$ref->add_dir();
 					push @out, $self->msg('m11', $ref->{msgno}, $to);
@@ -1259,41 +1421,42 @@ sub dir
 				   ztime($ref->{t}), $ref->{subject});
 }
 
-# load the forward table
-sub load_forward
+# These optional files contain Perl table definitions.  Evaluate them with
+# isolated copies, including nested destinations, and publish only on success.
+sub _load_message_tables
 {
-	my @out;
-	my $s = readfilestr($forwardfn);
-	if ($s) {
+	my $fn = shift;
+	return () unless -e $fn || -l $fn;
+	open my $fh, '<', $fn or return ("Cannot read $fn: $!");
+	my $s = do { local $/; <$fh> };
+	my $read_error = $fh->error;
+	my $read_reason = "$!";
+	my $closed = close $fh;
+	return ("Cannot read $fn: $read_reason") if $read_error;
+	return ("Cannot close $fn: $!") unless $closed;
+
+	my $candidate;
+	my $ok = eval {
+		my $snapshot = Storable::dclone([\@forward, \@badmsg, \@swop]);
+		# the table this file belongs to is loaded from empty; the others are kept
+		local @forward = $fn eq $forwardfn ? () : @{$snapshot->[0]};
+		local @badmsg = $fn eq $badmsgfn ? () : @{$snapshot->[1]};
+		local @swop = $fn eq $swopfn ? () : @{$snapshot->[2]};
 		eval $s;
-		push @out, $@ if $@;
-	}
-	return @out;
+		die $@ if $@;
+		$candidate = [[@forward], [@badmsg], [@swop]];
+		1;
+	};
+	return ($@) unless $ok;
+	@forward = @{$candidate->[0]};
+	@badmsg = @{$candidate->[1]};
+	@swop = @{$candidate->[2]};
+	return ();
 }
 
-# load the bad message table
-sub load_badmsg
-{
-	my @out;
-	my $s = readfilestr($badmsgfn);
-	if ($s) {
-		eval $s;
-		push @out, $@ if $@;
-	}
-	return @out;
-}
-
-# load the swop message table
-sub load_swop
-{
-	my @out;
-	my $s = readfilestr($swopfn);
-	if ($s) {
-		eval $s;
-		push @out, $@ if $@;
-	}
-	return @out;
-}
+sub load_forward { return _load_message_tables($forwardfn); }
+sub load_badmsg  { return _load_message_tables($badmsgfn); }
+sub load_swop    { return _load_message_tables($swopfn); }
 
 #
 # forward that message or not according to the forwarding table
@@ -1411,6 +1574,9 @@ sub swop_it
 		$old = $swop = $ref->{origin} if $tfield eq 'O';
 		$old = $swop = $ref->{subject} if $tfield eq 'S';
 
+		# an empty pattern would make Perl reuse the last successful one
+		next unless defined $pattern && length $pattern;
+
 		if ($tested =~ m{$pattern}i) {
 			if ($tested eq $swop) {
 				$swop =~ s{$pattern}{$topattern}i;
@@ -1450,17 +1616,41 @@ sub import_msgs
 		my $splitit = $name =~ /^split/;
 		my $fn = "$importfn/$name";
 		next unless -f $fn;
-		unless (open(MSG, $fn)) {
-	 		dbg("can\'t open import file $fn $!") if isdbg('msg');
-			Log('msg', "can\'t open import file $fn $!");
-			unlink($fn);
+		# Retain the original bytes until import has completed.  A hidden,
+		# unique directory is ignored by the normal import scan: a partial
+		# multi-recipient import cannot be blindly replayed after an error.
+		my $hold = eval { File::Temp::tempdir('.import-XXXXXX', DIR => $importfn, CLEANUP => 0) };
+		unless ($hold) {
+			Log('msg', "cannot retain import file $fn: $@");
 			next;
 		}
-		my @msg = map { chomp; $_ } <MSG>;
-		close(MSG);
-		unlink($fn);
-		my @out = import_one($main::me, \@msg, $splitit);
-		Log('msg', @out);
+		my $held = "$hold/$name";
+		unless (rename($fn, $held)) {
+			Log('msg', "cannot move import file $fn: $!");
+			rmdir $hold;
+			next;
+		}
+		my $completed = 0;
+		my $ok = eval {
+			my $fh = IO::File->new($held, 'r') or die "cannot open $held: $!";
+			my @msg = map { chomp; $_ } $fh->getlines;
+			my $read_ok = !$fh->error;
+			my $close_ok = $fh->close;
+			die "cannot read/close $held" unless $read_ok && $close_ok;
+			my @out = import_one($main::me, \@msg, $splitit, \$completed);
+			Log('msg', @out);
+			1;
+		};
+		unless ($ok && $completed) {
+			my $err = $@ || 'import not completed';
+			Log('msg', "Import retained for review: $held ($err)");
+			next;
+		}
+		unless (unlink $held) {
+			Log('msg', "Completed import retained: $held ($!)");
+			next;
+		}
+		rmdir $hold or Log('msg', "cannot remove import directory $hold: $!");
 	}
 }
 
@@ -1471,6 +1661,8 @@ sub import_one
 	my $dxchan = shift;
 	my $ref = shift;
 	my $splitit = shift;
+	my $completed = shift;    # optional result for the file importer
+	$$completed = 0 if $completed;
 	my $private = '1';
 	my $rr = '0';
 	my $notincalls = 1;
@@ -1481,10 +1673,11 @@ sub import_one
 				
 	# first line;
 	my $line = shift @$ref;
+	return (1, 'empty import') unless defined $line;
 	my @f = split /([\s\@\$])/, $line;
 	@f = map {s/\s+//g; length $_ ? $_ : ()} @f;
 
- 	unless (@f && $f[0] =~ /^(:?S|SP|SB|SEND)$/ ) {
+	unless (@f && $f[0] =~ /^(?:S|SP|SB|SEND)$/ ) {
 		my $m = "invalid first line in import '$line'";
 		dbg($m) if isdbg('msg');
 		return (1, $m);
@@ -1516,8 +1709,9 @@ sub import_one
 			$notincalls = 0;
 
 			# is this callsign a distro?
+			# a name with a directory separator is never a list
 			my $fn = "$msgdir/distro/$f.pl";
-			if (-e $fn) {
+			if ($f !~ m{[/\0]} && -e $fn) {
 				my $fh = new IO::File $fn;
 				if ($fh) {
 					local $/ = undef;
@@ -1543,12 +1737,16 @@ sub import_one
 	
 	# subject is the next line
 	my $subject = shift @$ref;
+	return (1, 'missing subject in import') unless defined $subject;
 	
 	# strip off trailing lines 
 	pop @$ref while (@$ref && $$ref[-1] =~ /^\s*$/);
 	
 	# strip off /EX or /ABORT
-	return ("aborted") if @$ref && $$ref[-1] =~ m{^/ABORT$}i; 
+	if (@$ref && $$ref[-1] =~ m{^/ABORT$}i) {
+		$$completed = 1 if $completed;   # explicit discard by the source
+		return ("aborted");
+	}
 	pop @$ref if (@$ref && $$ref[-1] =~ m{^/EX$}i);									 
 
 	# sort out any splitting that needs to be done
@@ -1582,6 +1780,7 @@ sub import_one
 	}
 
     # write all the messages away
+	my $stored = 0;
 	my $i;
 	for ( $i = 0;  $i < @chunk; $i++) {
 		my $chunk = $chunk[$i];
@@ -1606,13 +1805,20 @@ sub import_one
 									'0',
 									$rr);
 			$mref->swop_it($main::mycall);
+			if ($mref->dump_it('')) {
+				Log('msg', "imported message from $from to $mref->{to} rejected by badmsg");
+				push @out, "Message to $mref->{to} not saved: rejected by the bad message rules";
+				next;
+			}
 			$mref->store($chunk);
 			$mref->add_dir();
+			++$stored;
 			push @out, $dxchan->msg('m11', $mref->{msgno}, $to);
 			#push @out, "msgno $ref->{msgno} sent to $to";
 			$mref->notify;
 		}
 	}
+	$$completed = 1 if $completed && $stored;
 	return @out;
 }
 

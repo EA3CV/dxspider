@@ -142,7 +142,7 @@ Example successful response:
       "authenticated":1,
       "auth_source":"dxspider",
       "password_used":1,
-      "priv":1,
+      "priv":0,
       "registered":1
     }
 

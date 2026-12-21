@@ -502,6 +502,19 @@ sub accept_request
         $password_source = 'generated';
     }
 
+    # A request does not prove who sent it. With an existing password its
+    # owner keeps the contact data and nothing secret is sent to the request.
+    my $existing = $password_source eq 'existing';
+
+    # nor may a new password replace the one which an SSID already has
+    unless ($existing) {
+        for my $call ($base, map { "$base-$_" } 1 .. 99) {
+            my $ref = DXUser::get_current($call) or next;
+            next unless defined $ref->passwd && length $ref->passwd;
+            return (0, "$call already has a password but $base has none: set the password of $base first");
+        }
+    }
+
     my @calls = (
         $base,
         map { "$base-$_" } @accepted
@@ -525,7 +538,19 @@ sub accept_request
             push @revoke, $call if ($ref->passwd // '') ne $password;
 
             # Keep the profile of pre-existing, unrequested SSIDs intact.
-            if ($update_profile{$call}) {
+            if ($existing) {
+                # existing records are not changed by an unverified request;
+                # a new SSID takes its data from the base callsign
+                unless ($live) {
+                    for my $field (qw(name lang email wantemail qra lat long)) {
+                        my $value = $base_user->{$field};
+                        $ref->{$field} = ref($value) eq 'ARRAY' ? [ @$value ] : $value
+                            if defined $value;
+                    }
+                    $ref->homenode($main::mycall)
+                        if length($main::mycall // '');
+                }
+            } elsif ($update_profile{$call}) {
                 my $name = $request->{name} // '';
                 $name =~ s/[{}]//g;
                 $ref->name($name) if length $name;
@@ -533,7 +558,12 @@ sub accept_request
                 my $language = lc($request->{language} || 'EN');
                 $ref->lang($language);
 
-                if (length($request->{email} // '')) {
+                # an address already on record is not replaced here
+                my $old = $ref->{email};
+                my $has_email = ref($old) eq 'ARRAY'
+                    ? scalar(grep { length($_ // '') } @$old)
+                    : length($old // '');
+                if (!$has_email && length($request->{email} // '')) {
                     $ref->email([ $request->{email} ]);
                     $ref->wantemail(1);
                 }
@@ -600,7 +630,11 @@ sub accept_request
     );
 
     _flush_local_sp($request);
-    _queue_user_accept_email($request, $password);
+    # an existing password never travels to the address given in a request
+    my $mail_password = !$existing ? $password
+        : uc($request->{language} // '') eq 'ES' ? "(tu contrase\x{f1}a actual; no se env\x{ed}a por correo)"
+        : '(your current password; it is not sent by e-mail)';
+    _queue_user_accept_email($request, $mail_password);
 
     return (
         1,
@@ -647,6 +681,9 @@ sub remove_registration
 
     my ($call_ok, $call_err) = _validate_call($base);
     return (0, $call_err) unless $call_ok;
+
+    my $protected = _protected_family($base);
+    return (0, $protected) if $protected;
 
     $sysop = uc($sysop // '');
     $sysop =~ s/^\s+//;
@@ -806,6 +843,9 @@ sub delete_user_family
 
     my ($call_ok, $call_err) = _validate_call($base);
     return (0, $call_err) unless $call_ok;
+
+    my $protected = _protected_family($base);
+    return (0, $protected) if $protected;
 
     $sysop = uc($sysop // '');
     $sysop =~ s/^\s+//;
@@ -2311,6 +2351,28 @@ sub _base_call
 
 
 # ------------------------------------------------------------
+# _protected_family
+#
+# Removal and deletion act on BASE and BASE-1 .. BASE-99, so a family
+# which holds the node callsign or the SYSOP alias is refused as a whole.
+# Returns the reason, or an empty string.
+# ------------------------------------------------------------
+
+sub _protected_family
+{
+    my ($base) = @_;
+
+    for my $own ($main::mycall, $main::myalias) {
+        next unless defined $own && length $own;
+        return "refusing to remove $base: the family includes the node or SYSOP callsign " . uc($own)
+            if $base eq _base_call($own);
+    }
+
+    return '';
+}
+
+
+# ------------------------------------------------------------
 # _current_registered_ssids
 #
 # Keep this deliberately bounded to the SSID namespace BASE-1 .. BASE-99.
@@ -2589,13 +2651,24 @@ sub sp_register_step {
     if ($self->conn) {
         $ip = $self->conn->{peerhost} || $self->conn->{ip} || $self->conn->{addr};
     }
-    my ($ok, $result) = DXReg::create_request(
-        call => $r->{call}, email => $r->{email},
-        language => ($r->{language} || 'EN'),
-        name => $r->{name}, locator => $r->{locator},
-        ssids => ($r->{ssids} || []), comment => $r->{comment},
-        source => 'USER', ip => $ip);
+    my ($ok, $result);
+    my $done = eval {
+        ($ok, $result) = DXReg::create_request(
+            call => $r->{call}, email => $r->{email},
+            language => ($r->{language} || 'EN'),
+            name => $r->{name}, locator => $r->{locator},
+            ssids => ($r->{ssids} || []), comment => $r->{comment},
+            source => 'USER', ip => $ip);
+        1;
+    };
+    my $err = $@;
+    # Always leave the session, whether the request was stored or not
     _sp_register_finish($self);
+    unless ($done) {
+        $err =~ s/\s+$//;
+        dbg("DXReg: registration request for $r->{call} failed: $err");
+        return 'Registration failed: internal error';
+    }
     return ($ok ? "Registration request #$result->{id} submitted (PENDING)" : "Registration failed: $result");
 }
 1;

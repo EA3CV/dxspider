@@ -1,7 +1,8 @@
 DXSpider - El fichero badw_regex
 ==============================================================================
 Guía para SYSOPs: creación y mantenimiento de reglas legacy de palabras vetadas
-Aplicable a BadWords.pm 0.38
+Escrita para BadWords.pm 0.38 (el módulo actual es 0.41; la guía no se ha
+revisado contra él)
 
 1. FINALIDAD
 ------------------------------------------------------------------------------

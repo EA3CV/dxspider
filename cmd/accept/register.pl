@@ -66,6 +66,23 @@ unless ($ok) {
 
 my $r = $result->{request};
 
+# mark the open sessions of the accepted callsigns, as their next login would
+(my $base = uc $r->{call}) =~ s/-\d+$//;
+for my $call ($base, map { "$base-$_" } @{ $r->{accepted_ssids} || [] }) {
+    my $chan = DXChannel::get($call) or next;
+    if ($chan->isa('Web::UserChannel')) {
+        # externally asserted web users stay unregistered, as when they are added
+        my $owner = $chan->{web_owner} or next;
+        my $meta = $owner->{web_users}{$call} or next;
+        next unless ($meta->{auth_source} || '') eq 'dxspider';
+        $meta->{registered} = 1;
+        $chan->registered(1);
+    } else {
+        # reqreg 2 inverts the meaning of the flag, as at login
+        $chan->registered($main::reqreg == 2 ? 0 : 1);
+    }
+}
+
 Log(
     'DXCommand',
     sprintf(
@@ -91,6 +108,8 @@ push @out, sprintf('%16s %s', 'Email:', $r->{email} // '-');
 push @out, sprintf('%16s %s', 'Accepted SSIDs:', $accepted);
 push @out, sprintf('%16s %s', 'Password:', $result->{password});
 push @out, sprintf('%16s %s', 'Password source:', $result->{password_source});
+push @out, sprintf('%16s %s', 'Existing account:', 'password not e-mailed, contact data unchanged')
+    if ($result->{password_source} // '') eq 'existing';
 push @out, sprintf('%16s %s', 'Processed by:', $r->{processed_by});
 
 push @out, sprintf('%16s %s', 'Note:', $r->{note})

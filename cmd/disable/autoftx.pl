@@ -9,8 +9,12 @@ my $self = shift;
 my $call = $self->call;
 my $user = DXUser::get_current($call);
 if ($user) {
+	my %previous = %$user;
 	$user->autoftx(0);
-	$user->put;
+	unless (eval { $user->put }) {
+		%$user = %previous;
+		return (1, $self->msg('e2', 'Unable to save user preference'));
+	}
 	return (1, $self->msg('autoftxd'));
 } else {
 	return (1, $self->msg('namee2', $call));

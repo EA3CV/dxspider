@@ -25,10 +25,16 @@ if ($self->priv < 9) {
 for (@args) {
 	my $call = uc $_;
 	if ($ref = DXUser::get_current($call)) {
+		my %previous = %$ref;
 		$ref->unset_passphrase;
-		$ref->put();
-		push @out, $self->msg("passphraseu", $call);
-		Log('DXCommand', $self->call . " unset passphrase for $call");
+		if (eval { $ref->put }) {
+			push @out, $self->msg("passphraseu", $call);
+			Log('DXCommand', $self->call . " unset passphrase for $call");
+		} else {
+			%$ref = %previous;
+			push @out, $self->msg('e2', "Unable to remove passphrase for $call");
+			Log('DXCommand', $self->call . " failed to unset passphrase for $call");
+		}
 	} else {
 		push @out, $self->msg('e3', 'User record for', $call);
 	}

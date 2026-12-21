@@ -544,10 +544,12 @@ que interprete el planificador de DXSpider.
 40 * * * * run_cmd('load/badip')
 
 # AutoUpdate USDB
+# usdbraw.gz solo se elimina si la importacion termina con exito.
+# load/usdb se programa aparte y se ejecuta aunque la importacion falle;
+# en ese caso se conserva y se vuelve a cargar la base anterior.
 0 1 * * * run_cmd('download https://ftp.w1nr.net/usdbraw.gz')
-2 1 * * * spawn('/spider/perl/create_usdb.pl /spider/local_data/usdbraw.gz')
+2 1 * * * spawn('/spider/perl/create_usdb.pl /spider/local_data/usdbraw.gz && rm -f /spider/local_data/usdbraw.gz')
 6 1 * * * run_cmd('load/usdb')
-9 1 * * * spawn('rm -f /spider/local_data/usdbraw.gz')
 
 # AutoUpdate Keps
 0 2 * * * run_cmd('download http://www.amsat.org/amsat/ftp/keps/current/nasabare.txt')

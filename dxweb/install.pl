@@ -37,8 +37,9 @@ my $src_real = abs_path($src)
 # Read the actual version from the source tree for backup naming.
 open my $version_fh, '<', "$src_real/VERSION"
   or die "Cannot read source VERSION: $!\n";
-my $version = <$version_fh> // '';
-close $version_fh;
+my $version = do { local $/; <$version_fh> };
+die "Cannot read source VERSION: $!\n" unless defined $version;
+close $version_fh or die "Cannot close source VERSION: $!\n";
 $version =~ s/\r?\n\z//;
 die "invalid source VERSION\n"
   unless $version =~ /\A[0-9]+(?:\.[0-9]+)+\z/;
@@ -64,10 +65,6 @@ my @owner_stat = stat( -e $dst ? $dst : $parent_real )
 my ( $target_uid, $target_gid ) = @owner_stat[ 4, 5 ];
 print
 "Target owner uid=$target_uid gid=$target_gid (existing destination or parent)\n";
-if ($dry_run) {
-    print "Dry-run: source=$src_real destination=$dst; no changes made\n";
-    exit 0;
-}
 die "source and destination are identical\n"
   if defined($dst_real) && $src_real eq $dst_real;
 
@@ -77,6 +74,21 @@ die "destination cannot contain source\n"
 die "source cannot contain destination\n"
   if index( "$dst/", "$src_real/" ) == 0;
 
+die "source start.pl missing\n" unless -f "$src_real/start.pl";
+
+if ($dry_run) {
+    print "Dry-run: source=$src_real destination=$dst; no changes made\n";
+    exit 0;
+}
+
+my $previous = -e $dst;
+my $backup;
+if ($previous) {
+    $backup = "$dst.pre-$version-" . time;
+    die "backup already exists: $backup\n"
+      if -e $backup || -l $backup;
+}
+
 my $stage = tempdir(
     '.dxweb-stage-XXXXXXXX',
     DIR     => $parent_real,
@@ -84,8 +96,6 @@ my $stage = tempdir(
 );
 
 my $staged = "$stage/dxweb";
-my $backup;
-my $previous = -e $dst;
 
 sub cleanup_stage {
     remove_tree($stage) if -d $stage;
@@ -114,10 +124,10 @@ unless ( chmod 0755, "$staged/start.pl" ) {
 }
 
 if ($previous) {
-    $backup = "$dst.pre-$version-" . time;
-    die "backup already exists: $backup\n"
-      if -e $backup || -l $backup;
-
+    if (-e $backup || -l $backup) {
+        cleanup_stage();
+        die "backup already exists: $backup\n";
+    }
     unless ( move( $dst, $backup ) ) {
         cleanup_stage();
         die "backup failed: $!\n";

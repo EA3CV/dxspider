@@ -41,7 +41,7 @@ sub handle
 	shift @e;					# remove source node
 
 	my $k = join '|', @e[0,1];
-	next if exists $key{$k};
+	return if exists $key{$k};
 	pop @e;						# remove Hnn
 	
 
@@ -50,13 +50,16 @@ sub handle
 		next unless $slot;
 
 		# split each slot into call and ip
-		my @s = split /:/, $slot;
-		next unless @s >= 2;
-		
-		$s[1] =~ s/,/:/g;
-		my $entry = $ip{$s[1]} || {};
-		$entry->{$s[0]}++;
-		$ip{$s[1]} = $entry;
+		# the slot is call:ip or call:version:ip (IPv6 uses ',' in PC92)
+		my ($call, $addr) = split /:/, $slot, 2;
+		next unless defined $addr && length $call;
+		$addr =~ s/^[^:,.]+:(?=.)// if $addr =~ /^[^:,.]+:./ && $addr =~ /[.,]/;
+		next unless $addr =~ /[.,:]/;
+
+		$addr =~ s/,/:/g;
+		my $entry = $ip{$addr} || {};
+		$entry->{$call}++;
+		$ip{$addr} = $entry;
 	}
 
 	

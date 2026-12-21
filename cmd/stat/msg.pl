@@ -38,7 +38,7 @@ if (@list == 0) {
 	foreach my $msgno (@list) {
 		my $ref = DXMsg::get($msgno);
 		if ($ref) {
-			@out = print_all_fields($self, $ref, "Msg Parameters $msgno");
+			push @out, print_all_fields($self, $ref, "Msg Parameters $msgno");
 		} else {
 			push @out, $self->msg('m4', $msgno);
 		}

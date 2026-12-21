@@ -21,12 +21,14 @@ sub handle
 	my $port = 80;
 
 	dbg('sh/425: args=' . join('|', @list)) if isdbg('425');
+	require Mojo::Util;
 	if ($list[0] eq "CAL") {
 		$op="op=cal";
 	} elsif ($list[0] eq "BULL") {
-		$op="op=bull&query=$list[1]";
+		return (1, "SHOW/425 BULL <bulletin number>\n") unless defined $list[1];
+		$op="op=bull&query=" . Mojo::Util::url_escape($list[1]);
 	} else {
-		$op="op=search&query=$list[0]";
+		$op="op=search&query=" . Mojo::Util::url_escape($list[0]);
 	}
 	
 	my $path = "/spider.php?$op";

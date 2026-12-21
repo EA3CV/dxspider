@@ -118,8 +118,9 @@ sub total
 	}
 
 	my $ccc = keys %ccc;
-	my $percentall = $good * 100 / ($mojo + $others);
-	my $percentmojo = $good * 100 / $mojo;
+	my $all = $mojo + $old;
+	my $percentall = $all ? $good * 100 / $all : 0;
+	my $percentmojo = $mojo ? $good * 100 / $mojo : 0;
 	my $total = $good + $bad + $old;
 	
 	printf "Current mojo version/build $version/$build updated $good/$mojo (%.2f%%) not updated: $bad others: $old (CCC: $ccc) total: $total\n", $percentmojo, $percentall; 

@@ -23,8 +23,13 @@ foreach $call (@args) {
 	$call = uc $call;
 	unless ($self->remotecmd || $self->inscript) {
 		if ($ref = DXUser::get_current($call)) {
+			my %previous = %$ref;
 			$ref->registered(0);
-			$ref->put();
+			unless (eval { $ref->put() }) {
+				%$ref = %previous;
+				push @out, $self->msg('e2', "Unable to unregister $call");
+				next;
+			}
 			my $dxchan = DXChannel::get($call);
 			$dxchan->registered(0) if $dxchan;
 			push @out, $self->msg("regun", $call);

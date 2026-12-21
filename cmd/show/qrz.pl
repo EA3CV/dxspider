@@ -72,7 +72,7 @@ sub handle
 	my $target = $Internet::qrz_url || 'xml.qrz.com';
 	my $port = 80;
 	my $path = qq{/xml/current/?callsign=$line;username=$Internet::qrz_uid;password=$Internet::qrz_pw;agent=dxspider};
-	dbg("qrz: $target:$port$path") if isdbg('qrz');
+	dbg("qrz: " . AsyncMsg::redact_url("$target:$port$path")) if isdbg('qrz');
 	my $addr = $self->hostname || '127.0.0.1';
 	Log('cmd', "$self->{call}|$addr|show/qrz|$line");
 	my $conn = AsyncMsg->get($self, $target, $path, filter=>\&filter, prefix=>'qrz> ', on_disc=>\&_on_disc);

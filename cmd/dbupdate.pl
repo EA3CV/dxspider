@@ -8,5 +8,5 @@ my ($self, $line) = @_;
 my @f = split /\s+/, $line;
 my @out;
 
-
+push @out, "dbupdate: not implemented, nothing has been changed";
 return (1, @out);

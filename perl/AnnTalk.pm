@@ -47,7 +47,7 @@ our @anncache;
 sub init
 {
 	my $t0 = [gettimeofday];
-	@anncache = DXLog::search(0, $maxcache, $main::systime, 'ann');
+	@anncache = grep { ref $_ eq 'ARRAY' } DXLog::search(0, $maxcache, $main::systime, 'ann');
 	shift @anncache while @anncache > $maxcache;
 	my $l = @anncache;
 	dbg("AnnTalk: loaded last $l announcements into cache in " . _diffms($t0) . "mS");
