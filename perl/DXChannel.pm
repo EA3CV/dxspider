@@ -564,6 +564,11 @@ sub disconnect
 	# Universal teardown observation; DXHealth makes this idempotent with
 	# the higher-level user/node disconnect hooks.
 	DXHealth::connection_down($self);
+	# A rejected or not-yet-started channel cannot feed the TML history.
+	delete $self->{tml_admission_call};
+	if (my $call = delete $self->{tml_counted_call}) {
+		main::tml_note_disconnect($call, $self->{startt});
+	}
 	
 	$user->close($self->{startt}, $self->{hostname}, $self->{tml_local_sysop_console}) if defined $user;
 	$self->{conn}->disconnect if $self->{conn};
@@ -843,6 +848,9 @@ sub process_one
 			$self->enhanced($line);
 		} elsif ($sort eq 'A' || $sort eq 'O' || $sort eq 'W') {
 			$self->start($line, $sort);
+			if (my $call = delete $self->{tml_admission_call}) {
+				$self->{tml_counted_call} = $call unless $self->{disconnecting};
+			}
 		} elsif ($sort eq 'C') {
 			$self->width($line); # change number of columns
 		} elsif ($sort eq 'Z') {

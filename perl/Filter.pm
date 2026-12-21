@@ -149,6 +149,24 @@ sub _translate
 			my $insensitive = $s =~ /\Gi/gc;
 			push @$re, _safe_regex($p, $insensitive);
 			$out .= "\$_[0]->[$field] =~ \$re[$#{$re}]";
+		} elsif ($s =~ /\G\$r->\[([0-9]{1,3})\]\s*=~\s*(\/|m')/gc) {
+			# Historical Filter::Cmd formats: /.../ and m'...'.
+			my ($field, $delimiter) = ($1, substr($2, -1));
+			my $p = '';
+			while (1) {
+				if ($s =~ /\G(\\.)/gcs) {
+					$p .= $1;
+				} elsif ($s =~ /\G\Q$delimiter\E/gc) {
+					last;
+				} elsif ($s =~ /\G(.)/gcs) {
+					$p .= $1;
+				} else {
+					die "unterminated regular expression\n";
+				}
+			}
+			my $insensitive = $s =~ /\Gi/gc;
+			push @$re, _safe_regex($p, $insensitive);
+			$out .= "\$_[0]->[$field] =~ \$re[$#{$re}]";
 		} elsif ($s =~ /\G\$r->\[([0-9]{1,3})\]\s*(>=|<=|==)\s*([0-9]+)/gc) {
 			$out .= "\$_[0]->[$1] $2 $3";
 		} elsif ($s =~ /\G!\s*\$USDB::present\s*\|\|\s*grep\s+\$r->\[([0-9]{1,3})\]\s+eq\s+\$_\s*,\s*qw\(([A-Za-z0-9\/\- ]*)\)/gc) {

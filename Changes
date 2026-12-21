@@ -48,6 +48,18 @@
 18.Read the metrics policy from the local_data of the installation.
 19.dxweb-manager: keep the [Unit] directives added to an installed unit.
 20.README_DXWeb: DXWeb is started with dxweb/start.pl.
+21.TML: count completed local sessions separately from the network/IP history.
+   Rejected attempts no longer write connection history or extend a capped
+   deadline. Apply and report the same delay, bounded by tmlmaxdelay.
+   Preserve a later administrative deadline when an old TML timer expires.
+22.TML: fix rapid reconnection handling, penalty timing and expiry. Exclude
+   the SYSOP console from TML checks and avoid redundant disconnect
+   and close calls.
+23.Windows: fix cluster.lck locking compatibility by avoiding file
+   handle/path stat comparisons.
+24.Filters: restore compatibility with historical stored regular expressions
+   using /.../ and m'...' delimiters, including the optional case-insensitive
+   modifier, while preserving safe predicate compilation.
 20Dec26======================================================================
 1. PC92: a locked out user is no longer unlocked automatically. Do not
    reject a time slightly ahead at the end of the UTC day. Ignore unknown
