@@ -4,6 +4,11 @@
    checks, preserve custom service settings and improve error reporting.
 2. Update the English and Spanish DXWeb installation manuals, remote proxy
    documentation and README_DXWeb.
+3. TML: restore the configurable bumpexisting behaviour for duplicate
+   user connections. Rejected duplicates do not incur a TML penalty.
+   Permitted replacement of an operational session does not count its
+   forced disconnection as a completed TML session. Existing penalties
+   and normal connection controls remain in force.
 21Dec26======================================================================
 1. Filters: the text of a filter is no longer evaluated as Perl code, also in
    show/dx and for filters stored on disk. A rule which cannot be read is not

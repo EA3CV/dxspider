@@ -236,7 +236,7 @@ $starttime = 0;                 # the starting time of the cluster
 @outstanding_connects = ();     # list of outstanding connects
 @listeners = ();				# list of listeners
 $reqreg = 0;					# 1 = registration required, 2 = deregister people
-$bumpexisting = 1;				# 1 = allow new connection to disconnect old, 0 - don't allow it
+$bumpexisting = 1 unless defined $bumpexisting;	# 1 = allow new connection to disconnect old, 0 - don't allow it
 our $allowmultiple = 0;				# This is used in conjunction with $bumpexisting, in a rather weird way.
 our $min_reconnection_rate = 5*60;		# minimum value of seconds between connections per user to allow co-existing users
 our $max_ssid = 15;					# highest ssid to be searched for a spare one on multiple connections
@@ -506,9 +506,67 @@ sub new_channel
             $line =~ /^local(?:\s|$)/ && $call eq $myalias &&
             $user && $user->is_user && ($user->priv || 0) == 9;
 
+		# Local channel already using this call and the spare-SSID decision for it.
+		# Computed once, before TML: the TML exemption and the duplicate handling
+		# below use the same result, so the two cannot diverge. Nothing is written.
+		$dxchan = DXChannel::get($call);
+		my $newcall = $call;
+		my ($replace, $dup_reject, $replace_operational);
+		if ($dxchan) {
+			if (!$takeover && $allowmultiple && $user && $user->is_user) {
+				# determine whether we are a candidate, have we flip-flopped frequently enough?
+				my @lastconns;
+				@lastconns = @{$user->connlist} if $user->connlist;
+				my $allow = 0;
+				if (@lastconns >= $DXUser::maxconnlist) {
+					$allow = $lastconns[-1]->[0] - $lastconns[0]->[0] < $min_reconnection_rate;
+				}
+				# search for a spare ssid
+			L1:	for (my $count = $call =~ /-\d+$/?0:1; $allow && $count < $allowmultiple; ) { # remember we have one call already
+					my $lastid = 1;
+					for (; $lastid < $max_ssid && $count < $allowmultiple; ++$lastid) {
+						my $chan = DXChannel::get("$basecall-$lastid");
+						if ($chan) {
+							++$count;
+							next;
+						}
+						# we have a free call-ssid, save it
+						$newcall = "$basecall-$lastid";
+						last L1;
+					}
+				}
+			}
+			# An operational user session: connected, not closing, past start() (state
+			# is no longer the initial 0) and authenticated by its own transport:
+			# telnet (ExtMsg) needs no password or used it; AX.25 identifies by call
+			# alone; the internal console port (IntMsg) has no password dialogue.
+			my $econn = $dxchan->conn;
+			my $operational = $user && $user->is_user && $dxchan->is_user &&
+				ref $econn && !$dxchan->{disconnecting} && $dxchan->{state} &&
+				($econn->{usedpasswd} || (!$main::passwdreq && !$user->passwd) ||
+				 !$econn->isa('ExtMsg') || ($econn->{csort} || '') eq 'ax25');
+			# An explicit, verified console takeover replaces the session. A completed
+			# external (telnet) login replaces a session that is not operational, and
+			# an operational one only when $bumpexisting allows a new connection to
+			# disconnect the old (the historical default). Otherwise the operational
+			# session is preserved and the duplicate is rejected.
+			my $console_replace = $takeover && $conn->{session_takeover_target} == $dxchan;
+			my $bump = !$console_replace && $external_takeover && $dxchan->is_user &&
+				$user && $user->is_user && ($bumpexisting || !$operational);
+			$replace = $console_replace || $bump;
+			# Only the replacement of an OPERATIONAL session allowed by $bumpexisting:
+			# its close must not be recorded as a quick TML cycle.
+			$replace_operational = $bump && $operational && $bumpexisting;
+			# A user attempt that will be rejected as a plain duplicate: same full
+			# call, no other SSID, no replacement, existing session operational.
+			$dup_reject = $operational && $call eq $newcall && !$replace;
+		}
+
 		# TML observes completed local channels only. DXUser connlist also
 		# records network presence/IP history and is not a local login counter.
-		if ($tmlinterval && $user && !$takeover && !$local_sysop_console) {
+		# A duplicate that is rejected without disturbing the live session is not
+		# an admission attempt: it neither counts nor extends or creates a penalty.
+		if ($tmlinterval && $user && !$takeover && !$local_sysop_console && !$dup_reject) {
 			my $nextlogin = $user->{nextlogin} || 0;
 			my $atmax = $user->{nextloginatmax} || 0;
 			my $recent = $tmlrecent{$call} || [];
@@ -583,8 +641,7 @@ sub new_channel
 
 		# set up the basic channel info for "Normal" Users
 		# is there one already connected to me - locally?
-		$dxchan = DXChannel::get($call);
-		my $newcall = $call;
+		# ($dxchan, $newcall and $replace were computed before the TML check)
 		if ($dxchan) {
 			my $existing_host = (ref $dxchan->conn ? $dxchan->conn->peerhost : "") || "local";
 			my $new_host = $conn->peerhost;
@@ -592,36 +649,13 @@ sub new_channel
 				already_conn($conn, $call, DXM::msg($lang, 'conother', $call, $main::mycall));
 				return;
 			}
-			if (!$takeover && $allowmultiple && $user->is_user) {
-				# determine whether we are a candidate, have we flip-flopped frequently enough?
-				my @lastconns;
-				@lastconns = @{$user->connlist} if $user->connlist;
-				my $allow = 0;
-				if (@lastconns >= $DXUser::maxconnlist) {
-					$allow = $lastconns[-1]->[0] - $lastconns[0]->[0] < $min_reconnection_rate;
-				} 
-				# search for a spare ssid
-			L1:	for (my $count = $call =~ /-\d+$/?0:1; $allow && $count < $allowmultiple; ) { # remember we have one call already
-					my $lastid = 1;
-					for (; $lastid < $max_ssid && $count < $allowmultiple; ++$lastid) {
-						my $chan = DXChannel::get("$basecall-$lastid");
-						if ($chan) {
-							++$count;
-							next;
-						}
-						# we have a free call-ssid, save it
-						$newcall = "$basecall-$lastid";
-						last L1;
-					}
-				}
-			}
+			# (the spare-SSID search now runs before the TML check)
 
 			# handle "normal" (non-multiple) connections in the existing way
 			if ($call eq $newcall) {
 				# Console confirmation or completed external login only.
 				# Preserve node channels and normal multiple-SSID admission.
-				if (($takeover && $conn->{session_takeover_target} == $dxchan) ||
-                    ($external_takeover && $dxchan->is_user && $user && $user->is_user)) {
+				if ($replace) {
                     # Check the projected connection count before eviction.
                     if ($conn->{sort} && $conn->{sort} =~ /^I/) {
                         my ($count, @calls) = Route::basecall_no($call);
@@ -640,6 +674,9 @@ sub new_channel
 					} else {
 						$dxchan->send_now('D', "Another authenticated session for $call ($new_host) has replaced this connection ($existing_host).");
 					}
+					# The close of an operational session replaced under $bumpexisting is
+					# not a quick login cycle: do not feed it to the TML history.
+					delete $dxchan->{tml_counted_call} if $replace_operational;
 					$dxchan->disconnect;
                     if (DXChannel::get($call) || $main::routeroot->is_user($call)) {
                         LogDbg('*', "$call session takeover: old session release incomplete");
