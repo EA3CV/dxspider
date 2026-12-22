@@ -106,6 +106,7 @@ our $dbh;
 		  wantann => '0,Req Announce,yesno',
 		  wantann_talk => '0,Talklike Anns,yesno',
 		  wantbeacon => '0,Want RBN Beacon,yesno',
+		  wantbeaconraw => '0,Want RBN Beacon RAW,yesno',
 		  wantbeep => '0,Req Beep,yesno',
 		  wantcw => '0,Want RBN CW,yesno',
 		  wantdx => '0,Req DX Spots,yesno',
@@ -132,6 +133,27 @@ our $dbh;
 		  xpert => '0,Expert Status,yesno',
           wantgrid => '0,Show DX Grid,yesno',
 		 );
+
+# RBN category aliases. The legacy SET command also accepts the historical
+# prefixes; UNSET uses exact category names so callsigns such as FT8ABC
+# remain valid targets for a sysop.
+sub rbn_category
+{
+	my ($word, $legacy) = @_;
+	$word = uc($word // '');
+	my %category = (
+		CW => 'wantcw',
+		BEACON => 'wantbeacon', BEA => 'wantbeacon', BCN => 'wantbeacon', DXF => 'wantbeacon',
+		PSK => 'wantpsk', FSK => 'wantpsk', MSK => 'wantpsk',
+		RTTY => 'wantrtty', RTT => 'wantrtty',
+		FT => 'wantft', FT8 => 'wantft', FT4 => 'wantft',
+		NONE => 'none', NO => 'none',
+	);
+	return $category{$word} if exists $category{$word};
+	return unless $legacy;
+	my ($prefix) = $word =~ /^(FT|BCN|BEA|DXF|CW|PSK|MSK|FSK|RTT|NO)/;
+	return defined($prefix) ? $category{$prefix} : undef;
+}
 
 #no strict;
 sub AUTOLOAD

@@ -2514,6 +2514,53 @@ Um den Talkmode zu beenden:-
    
    /EX
 
+=== 0^SET/WANTRBN^[Kategorie [RAW] ..]^RBN/Skimmer-Spots einschalten
+=== 0^SET/SKIMMER^[Kategorie [RAW] ..]^RBN/Skimmer-Spots einschalten
+=== 9^SET/WANTRBN^<Rufzeichen> [Kategorie [RAW] ..]^RBN eines Benutzers einstellen
+=== 9^SET/SKIMMER^<Rufzeichen> [Kategorie [RAW] ..]^RBN eines Benutzers einstellen
+=== 0^UNSET/WANTRBN^[Kategorie ..]^Alle oder einzelne RBN-Kategorien ausschalten
+=== 0^UNSET/SKIMMER^[Kategorie ..]^Alle oder einzelne RBN-Kategorien ausschalten
+=== 9^UNSET/WANTRBN^<Rufzeichen> [Kategorie ..]^RBN eines Benutzers ausschalten
+=== 9^UNSET/SKIMMER^<Rufzeichen> [Kategorie ..]^RBN eines Benutzers ausschalten
+=== 0^SHOW/WANTRBN^Zeigt die eigenen RBN-Einstellungen
+=== 0^SHOW/SKIMMER^Zeigt die eigenen RBN-Einstellungen
+=== 9^SHOW/WANTRBN^<Rufzeichen>^Zeigt die RBN-Einstellungen eines Benutzers
+=== 9^SHOW/SKIMMER^<Rufzeichen>^Zeigt die RBN-Einstellungen eines Benutzers
+SKIMMER und WANTRBN sind bei SET, UNSET und SHOW gleichwertig.
+SET ohne Argumente schaltet alle Modi mit normaler Verarbeitung ein.
+SET mit Kategorien ersetzt die bisherige Auswahl. UNSET ohne Argumente
+oder SET/SKIMMER NONE schaltet alles aus. UNSET mit Kategorien laesst
+andere Kategorien unveraendert. Ohne aktive Kategorie ist RBN aus.
+
+Kategorien und Synonyme:
+   CW
+   BEACON BCN DXF
+   PSK FSK MSK
+   RTTY
+   FT FT8 FT4
+
+Beispiele:
+   set/skimmer beacon raw
+   set/skimmer cw dxf raw ft8
+   unset/skimmer bcn
+   show/skimmer
+
+RAW ist nur direkt nach BEACON, BCN oder DXF erlaubt. Jede akzeptierte
+Baken-Meldung wird einzeln ohne Zusammenfassung, Duplikatunterdrueckung,
+Frequenzabstimmung oder Wiederholungsintervall ausgegeben. BCN und DXF
+bleiben eine Kategorie. RAW wird je Benutzer gespeichert und ist
+standardmaessig aus. UNSET der Baken oder des gesamten Feeds loescht RAW;
+SET ohne RAW stellt die normale Verarbeitung wieder her.
+Text-Clients erhalten die urspruengliche Meldung, CC11-Clients (auch
+DXWeb) eine einzelne strukturierte Meldung. Validierung, Filter,
+Anlaufschutz und Ausgabelimits bleiben aktiv. Keine Weiterleitung an
+andere Knoten durch diese Option. ACCEPT/RBN und REJECT/RBN haben
+Vorrang vor den Spot-Filtern.
+
+SHOW zeigt CW, BCN, DXF, PSK, FSK, MSK, RTTY, FT8 und FT4 einzeln mit
+Status und Verarbeitungsart. Sysops (Privileg 9) koennen mit Rufzeichen
+SET, UNSET und SHOW fuer andere Benutzer ausfuehren.
+
 === 0^TYPE <filearea>/<name>^Gibt den Inhalt eines Files in einer der Fileareas aus
 Gibt den Inhalt eines Files in einer der Fileareas aus. Will man
 zum Beispiel in der Area 'bulletins'das File 'arld051' sehen, muesste

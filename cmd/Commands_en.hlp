@@ -2799,51 +2799,56 @@ Conflicts with: SET/DXCQ, SET/DXITU
 
 Do a STAT/USER to see which flags you have set if you are confused.  
 
-=== 0^SET/WANTRBN^[category ..]^Allow (some) RBN/Skimmer spots
-=== 0^SET/SKIMMER^[category ..]^Allow (some) RBN/Skimmer spotsT
-=== 0^UNSET/WANTRBN^Stop all RBN/Skimmer spots
-=== 0^UNSET/SKIMMER^Stop all RBN/Skimmer spots
-=== 9^SET/WANTRBN^<call> [category ..]^Allow (some) RBN/Skimmer spots
-=== 9^SET/SKIMMER^<call> [category ..]^Allow (some) RBN/Skimmer spots
-This command allows curated Reverse Beacon Spots to come out on your
-terminal (or not).
+=== 0^SET/WANTRBN^[category [RAW] ..]^Allow (some) RBN/Skimmer spots
+=== 0^SET/SKIMMER^[category [RAW] ..]^Allow (some) RBN/Skimmer spots
+=== 9^SET/WANTRBN^<call> [category [RAW] ..]^Configure RBN/Skimmer spots for a user
+=== 9^SET/SKIMMER^<call> [category [RAW] ..]^Configure RBN/Skimmer spots for a user
+=== 0^UNSET/WANTRBN^[category ..]^Stop all or selected RBN/Skimmer spots
+=== 0^UNSET/SKIMMER^[category ..]^Stop all or selected RBN/Skimmer spots
+=== 9^UNSET/WANTRBN^<call> [category ..]^Disable RBN/Skimmer spots for a user
+=== 9^UNSET/SKIMMER^<call> [category ..]^Disable RBN/Skimmer spots for a user
+=== 0^SHOW/WANTRBN^Show your RBN/Skimmer settings
+=== 0^SHOW/SKIMMER^Show your RBN/Skimmer settings
+=== 9^SHOW/WANTRBN^<call>^Show a user's RBN/Skimmer settings
+=== 9^SHOW/SKIMMER^<call>^Show a user's RBN/Skimmer settings
+SET/SKIMMER and SET/WANTRBN are equivalent, as are the UNSET and
+SHOW forms. SET/SKIMMER without arguments enables all modes with
+normal processing. SET/SKIMMER NONE or UNSET/SKIMMER without arguments
+disables the entire RBN feed.
 
-If you want everything just type:
+The five categories and their synonyms are:
 
-   set/wantrbn
-or	
-   set/skimmer
-
-Either command will do.
-
-If you want it all to just stop type:
-
-   unset/skimmer        (or unset/wantrbn)
-or
-   set/skimmer none
-
-There five categories (or modes) of RBN/Skimmer spot available and one
-can limit the spots to one or more of these categories/modes:
-
-   CW BEACON PSK RTTY FT
-
-together with a load of synonyms
-
+   CW
    BEACON BCN DXF
    PSK FSK MSK
+   RTTY
    FT FT8 FT4
 
-if you use
+SET/SKIMMER with categories replaces the previous selection. For example,
+SET/SKIMMER PSK FT8 enables PSK, FSK, MSK, FT8 and FT4.
+UNSET/SKIMMER FT8 disables both FT8 and FT4 but keeps other categories.
+The feed is disabled if the last active category is disabled.
 
-   set/skimmer psk ft8
+RAW is an optional modifier immediately following BEACON, BCN or DXF:
 
-you will get psk, fsk, msk, ft4 and ft8 spots. if you want to break
-that down, then you will need to set filters accordingly - but your
-filter will only be offered spots from the categories that you have
-selected.
+   set/skimmer beacon raw
+   set/skimmer cw dxf raw ft8
+   unset/skimmer bcn
+   show/skimmer
 
-If you get into a muddle with this you can simply reset 'all on'
-with SET/SKIMMER or 'all off' with UNSET/SKIMMER.
+RAW delivers each accepted beacon report independently, without DXSpider
+merging, duplicate suppression, frequency voting or respot timing.
+BCN and DXF remain one category. RAW is saved for the user and is off by
+default. Disabling beacons or the entire feed clears RAW; SET without
+RAW selects normal processing again. RAW is not valid for other modes.
+Plain text clients receive the original report; CC11 clients (including
+DXWeb) receive an individual structured report, not a byte-for-byte copy.
+Input validation, filters, startup protection and output queue limits
+still apply. No report is sent to nodes through this option.
+
+SHOW/SKIMMER lists CW, BCN, DXF, PSK, FSK, MSK, RTTY, FT8 and FT4
+individually, with their effective status and processing. The sysop
+(privilege 9) can SET, UNSET or SHOW another user's settings by callsign.
 
 By default any filters that you have for "manual" spots will be
 automatically applied to your RBN/Skimmer feed. However it is possible
@@ -2858,8 +2863,8 @@ NOTE: Filters and this command CAN interact with each other. If you
 don't get the results that you expect, check your filters with
 SHOW/FILTER.
 
-Please see HELP RBN for an explanation of the spot format. It is NOT
-the same as one would get directly from the RBN/Skimmers. But it is
+Please see HELP RBN for an explanation of the normal processed spot
+format. It is NOT the same as one would get directly from the RBN/Skimmers. But it is
 recommended that you SET/DXCQ and UNSET/DXITU and UNSET/DXGRID (unless
 latter in more important to you with, for example, FT4/8 spots).
 

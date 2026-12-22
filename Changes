@@ -13,6 +13,15 @@
    and sensitive command arguments by default. Add $main::debug_show_passwords
    (default 0), configurable at runtime by the sysop. Setting it to 1 enables
    password visibility in local debug only when debug rebroadcast is inactive.
+5. Extend SET/UNSET/SHOW SKIMMER (WANTRBN) commands with selective
+   category removal, configurable raw BCN/DXF reports without spot
+   merging or duplicate suppression, and per-mode status display.
+   Raw mode is disabled by default.
+6. RBN: discard unsupported OTHER reports before spot processing,
+   preventing malformed fields and unintended spot delivery.
+7. Prefix: prefer exact CTY callsign entries over USDB prefix fallback
+   and preserve explicit CQ/ITU zone overrides in generated prefix data.
+   Retain USDB city/state information. Thanks, Keith G6NHU.
 21Dec26======================================================================
 1. Filters: the text of a filter is no longer evaluated as Perl code, also in
    show/dx and for filters stored on disk. A rule which cannot be read is not

@@ -145,6 +145,7 @@ package CmdAlias;
 				  '^sho?w?/myd?x?/d(\d+)', 'show/dx filter from $1', 'show/mydx',
 				  '^sho?w?/myd?x?', 'show/dx filter', 'show/mydx',
 				  '^sho?w?/newco?n?\w*/n', 'show/newconfiguration node', 'show/newconfiguration',
+				  '^sho?w?/ski?m?m?e?r?$', 'show/wantrbn', 'show/wantrbn',
 				  '^sho?w?/sta?$', 'show/station', 'show/station',
 				  '^sho?w?/tnc', 'who', 'who',
 				  '^sho?w?/u$', 'show/user', 'show/user',
@@ -168,7 +169,7 @@ package CmdAlias;
 				  '^uns?e?t?/spider$', 'set/user', 'set/user',
 				  '^uns?e?t?/ak1a$', 'set/user', 'set/user',
 				  '^uns?e?t?/node$', 'set/user', 'set/user',
-				  '^uns?e?t?/sk', 'set/wantrbn none', 'set/wantrbn',
+				  '^uns?e?t?/sk', 'unset/wantrbn', 'unset/wantrbn',
 				 ],
 		  'v' => [
 				 ],

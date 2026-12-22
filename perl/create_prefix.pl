@@ -227,9 +227,12 @@ sub ct
 	if ($ref) {
 		my $a;
 		foreach $a (@a) {
-			# for now remove (nn) [nn]
-			my ($itu) = $a =~ /(\(\d+\))/; $a =~ s/(\(\d+\))//g;
-			my ($cq) = $a =~ /(\[\d+\])/; $a =~ s/(\[\d+\])//g;
+			# CTY uses (CQ) and [ITU]. Keep the numeric overrides.
+			my ($cq) = $a =~ /\((\d+)\)/; $a =~ s/\(\d+\)//g;
+			my ($itu) = $a =~ /\[(\d+)\]/; $a =~ s/\[\d+\]//g;
+			die "line $line: invalid CTY zone override for $a in $ifn\n"
+				if (defined $cq && ($cq < 1 || $cq > 40)) ||
+				   (defined $itu && ($itu < 1 || $itu > 90));
 			my ($lat, $long) = $a =~ m{(<[-+\d.]+/[-+\d.]+>)}; $a =~ s{(<[-+\d.]+/[-+\d.]+>)}{}g;
 			my ($cont) = $a =~ /(\{[A-Z]{2}\})/; $a =~ s/(\{[A-Z]{2}\})//g;
 
@@ -237,9 +240,40 @@ sub ct
 				print "line $line: blank prefix on $l in cty.dat\n";
 				next;
 			}
-			next if $a eq $p;	# ignore if we have it already
+			next if $a eq $p && !defined $cq && !defined $itu;
 			my $nref = $pre{$a};
-			$pre{$a} = $ref if !$nref; # copy the original ref if new 
+			unless (defined $cq || defined $itu) {
+				$pre{$a} = $ref if !$nref; # preserve existing WPX entries
+				next;
+			}
+
+			# Preserve the WPX locations, including ambiguous prefixes spanning
+			# multiple DXCC entities (e.g. VK0). Apply CTY overrides only to
+			# locations belonging to the CTY primary's DXCC entity/entities.
+			my %dxcc = map { (split / /, $locn{$_})[1] => 1 } @$ref;
+			my @ids;
+			foreach my $id (@{$nref || $ref}) {
+				my @loc = split / /, $locn{$id};
+				if (!$dxcc{$loc[1]} ||
+				    ((!defined $itu || $loc[2] == $itu) &&
+				     (!defined $cq || $loc[3] == $cq))) {
+					push @ids, $id;
+					next;
+				}
+				$loc[2] = 0 + $itu if defined $itu;
+				$loc[3] = 0 + $cq if defined $cq;
+				# The original location was validated and quoted by addloc.
+				# Only numeric fields changed. Intern the new record without
+				# quoting the already escaped name a second time.
+				my $locstr = join ' ', @loc;
+				my $loc = $loc{$locstr};
+				unless ($loc) {
+					$loc = $loc{$locstr} = $nextloc++;
+					$locn{$loc} = $locstr;
+				}
+				push @ids, $loc;
+			}
+			$pre{$a} = \@ids;
 		}
 	} else {
 		print "line $line: unknown prefix '$p' on $l in cty.dat\n";

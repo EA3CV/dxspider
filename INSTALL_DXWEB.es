@@ -37,7 +37,6 @@ Revisión: 22 de diciembre de 2026 (motor v0.57, menú v0.12; adenda proxy remot
  11. Limitaciones y seguridad
      11.1. Firewall, red y responsabilidades del SYSOP
   A. Referencia técnica del motor (no es el procedimiento normal)
-  B. Antecedentes de validación
 
 1. OBJETO, ARQUITECTURA Y ALCANCE
 ---------------------------------
@@ -1069,31 +1068,3 @@ manualmente archivos .service.
 
   perl dxweb/dxweb-manager.pl --action rollback \
     --backup /var/backups/dxweb-installer/TRANSACCION --apply
-
-B. ANTECEDENTES DE VALIDACIÓN
-------------------------------
-En la revisión histórica del 27 de octubre de 2026 se inspeccionó el
-motor v0.49 y se documentaron pruebas previas de instalación y actualización
-directas, rollback inicial de ambas webs y 13 pruebas de regresión. No
-se revalidaron entonces Nginx, TLS ni los diagramas. Esta información
-histórica no certifica el estado operativo de la versión actual.
-La revisión actual normaliza ambos manuales y corrige el acceso a
-Turnstile. Las pruebas de permisos se realizan con identidades Unix;
-la comprobación de extremo a extremo con systemd, Cloudflare y navegador
-corresponde a la instalación real (secciones 5 y 6).
-
-Validación en docker-2, 8 de diciembre de 2026 (DXWeb 4.0.8 / Admin 2.0.23
-al verificar el cierre):
-  92/92  Pruebas Perl de admisión, confianza en proxies y seguridad por IP.
-  19/19  Pruebas Nginx TLS/WebSocket con Mojolicious 9.49 nativo y fixtures.
-  18/18  Pruebas extremo a extremo contra ambas aplicaciones operativas:
-         HTTP 101, estado listo, acceso directo, rechazo HTTP 403 de proxy
-         no autorizado, cabeceras/Origin incorrectos y restauración.
-  129/129 comprobaciones automáticas superadas; el SYSOP confirmó también
-         las conexiones desde el navegador a ambas webs vía proxy simulado.
-Modo directo final: ambos healthz HTTP 200, sin proxies de confianza.
-El proxy remoto se simuló con una dirección loopback de origen distinta
-(127.0.0.2), Nginx aislado y TLS, no con dos máquinas físicas.
-Cada despliegue real requiere verificar firewall, certificados, listeners,
-login desde navegador y WebSocket. Estos resultados no certifican todas
-las topologías de red ni la configuración Turnstile de otro host.

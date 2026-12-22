@@ -193,21 +193,3 @@ Repeat with a deliberately different Origin: expect 403, not 101. Do not
 weaken Origin validation to make a misconfigured proxy work.
 Test separate browser IPs and confirm the per-IP limits are independent.
 If necessary, reload the browser without cache to see the revised message.
-
-5. VALIDATION STATUS
---------------------
-Validation on docker-2, 8 December 2026 (DXWeb 4.0.8 / Admin 2.0.23
-at final verification):
-  92/92  Perl admission, proxy trust and per-IP security tests.
-  19/19  Nginx TLS/WebSocket tests with native Mojolicious 9.49 fixtures.
-  18/18  End-to-end tests against both running applications: HTTP 101,
-         ready status, direct access, unauthorized proxy and invalid
-         headers/Origin rejected with HTTP 403, restoration of settings.
-  129/129 automatic checks passed; browser connections to both applications
-         through the simulated remote proxy also confirmed by the SYSOP.
-Final direct mode: both health endpoints HTTP 200, no trusted proxies.
-The remote proxy was simulated using a distinct loopback source address
-(127.0.0.2) with an isolated Nginx instance and TLS, not two physical hosts.
-Each actual deployment still requires its own firewall, certificate,
-listener, browser login and WebSocket verification. These results do not
-certify every network topology or the Turnstile configuration of another host.

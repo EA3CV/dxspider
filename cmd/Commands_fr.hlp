@@ -3277,6 +3277,55 @@ Par exemple :
 enverra le résultat de la commande hftable non seulement à vous-même mais
 aussi à chacun de vos interlocuteurs.
 
+=== 0^SET/WANTRBN^[catégorie [RAW] ..]^Active les spots RBN/Skimmer
+=== 0^SET/SKIMMER^[catégorie [RAW] ..]^Active les spots RBN/Skimmer
+=== 9^SET/WANTRBN^<indicatif> [catégorie [RAW] ..]^Configure RBN pour un utilisateur
+=== 9^SET/SKIMMER^<indicatif> [catégorie [RAW] ..]^Configure RBN pour un utilisateur
+=== 0^UNSET/WANTRBN^[catégorie ..]^Désactive tout ou partie des spots RBN
+=== 0^UNSET/SKIMMER^[catégorie ..]^Désactive tout ou partie des spots RBN
+=== 9^UNSET/WANTRBN^<indicatif> [catégorie ..]^Désactive RBN pour un utilisateur
+=== 9^UNSET/SKIMMER^<indicatif> [catégorie ..]^Désactive RBN pour un utilisateur
+=== 0^SHOW/WANTRBN^Affiche la configuration RBN
+=== 0^SHOW/SKIMMER^Affiche la configuration RBN
+=== 9^SHOW/WANTRBN^<indicatif>^Affiche la configuration RBN d'un utilisateur
+=== 9^SHOW/SKIMMER^<indicatif>^Affiche la configuration RBN d'un utilisateur
+SKIMMER et WANTRBN sont équivalents pour SET, UNSET et SHOW.
+SET sans arguments active tous les modes avec le traitement normal.
+SET avec catégories remplace la sélection précédente. UNSET sans
+arguments ou SET/SKIMMER NONE désactive tout. UNSET avec catégories
+conserve les autres. Si la dernière catégorie est désactivée, RBN est
+désactivé.
+
+Catégories et synonymes :
+   CW
+   BEACON BCN DXF
+   PSK FSK MSK
+   RTTY
+   FT FT8 FT4
+
+Exemples :
+   set/skimmer beacon raw
+   set/skimmer cw dxf raw ft8
+   unset/skimmer bcn
+   show/skimmer
+
+RAW est permis uniquement juste après BEACON, BCN ou DXF. Chaque
+rapport de balise accepté est transmis sans fusion, suppression des
+doublons, vote de fréquence ou intervalle de répétition. BCN et DXF
+restent une catégorie. RAW est enregistré par utilisateur, désactivé
+par défaut. Désactiver les balises ou tout le flux efface RAW ; SET
+sans RAW rétablit le traitement normal. RAW ne concerne pas les autres
+modes. Les clients texte reçoivent le rapport original ; les clients
+CC11 (dont DXWeb) reçoivent un rapport individuel structuré.
+La validation, les filtres, la protection au démarrage et les limites
+de sortie restent actifs. Aucun spot n'est transmis aux autres noeuds
+par cette option. ACCEPT/RBN et REJECT/RBN priment sur les filtres
+de spots.
+
+SHOW liste CW, BCN, DXF, PSK, FSK, MSK, RTTY, FT8 et FT4 séparément
+avec leur état effectif et leur traitement. Le sysop (privilège 9)
+peut utiliser SET, UNSET et SHOW avec l'indicatif d'un autre utilisateur.
+
 === 0^TYPE <zone_de_fichiers>/<nom>^Affiche le contenu d'un fichier dans une des zones de fichiers
 Affiche le contenu d'un fichier se trouvant dans une zone de fichiers. Si, par exemple, vous
 voulez consulter le fichier 'arld051' se trouvant dans la zone 'bulletins', vous entrerez :

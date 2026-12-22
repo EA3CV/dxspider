@@ -306,16 +306,18 @@ LM: foreach $call (split /,/, $calls) {
             next;
         }
 
-        my @s = USDB::get($call);
-        if (@s) {
-            # Keep the historical lower-bound lookup here. Unlike the other
-            # exact probes in extract(), this branch accepted a longer key
-            # beginning with the complete US callsign.
-            @nout = get($call);
-            @nout = matchprefix($call) unless @nout;
-            $nout[0] = $ecall if @nout;
-        } else {
-            @nout = exact_get($ecall);
+        # CTY exact callsign entries take precedence over USDB. USDB
+        # supplies city/state in lru_put(), not geographical zone overrides.
+        @nout = exact_get($ecall);
+        unless (@nout) {
+            my @s = USDB::get($call);
+            if (@s) {
+                # Keep the historical lower-bound lookup for USDB calls
+                # without a CTY exact entry.
+                @nout = get($call);
+                @nout = matchprefix($call) unless @nout;
+                $nout[0] = $ecall if @nout;
+            }
         }
 
         if (@nout && $nout[0] eq $ecall) {

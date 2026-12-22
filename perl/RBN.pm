@@ -267,10 +267,27 @@ sub normal
 	dbg "RBN:RAW,$line" if isdbg('rbnraw');
 	return unless $line=~/^DX\s+de/;
 
+	my $rawline = $line;	# preserve the received report before normalisation
+
 	# SDC Skimmer inserts a source tag just before the UTC time.
 	$line =~ s/\s+SDC(?=\s+\d{4}Z$)//;
 
 	my (undef, undef, $origin, $qrg, $call, $mode, $s, $m, $spd, $u, $sort, $t, $tx) = split /[:\s]+/, $line;
+
+	# OTHER is not a supported RBN category. Drop it before any further
+	# parsing or delivery to SEEME/RAW. Also reject the malformed two-token
+	# representation "C OTHER", which would shift subsequent fields.
+	if (defined $mode && (uc($mode) eq 'OTHER' ||
+		(uc($mode) eq 'C' && defined $s && uc($s) eq 'OTHER'))) {
+		++$self->{noraw};
+		++$self->{noraw10};
+		++$self->{norawhour};
+		$self->{lasttime} = $now;	# the feed is active, even without usable spots
+		dbg "RBN: ignored OTHER mode,$line" if $dbgrbn;
+		return;
+	}
+
+	my $raworigin = $origin;
 
 	# fix up "direct" (from a "skimmer server") connections
 	# basically the $mode is missing so everything is shifted down one
@@ -391,6 +408,14 @@ sub normal
 		my $utz = $hh*3600 + $mm*60 + $main::systime_daystart; # possible issue with late spot from previous day
 		$utz -= 86400 if $utz > $now+3600;					   # too far ahead, drag it back one day
 
+		# Individual beacon reports are delivered independently of the
+		# consensus cache, including same-origin repeats and respot windows.
+		# Retain the feed's normal startup/inrush guard.
+		if (is_beacon_mode($mode) && defined($s) && $s =~ /\A[+-]?\d+\z/ &&
+			($noinrush || $self->{inrushpreventor} < $now)) {
+			$self->send_raw_beacon($rawline, $raworigin, $origin, $qrg, $call, $mode, $s, $utz);
+		}
+
 		#
 		# But before we do anything, if this call is in the seeme hash then just send the spot to them
 		#
@@ -399,6 +424,9 @@ sub normal
 				my $uchan = DXChannel::get($rcall);
 				if ($uchan) {
 					if ($uchan->is_user) {
+						# RAW subscribers get the individual feed instead of a
+						# second copy through the unfiltered SEEME path.
+						next if is_beacon_mode($mode) && wants_raw_beacons($uchan->{user});
 						if (isdbg('seeme')) {
 							dbg("seeme: $line");
 							dbg( qq{seemme:decode or:$origin qr:$qrg ca:$call mo:$mode s:$s m:$m sp:$spd u:$u sort:$sort t:$t tx:$tx qra:$qra});
@@ -480,7 +508,7 @@ sub normal
 
 
 		if ($self->{inrbnfilter}) {
-			my ($want, undef) = $self->{inrbnfilter}->it($s);
+			my ($want, undef) = $self->{inrbnfilter}->it(\@s);
 			return unless $want;	
 		}
 		$r->[RSpotData] = \@s;
@@ -493,6 +521,94 @@ sub normal
 
 	} else {
 		dbg "RBN:DATA,$line" if $dbgrbn && isdbg('rbn');
+	}
+}
+
+sub is_beacon_mode
+{
+	return defined($_[0]) && $_[0] =~ /\A(?:BCN|DXF)\z/;
+}
+
+sub wants_raw_beacons
+{
+	my $user = shift;
+	return $user && $user->wantrbn && $user->wantbeacon && $user->wantbeaconraw;
+}
+
+# Deliver one validated report, without changing consensus state. Classic
+# clients get the original line; CC11 clients keep their existing wire framing
+# with the original reporter, frequency, signal strength and time.
+sub send_raw_beacon
+{
+	my ($self, $line, $raworigin, $origin, $qrg, $call, $mode, $strength, $utz) = @_;
+	return if $line =~ /[\x00-\x08\x0a-\x1f\x7f]/;
+	my @targets;
+	for my $chan (DXChannel::get_all_users()) {
+		next if $chan->{disconnecting} || $chan->{web_disconnecting} || $chan->{web_released};
+		if ($chan->isa('Web') && $chan->is_webcluster) {
+			next unless $chan->{user} && $chan->{user}->wantrbn;
+			for my $webcall ($chan->web_rbn_users) {
+				my $actor = DXChannel::get($webcall);
+				next unless $actor && $actor->{web_owner} && $actor->{web_owner} == $chan;
+				next if $actor->{disconnecting} || $actor->{web_disconnecting} || $actor->{web_released};
+				next unless wants_raw_beacons($actor->{user});
+				push @targets, [$chan, $webcall, $actor, $chan->web_rbn_filter($webcall)];
+			}
+		} elsif (!$chan->isa('Web::UserChannel') && wants_raw_beacons($chan->{user})) {
+			push @targets, [$chan, undef, $chan, $chan->{rbnfilter} || $chan->{spotsfilter}];
+		}
+	}
+	return unless @targets;
+
+	my @spot = Spot::prepare($qrg, $call, $utz, '', $origin);
+	return if $spot[5] == 666;
+	# Filtering takes place on each individual observation, not on a merged
+	# representative. One observation has quality 1.
+	$spot[SQrg] = $qrg;
+	$spot[SComment] = sprintf('%-3s %2ddB Q:1', $mode, $strength);
+	$spot[SStrength] = $strength;
+	$spot[SQ] = 1;
+	if (my $rf = $self->{inrbnfilter}) {
+		my ($want) = $rf->it(\@spot);
+		return unless $want;
+	}
+
+	for my $target (@targets) {
+		my ($chan, $webcall, $actor, $rf) = @$target;
+		if ($rf) {
+			my ($want) = $rf->it(\@spot);
+			next unless $want;
+		}
+		my $buf = $line;
+		if (defined($webcall) || $chan->{ve7cc}) {
+			my @wire = @spot;
+			$wire[SOrigin] = $raworigin;
+			$buf = VE7CC::dx_spot($chan, @wire);
+			# CC11 normally rounds to 0.1 kHz; RAW keeps the input precision.
+			$buf =~ s/\ACC11\^[^\^]+\^/CC11^$qrg^/;
+		}
+		if (defined $webcall) {
+			local $chan->{_web_feed_targets} = [$webcall];
+			$chan->local_send('R', $buf);
+		} else {
+			my $conn = $chan->{conn};
+			next unless $conn;
+			# Do not grow a slow client's outstanding Mojo output without
+			# bound. Keep the existing local_send flow and its delayed queue.
+			my $sock = $conn->{sock};
+			if ($sock && $sock->can('bytes_waiting')) {
+				my $waiting = $sock->bytes_waiting;
+				$waiting += length($_) for @{$conn->{outqueue} || []};
+				next if $waiting + length($buf) + 128 > 256 * 1024;
+			}
+			$chan->local_send('R', $buf);
+		}
+		++$self->{nospot};
+		++$self->{nospot10};
+		++$self->{nospothour};
+		++$self->{nousers}->{$actor->{call}};
+		++$self->{nousers10}->{$actor->{call}};
+		++$self->{nousershour}->{$actor->{call}};
 	}
 }
 
@@ -517,6 +633,10 @@ sub send_dx_spot
 		next unless $dxchan->is_user;
 		my $user = $dxchan->{user};
 		next unless $user &&  $user->wantrbn;
+		if (is_beacon_mode($mode) && wants_raw_beacons($user)) {
+			# Never suppress the shared Web transport for other logical users.
+			next unless $dxchan->isa('Web') && $dxchan->is_webcluster;
+		}
 
 		# does this user want this sort of spot at all?
 		my $want = 0;
@@ -559,6 +679,9 @@ sub dx_spot
 			$self->dx_spot($dxchan, $quality, $cand);
 		}
 		for my $webcall ($dxchan->web_rbn_users) {
+			my $actor = DXChannel::get($webcall);
+			next if $actor && $actor->{web_owner} && $actor->{web_owner} == $dxchan &&
+				is_beacon_mode($cand->[CData]->[RMode]) && wants_raw_beacons($actor->{user});
 			my $rf = $dxchan->web_rbn_filter($webcall);
 			local $dxchan->{_web_rbn_one} = 1;
 			local $dxchan->{_web_feed_targets} = [$webcall];

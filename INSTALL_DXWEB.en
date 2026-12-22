@@ -38,7 +38,6 @@ CONTENTS
  11. Limitations and security
      11.1. Firewall, network and SYSOP responsibilities
   A. Engine technical reference (not the normal procedure)
-  B. Validation history
 
 1. PURPOSE, ARCHITECTURE AND SCOPE
 ---------------------------------
@@ -1245,30 +1244,3 @@ manually as part of normal installation.
 
   perl dxweb/dxweb-manager.pl --action rollback \
     --backup /var/backups/dxweb-installer/TRANSACCION --apply
-
-B. VALIDATION HISTORY
-----------------------
-The historical revision of October 27, 2026 inspected engine v0.49 and
-recorded previous direct installation/update tests, initial rollback of
-both applications and 13 regression tests. Nginx, TLS and the diagrams
-were not revalidated then. This history does not certify the current
-release. The current revision aligns both manuals and fixes Turnstile
-access. Unix identity permission tests do not replace end-to-end testing
-with systemd, Cloudflare and a browser on the actual installation
-(sections 5 and 6).
-
-Validation on docker-2, 8 December 2026 (DXWeb 4.0.8 / Admin 2.0.23
-at final verification):
-  92/92  Perl admission, proxy trust and per-IP security tests.
-  19/19  Nginx TLS/WebSocket tests with native Mojolicious 9.49 fixtures.
-  18/18  End-to-end tests against both running applications: HTTP 101,
-         ready status, direct access, unauthorized proxy and invalid
-         headers/Origin rejected with HTTP 403, restoration of settings.
-  129/129 automatic checks passed; browser connections to both applications
-         through the simulated remote proxy also confirmed by the SYSOP.
-Final direct mode: both health endpoints HTTP 200, no trusted proxies.
-The remote proxy was simulated using a distinct loopback source address
-(127.0.0.2) with an isolated Nginx instance and TLS, not two physical hosts.
-Each actual deployment still requires its own firewall, certificate,
-listener, browser login and WebSocket verification. These results do not
-certify every network topology or the Turnstile configuration of another host.
