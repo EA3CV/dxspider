@@ -233,14 +233,229 @@ sub unit_env {
     return $v[0];
 }
 
+my @unit_dirs = (
+    '/etc/systemd/system.control', '/run/systemd/system.control',
+    '/run/systemd/transient',      '/etc/systemd/system',
+    '/run/systemd/system',         '/usr/local/lib/systemd/system',
+    '/usr/lib/systemd/system',     '/lib/systemd/system',
+);
+
+# Effective drop-ins, in the order systemd applies them. For equal file names the
+# first directory wins (per search path: the unit, then its name prefixes; the
+# type-wide service.d last) and the survivors apply in file name order. Disk is
+# read directly, so changes not yet daemon-reloaded are included.
+sub drop_in_paths {
+    my ($svc) = @_;
+    my @part = split /-/, $svc =~ s/\.service\z//r;
+    my @names = ($svc, map { join('-', @part[0 .. $_]) . '-.service' } reverse 0 .. $#part - 1);
+    my @dirs = ((map { my $p = $_; map { "$p/$_.d" } @names } @unit_dirs),
+        map { "$_/service.d" } @unit_dirs);
+    my %byname;
+    for my $path ((map { glob("$_/*.conf") } @dirs),
+        grep { m{^/} && -e } split ' ', service_property($svc, 'DropInPaths') // '')
+    {
+        $byname{ $path =~ s{.*/}{}r } //= $path;
+    }
+    # A link to /dev/null masks that file name: it shadows and contributes nothing.
+    return grep { !-c $_ } map { $byname{$_} } sort keys %byname;
+}
+
+# Lines of [Service] as systemd reads them: comments skipped, backslash
+# continuations joined. Each entry is [original text, logical line].
+sub service_lines {
+    my ($text, $source, $wanted) = @_;
+    $wanted //= 'Service';
+    my (@out, $raw, $logical);
+    my $section = '';
+    for my $line (split /\n/, $text) {
+        my $comment = $line =~ /^\s*[#;]/;
+        if (defined $logical) {
+            $raw .= "$line\n";
+            next if $comment;
+        } else {
+            next if $comment || $line !~ /\S/;
+            if ($line =~ /^\s*\[([^]]*)\]\s*$/) { $section = $1; next; }
+            ($raw, $logical) = ("$line\n", '');
+        }
+        if ($line =~ /\\$/) { $logical .= substr($line, 0, -1) . ' '; next; }
+        push @out, [ $raw, $logical . $line ] if $section eq $wanted;
+        undef $logical;
+    }
+    die "Unterminated line continuation in $source\n" if defined $logical;
+    return @out;
+}
+
+# Standalone comment lines of one section ('' = before the first section), kept
+# verbatim so that local annotations survive regeneration.
+sub section_comments {
+    my ($text, $wanted) = @_;
+    my ($section, $continued, $out) = ('', 0, '');
+    for my $line (split /\n/, $text) {
+        if ($line =~ /^\s*[#;]/) { $out .= "$line\n" if $section eq $wanted && !$continued; next; }
+        if (!$continued && $line =~ /^\s*\[([^]]*)\]\s*$/) { $section = $1; next; }
+        $continued = $line =~ /\\$/ ? 1 : 0;
+    }
+    die "Unsafe comment in installed unit\n" if $out =~ /[\r\x00]/;
+    return $out;
+}
+
+# Split an Environment= value as systemd does (quotes may appear inside a word).
+# Returns undef for anything that cannot be read with certainty.
+sub env_assignments {
+    my ($value) = @_;
+    my @out;
+    pos($value) = 0;
+    while (1) {
+        $value =~ /\G\s*/gc;
+        last if pos($value) >= length($value);
+        $value =~ /\G((?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\\.|[^\s"'\\])+)(?=\s|\z)/gc
+            or return undef;
+        my $word = $1;
+        $word =~ s{"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'}{$1 // $2}ge;
+        if ($word =~ /\A([A-Za-z_]\w*)=(.*)\z/s) { push @out, [ $1, $2 ]; }
+        elsif ($word =~ /[\\%]/) { return undef; }    # could hide a variable name
+    }
+    return \@out;
+}
+
+sub environment_lines {
+    my ($text, $source) = @_;
+    my @out;
+    for (service_lines($text, $source)) {
+        my ($raw, $line) = @$_;
+        next unless $line =~ /^\s*Environment\s*=\s*(.*?)\s*$/;
+        my $value = $1;
+        # An empty assignment discards every earlier Environment= value.
+        my $vars = length($value) ? env_assignments($value) : undef;
+        die "Unrecognized or resetting Environment= line in $source; reconcile it first (no configuration changed)\n"
+            unless $vars;
+        push @out, { raw => $raw, vars => $vars,
+            simple => $raw =~ /\AEnvironment=[A-Za-z_]\w*=[^\s"'\\]*\n\z/ ? 1 : 0 };
+    }
+    return @out;
+}
+
+sub is_trust_name { return $_[0] =~ /\ADXWEB_(?:TRUST_LOOPBACK_PROXY|TRUSTED_PROXIES)\z/ }
+
+# Environment= lines of an installed unit that must be carried over, verbatim.
+# Variables the installer rewrites are only accepted in its own simple format.
+sub preserved_environment {
+    my ($unit, $svc, $managed) = @_;
+    my @keep;
+    for my $e (environment_lines($unit, $svc)) {
+        my @own = grep { $managed->{$_} || is_trust_name($_) } map { $_->[0] } @{ $e->{vars} };
+        die "Unrecognized format for @own in installed $svc; use one Environment=KEY=value line per variable\n"
+            if @own && !$e->{simple};
+        die "Unsafe Environment line in existing $svc\n" if $e->{raw} =~ /[\r\x00]/;
+        push @keep, $e->{raw} unless grep { $managed->{$_} } @own;
+    }
+    return @keep;
+}
+
+# Header-trust values that override the unit's own Environment= lines: drop-ins,
+# then EnvironmentFile=. "unknown" names a source that cannot be verified.
+sub trust_overrides {
+    my ($svc, $prior) = @_;
+    my (%value, @unknown);
+    for my $drop (drop_in_paths($svc)) {
+        die "Cannot inspect systemd drop-in $drop\n" unless -f $drop && -r $drop;
+        my $text = read_file($drop);
+        push @unknown, $drop
+            if grep { $_->[1] =~ /^\s*(?:Pass|Unset)Environment\s*=.*DXWEB_TRUST/ } service_lines($text, $drop);
+        for my $e (environment_lines($text, $drop)) {
+            for (@{ $e->{vars} }) {
+                my ($name, $v) = @$_;
+                next unless is_trust_name($name);
+                die "Unrecognized $name value in $drop; reconcile it first\n" if $v =~ /[\\%]/;
+                $value{$name} = { value => $v, file => $drop };
+            }
+        }
+    }
+    for (service_lines($prior // '', $svc)) {
+        my $line = $_->[1];
+        push @unknown, $svc if $line =~ /^\s*(?:Pass|Unset)Environment\s*=.*DXWEB_TRUST/;
+        next unless $line =~ /^\s*EnvironmentFile\s*=\s*-?(.*?)\s*$/;
+        my $file = $1;
+        next unless length $file;
+        if ($file =~ /[*?\[%"'\\]/ || (-e $file && !(-f $file && -r $file))) { push @unknown, $file; next; }
+        next unless -e $file;
+        for my $entry (grep { !/^\s*[#;]/ && /DXWEB_TRUST/ } split /\n/, read_file($file)) {
+            if ($entry =~ /^\s*(DXWEB_TRUST_LOOPBACK_PROXY|DXWEB_TRUSTED_PROXIES)=(["']?)([^\s"'\\]*)\2\s*$/) {
+                $value{$1} = { value => $3, file => $file };
+            } else { push @unknown, $file; }
+        }
+    }
+    return (\%value, \@unknown);
+}
+
+# Decide how header trust follows the access mode. Returns the loopback value to
+# write (undef: keep the unit as it is). Never edits or removes a drop-in.
+sub plan_trust {
+    my ($svc, $prior, $old_mode, $new_mode) = @_;
+    my $want = $new_mode eq 'nginx' ? 1 : 0;
+    my $changed = defined($prior) && $old_mode ne $new_mode;
+    # A new unit has no earlier mode to keep: it is checked like a mode change.
+    my $strict = !defined($prior) || $changed || $new_mode eq 'nginx';
+    my ($drop, $unknown) = trust_overrides($svc, $prior);
+    for my $source (@$unknown) {
+        die "Cannot verify header trust set by $source; reconcile it first (no configuration changed)\n"
+            if $strict;
+        print "WARNING: cannot verify header trust set by $source for $svc\n";
+    }
+    if (my $d = $drop->{DXWEB_TRUST_LOOPBACK_PROXY}) {
+        if ($d->{value} ne "$want") {
+            die "Trust conflict in $d->{file}: DXWEB_TRUST_LOOPBACK_PROXY=$d->{value} is incompatible with $new_mode mode; reconcile it first (no configuration changed)\n"
+                if $strict;
+            print "WARNING: $d->{file} sets DXWEB_TRUST_LOOPBACK_PROXY=$d->{value} for $svc; recommended for $new_mode mode: $want\n";
+        }
+    }
+    my $loopback = unit_env($prior, 'DXWEB_TRUST_LOOPBACK_PROXY');
+    my $proxies = $drop->{DXWEB_TRUSTED_PROXIES}
+        ? $drop->{DXWEB_TRUSTED_PROXIES}{value}
+        : defined($prior) ? unit_env($prior, 'DXWEB_TRUSTED_PROXIES') : undef;
+    print "WARNING: $svc keeps DXWEB_TRUSTED_PROXIES=$proxies in $new_mode mode; review that list\n"
+        if $changed && defined($proxies) && $proxies =~ /\S/;
+    if (!defined($prior) || $changed) {
+        print "NOTICE: $svc DXWEB_TRUST_LOOPBACK_PROXY="
+            . (defined($prior) ? ($loopback // 'unset') . " -> " : '') . "$want ($new_mode mode)\n";
+        return $want;
+    }
+    my $effective = $loopback // 1;    # application default
+    print "WARNING: $svc keeps DXWEB_TRUST_LOOPBACK_PROXY=", ($loopback // 'unset (1)'),
+        "; recommended for $new_mode mode: $want\n"
+        if !$drop->{DXWEB_TRUST_LOOPBACK_PROXY} && $effective ne "$want";
+    return undef;
+}
+
+# Module names used at compile time by a Perl source. Text scan only: nothing
+# from the application is loaded or executed.
+sub used_modules {
+    my ($path) = @_;
+    my $code = read_file($path);
+    $code =~ s/^__(?:END|DATA)__\b.*\z//ms;
+    $code =~ s/^=[a-zA-Z].*?(?:^=cut\b[^\n]*|\z)//msg;
+    return $code =~ /^[ \t]*use[ \t]+([A-Za-z_]\w*(?:::\w+)*)(?=[\s;(])/mg;
+}
+
+# Follow the modules shipped in the tree; return them and the external names.
+sub application_modules {
+    my ($libs, @queue) = @_;
+    my (%local, %external, %done);
+    while (defined(my $file = shift @queue)) {
+        next if $done{$file}++;
+        for my $module (used_modules($file)) {
+            (my $rel = "$module.pm") =~ s{::}{/}g;
+            my ($found) = grep { -f } map { "$_/$rel" } @$libs;
+            if ($found) { $local{$found} = 1; push @queue, $found; }
+            else        { $external{$module} = 1; }
+        }
+    }
+    return ([sort keys %local], [sort keys %external]);
+}
+
 sub check_listener_overrides {
     my ($svc) = @_;
-    # Inspect the effective drop-in paths, including vendor and runtime ones.
-    # The glob also covers a new on-disk drop-in before daemon-reload.
-    my %paths = map { $_ => 1 } glob("/etc/systemd/system/$svc.d/*.conf");
-    my $effective = service_property($svc, 'DropInPaths') // '';
-    $paths{$_} = 1 for grep { m{^/} } split ' ', $effective;
-    for my $drop (sort keys %paths) {
+    for my $drop (drop_in_paths($svc)) {
         die "Cannot inspect systemd drop-in $drop\n" unless -f $drop && -r $drop;
         die "Listener override in $drop (including service identity); reconcile before using the installer\n"
             if read_file($drop) =~ /(?:HTTP_PORT|DXWEB_PORT|DXWEB_CLIENT_(?:PORT|SCHEME|HOST)|HTTP_HOST|DXWEB_HOST|DXWEB_SCHEME|DXWEB_PUBLIC_HOST|DXWEB_TLS_(?:CERT|KEY)|MOJO_REVERSE_PROXY|ExecStart|EnvironmentFile|UnsetEnvironment|^\s*(?:User|Group)\s*=)/m;
@@ -277,8 +492,8 @@ sub extra_unit_lines
             next;
         }
         elsif ($in_unit
-            && $line =~ /^[A-Za-z][A-Za-z0-9]*=/
-            && $line !~ /^Description=/
+            && $line =~ /^\s*[A-Za-z][A-Za-z0-9]*\s*=/
+            && $line !~ /^\s*Description\s*=/
             && $line ne 'After=network.target' )
         {
             die "Unsafe unit directive\n" if $line =~ /[\r\x00]/;
@@ -433,7 +648,7 @@ GetOptions(
 ) or die "Invalid options\n";
 if ( $o{help} ) {
     print <<'HELP';
-DXWeb Installer v0.56
+DXWeb Installer v0.57
   --action plan|install|rollback|status|defaults    Default: plan
   --root /spider                    Installation root
   --components dxweb|admin|both     Default: both
@@ -932,18 +1147,24 @@ for my $c (@components) {
 
   # Keep locally configured environment values unrelated to listener management.
     my $installed_unit = '/etc/systemd/system/' . $service;
-    if ( -f $installed_unit ) {
-        my $prior   = read_file($installed_unit);
-        my %managed = map { $_ => 1 }
-          qw(HTTP_HOST HTTP_PORT DXWEB_HOST DXWEB_PORT DXWEB_CLIENT_PORT DXWEB_CLIENT_SCHEME DXWEB_CLIENT_HOST DXWEB_SCHEME DXWEB_TLS_CERT DXWEB_TLS_KEY DXWEB_PUBLIC_HOST MOJO_REVERSE_PROXY DXS_HOST DXS_PORT DXSPIDER_ROOT);
-        for my $line ( split /\n/, $prior ) {
-            next unless $line =~ /^Environment=([A-Za-z_][A-Za-z_0-9]*)=/;
-            next if $managed{$1};
-            die "Unsafe Environment line in existing $service\n"
-              if $line =~ /[\r\x00]/;
-            $env .= "$line\n";
+    my %managed = map { $_ => 1 }
+      qw(HTTP_HOST HTTP_PORT DXWEB_HOST DXWEB_PORT DXWEB_CLIENT_PORT DXWEB_CLIENT_SCHEME DXWEB_CLIENT_HOST DXWEB_SCHEME DXWEB_TLS_CERT DXWEB_TLS_KEY DXWEB_PUBLIC_HOST MOJO_REVERSE_PROXY DXS_HOST DXS_PORT DXSPIDER_ROOT);
+    my @kept = -f $installed_unit
+      ? preserved_environment( read_file($installed_unit), $service, \%managed )
+      : ();
+    my $loopback_trust = plan_trust( $service, $prior_unit{$c}, $prior_mode{$c}, $o{mode} );
+    my $trust_written;
+    for my $line (@kept) {
+        if ( defined($loopback_trust)
+            && $line =~ /^Environment=DXWEB_TRUST_LOOPBACK_PROXY=/ )
+        {
+            $line = "Environment=DXWEB_TRUST_LOOPBACK_PROXY=$loopback_trust\n";
+            $trust_written = 1;
         }
+        $env .= $line;
     }
+    $env .="Environment=DXWEB_TRUST_LOOPBACK_PROXY=$loopback_trust\n"
+        if defined($loopback_trust) && !$trust_written;
 
     my ( $dxs_host, $dxs_port ) = ( '127.0.0.1', 27754 );
     if ( -f $installed_unit ) {
@@ -955,20 +1176,32 @@ for my $c (@components) {
     die "Unsafe existing DXS_PORT\n"
       unless $dxs_port =~ /\A\d{1,5}\z/ && $dxs_port > 0 && $dxs_port < 65536;
     my $extra_service = '';
+    my ( $lead, $extra_install ) = ( '', '' );
     if ( -f $installed_unit ) {
-        my $prior      = read_file($installed_unit);
-        my $in_service = 0;
-        my %managed    = map { $_ => 1 }
+        my $text = read_file($installed_unit);
+        $lead          = section_comments( $text, '' );
+        $extra_service = section_comments( $text, 'Service' );
+        $extra_install = section_comments( $text, 'Install' );
+        for ( service_lines( $text, $service, 'Install' ) ) {
+            my ( $raw, $line ) = @$_;
+            next unless $line =~ /^\s*[A-Za-z][A-Za-z0-9]*\s*=/;
+            next if $raw eq "WantedBy=multi-user.target\n";
+            die "Unsafe install directive\n" if $raw =~ /[\r\x00]/;
+            $extra_install .= $raw;
+        }
+    }
+    if ( -f $installed_unit ) {
+        my %managed = map { $_ => 1 }
           qw(Type User Group WorkingDirectory Environment ExecStart Restart RestartSec);
-        for my $line ( split /\n/, $prior ) {
-            if ( $line =~ /^\[([^]]+)\]$/ ) {
-                $in_service = ( $1 eq 'Service' );
-                next;
-            }
-            next unless $in_service && $line =~ /^([A-Za-z][A-Za-z0-9]*)=(.*)$/;
-            next                             if $managed{$1};
-            die "Unsafe service directive\n" if $line =~ /[\r\x00]/;
-            $extra_service .= "$line\n";
+        for ( service_lines( read_file($installed_unit), $service ) ) {
+            my ( $raw, $line ) = @$_;
+            next unless $line =~ /^\s*([A-Za-z][A-Za-z0-9]*)\s*=/;
+            my $key = $1;
+            die "Unrecognized $key= format in installed $service; reconcile it first\n"
+              if ( $key eq 'User' || $key eq 'Group' ) && $raw !~ /\A$key=\S+[ \t]*\n\z/;
+            next                             if $managed{$key};
+            die "Unsafe service directive\n" if $raw =~ /[\r\x00]/;
+            $extra_service .= $raw;
         }
     }
 
@@ -988,12 +1221,20 @@ for my $c (@components) {
     }
     my $extra_unit =
       -f $installed_unit
-      ? extra_unit_lines( read_file($installed_unit) )
+      ? section_comments( read_file($installed_unit), 'Unit' )
+      . extra_unit_lines( read_file($installed_unit) )
       : '';
     my $command = $isweb ? 'start.pl' : 'admin.pl';
+    # Admin always connects to 127.0.0.1: do not add DXS_HOST to its units, but
+    # keep a line that an installed unit already has.
+    my $keeps_host = -f $installed_unit
+        && read_file($installed_unit) =~ /^Environment=DXS_HOST=/m;
+    print "NOTICE: $service keeps DXS_HOST=$dxs_host, which DXWeb Admin ignores\n"
+        if !$isweb && $keeps_host && $dxs_host ne '127.0.0.1';
+    my $host_line = $isweb || $keeps_host ? "Environment=DXS_HOST=$dxs_host\n" : '';
     $unit{$c} =
-"[Unit]\nDescription=DXSpider $folder\nAfter=network.target\n$extra_unit\n[Service]\nType=simple\nUser=$username\nGroup=$groupname\nWorkingDirectory=$o{root}/$folder\nEnvironment=DXS_HOST=$dxs_host\nEnvironment=DXS_PORT=$dxs_port\n$env"
-      . "ExecStart=/usr/bin/perl $o{root}/$folder/$command\nRestart=on-failure\nRestartSec=3\n$extra_service\n[Install]\nWantedBy=multi-user.target\n";
+"${lead}[Unit]\nDescription=DXSpider $folder\nAfter=network.target\n$extra_unit\n[Service]\nType=simple\nUser=$username\nGroup=$groupname\nWorkingDirectory=$o{root}/$folder\n${host_line}Environment=DXS_PORT=$dxs_port\n$env"
+      . "ExecStart=/usr/bin/perl $o{root}/$folder/$command\nRestart=on-failure\nRestartSec=3\n$extra_service\n[Install]\nWantedBy=multi-user.target\n$extra_install";
 }
 my $nginx_conf = '';
 if ($nginx) {
@@ -1148,6 +1389,83 @@ sub check_ports {
 if (($o{action} eq 'plan' || !$o{apply}) && $> == 0) {
     check_ports();
 }
+my %expected_version;
+
+# Preflight the actual application as the service account, not just its launcher.
+# setpriv --init-groups applies the service primary and supplementary groups.
+# runuser -g alone would silently drop supplementary groups such as spider.
+# A plan never loads application code (perl -c runs its compile-time blocks): it
+# only looks up the modules named by the sources. An apply also runs perl -c.
+sub preflight_application {
+    my ($compile) = @_;
+    my $setpriv = '/usr/bin/setpriv';
+    die "Required tool missing or not executable: $setpriv (no configuration changed)\n"
+        unless -x $setpriv;
+    for my $c (@components) {
+        my $folder = $c eq 'dxweb' ? 'dxweb' : 'dxweb-admin';
+        my @scripts = $c eq 'dxweb' ? qw(start.pl app.pl) : qw(admin.pl);
+        my ($account) = $unit{$c} =~ /^User=([a-z_][a-z0-9_-]*)$/m;
+        my ($group) = $unit{$c} =~ /^Group=([a-z_][a-z0-9_-]*)$/m;
+        my @account_info = defined($account) ? getpwnam($account) : ();
+        my @group_info = defined($group) ? getgrnam($group) : ();
+        die "Invalid service identity for $c\n" unless @account_info && @group_info;
+        my @identity = ($setpriv, "--reuid=$account_info[2]", "--regid=$group_info[2]", '--init-groups', '--');
+        system(@identity, '/usr/bin/true') == 0
+            or die "Cannot switch to service identity $account:$group with setpriv\n";
+        $expected_version{$c} = release_version("$src/$folder/VERSION");
+        system(@identity, '/usr/bin/test', '-r', "$src/$folder/VERSION") == 0
+            or die "Version file not readable by $account:$group: $folder/VERSION\n";
+        push @scripts, 'config.pl' if $c eq 'admin' && -f "$src/$folder/config.pl";
+        my @env = map { "$_->[0]=$_->[1]" }
+            grep { $_->[1] !~ /[\\%]/ }
+            map { @{ $_->{vars} } } environment_lines($unit{$c}, "$c unit");
+        # A plan passes only the module search path: nothing that loads code
+        # (PERL5OPT, PERL5DB, LD_PRELOAD, LD_LIBRARY_PATH, GCONV_PATH, ...).
+        my @as_service = (@identity,
+            '/usr/bin/env', '-i', 'PATH=/usr/bin:/bin', "HOME=$account_info[7]", "USER=$account",
+            "LOGNAME=$account", ($compile ? @env : grep { /^PERL5?LIB=/ } @env));
+        if ($compile) {
+            for my $script (@scripts) {
+                system(@as_service, '/usr/bin/perl', '-e',
+                    'chdir shift or die "WorkingDirectory: $!\n"; exec @ARGV or die "exec: $!\n";',
+                    "$src/$folder", '/usr/bin/perl', '-c', "$src/$folder/$script") == 0
+                  or die "Perl source syntax/dependencies failed as $account:$group: $script\n";
+            }
+        } else {
+            my ($local, $external) = application_modules(
+                ["$src/$folder/lib", "$src/dxweb/lib", "$src/perl"],
+                map { "$src/$folder/$_" } @scripts);
+            for my $file ((map { "$src/$folder/$_" } @scripts), @$local) {
+                system(@identity, '/usr/bin/test', '-r', $file) == 0
+                    or die "Application file not readable by $account:$group: $file\n";
+            }
+            my ($missing, $ok) = command_output(@as_service, '/usr/bin/perl', '-e',
+                'for my $m (@ARGV) { (my $f = "$m.pm") =~ s{::}{/}g; print "$m\n" unless grep { !ref && -r "$_/$f" } @INC }',
+                @$external);
+            die "Cannot check Perl modules as $account:$group\n" unless $ok;
+            die "Missing Perl modules for $account:$group ($c): " . join(', ', split /\n/, $missing) . "\n"
+                if length $missing;
+        }
+        if ($listener_scheme{$c} eq 'https') {
+            for my $file (unit_env($unit{$c}, 'DXWEB_TLS_CERT'), unit_env($unit{$c}, 'DXWEB_TLS_KEY')) {
+                die "Missing TLS file for $c\n" unless defined $file;
+                system(@identity,
+                    '/usr/bin/test', '-r', $file) == 0
+                    or die "TLS file not readable by $account:$group: $file\n";
+            }
+        }
+    }
+}
+
+if ($o{action} eq 'plan' || !$o{apply}) {
+    if ($> == 0) {
+        preflight_application(0);
+        print "PREFLIGHT OK: identities, module files and TLS access. Syntax is checked on apply.\n";
+    } else {
+        print "PREFLIGHT SKIPPED: run the plan as root to check dependencies and TLS access.\n";
+    }
+}
+
 my @changed;
 for my $t (@targets) {
     my ( $from, $dest, $override ) = @$t;
@@ -1174,42 +1492,7 @@ if ( $o{action} eq 'plan' || !$o{apply} ) {
 }
 die "Root required\n" unless $> == 0;
 
-# Preflight the actual application as the service account, not just its launcher.
-# setpriv --init-groups applies the service primary and supplementary groups.
-# runuser -g alone would silently drop supplementary groups such as spider.
-my %expected_version;
-for my $c (@components) {
-    my $folder = $c eq 'dxweb' ? 'dxweb' : 'dxweb-admin';
-    my @scripts = $c eq 'dxweb' ? qw(start.pl app.pl) : qw(admin.pl);
-    my ($account) = $unit{$c} =~ /^User=([a-z_][a-z0-9_-]*)$/m;
-    my ($group) = $unit{$c} =~ /^Group=([a-z_][a-z0-9_-]*)$/m;
-    my @account_info = defined($account) ? getpwnam($account) : ();
-    my @group_info = defined($group) ? getgrnam($group) : ();
-    die "Invalid service identity for $c\n" unless @account_info && @group_info;
-    my @identity = ('/usr/bin/setpriv', "--reuid=$account_info[2]", "--regid=$group_info[2]", '--init-groups', '--');
-    $expected_version{$c} = release_version("$src/$folder/VERSION");
-    system(@identity, '/usr/bin/test', '-r', "$src/$folder/VERSION") == 0
-        or die "Version file not readable by $account:$group: $folder/VERSION\n";
-    push @scripts, 'config.pl' if $c eq 'admin' && -f "$src/$folder/config.pl";
-    my @env = map { /^Environment=([A-Za-z_][A-Za-z_0-9]*=[^\s"']*)$/ ? $1 : () }
-        split /\n/, $unit{$c};
-    for my $script (@scripts) {
-        system(@identity,
-            '/usr/bin/env', '-i', 'PATH=/usr/bin:/bin', "HOME=$account_info[7]", "USER=$account",
-            "LOGNAME=$account", @env, '/usr/bin/perl', '-e',
-            'chdir shift or die "WorkingDirectory: $!\n"; exec @ARGV or die "exec: $!\n";',
-            "$src/$folder", '/usr/bin/perl', '-c', "$src/$folder/$script") == 0
-          or die "Perl source syntax/dependencies failed as $account:$group: $script\n";
-    }
-    if ($listener_scheme{$c} eq 'https') {
-        for my $file (unit_env($unit{$c}, 'DXWEB_TLS_CERT'), unit_env($unit{$c}, 'DXWEB_TLS_KEY')) {
-            die "Missing TLS file for $c\n" unless defined $file;
-            system(@identity,
-                '/usr/bin/test', '-r', $file) == 0
-                or die "TLS file not readable by $account:$group: $file\n";
-        }
-    }
-}
+preflight_application(1);
 if ($nginx) {
     system('nginx', '-t') == 0 or die "Existing Nginx configuration invalid; abort\n";
 }

@@ -1,3 +1,9 @@
+22Dec26======================================================================
+1. DXWeb installer v0.57: manage proxy trust according to the access mode,
+   detect conflicting overrides, improve dependency and TLS preflight
+   checks, preserve custom service settings and improve error reporting.
+2. Update the English and Spanish DXWeb installation manuals, remote proxy
+   documentation and README_DXWeb.
 21Dec26======================================================================
 1. Filters: the text of a filter is no longer evaluated as Perl code, also in
    show/dx and for filters stored on disk. A rule which cannot be read is not

@@ -24,6 +24,11 @@ With Nginx (configured through dxweb/dxweb-menu.pl):
   Browser -> Nginx :7380 -> DXWeb 127.0.0.1:7480 -> DXSpider :27754
   Browser -> Nginx :7381 -> Admin 127.0.0.1:7481 -> DXSpider :27754
 
+Remote Nginx is also supported as a manually configured deployment; the
+menu does not provision it. In that case the backends listen on an address
+reachable by the proxy, restricted to it. See section 4.3.1 of the
+installation manuals.
+
 The application listener ports must be changed when enabling Nginx; do not
 bind Nginx and an application to the same address and port. Use HTTPS for
 public authenticated or administrative access. Never expose backend ports
@@ -54,13 +59,23 @@ Normal installation and updates (as root on the DXSpider host):
 
 Select DXWeb, DXWeb Admin or both and review the plan before applying.
 The menu does not update Git application code.
+The plan modifies nothing. Run as root, it also checks as the service
+account (setpriv is required) that the application files, the Perl modules
+named by their sources and, for direct HTTPS, the certificate and key can be
+used; Apply additionally compiles the applications with perl -c before
+changing anything. The installer sets DXWEB_TRUST_LOOPBACK_PROXY for the
+access mode (0 direct, 1 local Nginx), stops on a systemd drop-in that
+contradicts it, never removes a drop-in and keeps local settings of an
+installed unit. DXWeb Admin units no longer get DXS_HOST. See the manuals,
+sections 3, 4 and 8.2.
 
 Turnstile is optional and configured in the same menu (option 4).
 Both web services use a shared root-owned configuration, normally
 root:spider, directory 0750 and file 0640. The services need read access,
 not ownership. On upgrading legacy permissions, select Repair configuration
-access (option 7) and restart the updated web processes. See the manuals
-for checks, existing identities and key rotation.
+access (option 7) and reload the updated web services that were active,
+using systemctl try-restart. See the manuals for checks, existing
+identities and key rotation.
 
 Browser access with Turnstile enabled must use an authorized hostname.
 For a lab widget authorizing localhost, use http://localhost:7380/ and
@@ -84,16 +99,19 @@ of the DXSpider service. However, their live DXSpider-backed functionality
 requires a running and reachable DXSpider IntMsg listener.
 
 A DXSpider source update does not automatically reload code in already
-running processes. If an update changes DXWeb or DXWeb Admin files, restart
-the corresponding web service(s) to load those changes. Changes to Perl
-modules loaded by DXSpider (such as perl/Web.pm) require a DXSpider restart;
-restarting only the web services will not load them.
+running processes. After an update, restart only the affected installed
+services that were active, using systemctl try-restart; stopped services
+remain stopped. Changes to DXWeb or DXWeb Admin files affect the
+corresponding web service(s). Changes to Perl modules loaded by DXSpider
+(such as perl/Web.pm) require a DXSpider restart; restarting only the web
+services will not load them.
 
-For a coordinated restart after a DXSpider update, when operationally
-acceptable and after arranging for the brief service interruption:
+For a coordinated reload after a DXSpider update, when operationally
+acceptable and after arranging for the brief service interruption (name
+only installed units):
 
-  systemctl restart dxspider.service
-  systemctl restart dxweb.service dxweb-admin.service
+  systemctl try-restart dxspider.service
+  systemctl try-restart dxweb.service dxweb-admin.service
 
 Check service status afterward:
 

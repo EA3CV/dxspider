@@ -1,7 +1,7 @@
 DXWEB AND DXWEB ADMIN - INSTALLATION, UPDATE AND RECOVERY
 ========================================================
 Operational manual in English.
-Revision: December 8, 2026 (installer v0.55, menu v0.12; remote proxy addendum).
+Revision: December 22, 2026 (installer v0.57, menu v0.12; remote proxy addendum).
 
 
 CONTENTS
@@ -58,7 +58,8 @@ DXWeb and DXWeb Admin are separate applications: they can be installed,
 configured and managed individually or together.
 Turnstile protects login in both applications and DXWeb public
 registration when enabled and correctly configured. Previously tested
-versions do not indicate the current versions.
+versions do not indicate the current versions; check them on the
+actual node.
 This protection does not replace passwords or SYSOP authorization.
 
 TWO manager-configured reference architectures are supplied for each application:
@@ -91,7 +92,9 @@ Installing the web applications is not the same as installing DXSpider.
   /spider/dxweb-admin/                     DXWeb Admin application
 
 The dxweb/install.pl installer copies a source tree to another
-destination; it is NOT the normal service configuration procedure.
+destination and preserves the previous one; it is NOT the normal
+procedure for managing services or updating the code integrated in
+/spider.
 The earlier diagram remains at
 /spider/dxweb/docs/DXWeb_Configuration_EN.png; check the ports before
 using it for a specific installation.
@@ -116,6 +119,8 @@ and group to be specified when appropriate. First check that they exist:
   getent group spider
 
 These are examples: do not assume every system uses sysop:spider.
+Do not change an existing identity without verifying access to the
+code and operational data.
 Do not recursively change permissions or ownership under /spider.
 
 2.1. INITIAL CHECKS AND BASIC CONCEPTS
@@ -129,7 +134,8 @@ If administering the server over SSH, open that session first.
   pwd -P
   git branch --show-current
   git status --short
-  command -v perl systemctl curl ss
+  command -v perl systemctl curl ss openssl
+  ls -l /usr/bin/setpriv
   systemctl is-active dxspider.service
   ss -lntp | grep -E ':(7380|7381|7480|7481|27754)\b'
 
@@ -142,6 +148,15 @@ procedure.
 For DXSpider requirements and Perl dependencies, see Guide_DXS_EN.
 A successful syntax check alone does not prove that all runtime
 dependencies are available.
+Installation requires /usr/bin/setpriv; HTTPS also requires openssl.
+The engine uses setpriv to check access as the service account. If
+setpriv is missing the plan, run as root, stops with "Required tool
+missing"; if the service identity cannot be assumed it stops with "Cannot
+switch to service identity". Nothing is modified in either case.
+Both web applications use Mojolicious signatures, so the DXSpider
+minimums in the guide do not guarantee that DXWeb will run. The
+recorded validation used Mojolicious 9.49 (appendix B); no DXWeb
+minimum has been established.
 Nginx mode requires a compatible, working Nginx installation;
 HTTPS requires existing certificates and keys. Nginx is not required
 for direct access.
@@ -209,6 +224,18 @@ and available.
 When run as root, the plan checks listening TCP sockets; installation
 repeats the check before modifying files.
 The managed service's own port may be reused.
+When run as root, the plan also checks, as the service account and without
+running the applications: that the identity can be assumed, that VERSION
+and the application sources are readable, that the Perl modules named by
+their "use" lines (those shipped in the tree and the installed ones) are
+found and, for direct HTTPS, that the certificate and key are readable.
+It prints PREFLIGHT OK. Without root it prints PREFLIGHT SKIPPED and
+these checks are not made. The plan never modifies files, permissions,
+configuration or services.
+The plan does not compile the applications, so it cannot detect syntax
+errors or a module version that is too old. Apply does: it runs
+perl -c on each application as the service account, with the unit's
+Environment= values, and stops before modifying anything if it fails.
 In direct mode, the selected port is configured in systemd; in Nginx
 mode, it is used as the public port and the internal ports 7480/7481
 remain on loopback.
@@ -234,6 +261,7 @@ or cancel and configure each application separately.
 The accepted values are explicitly passed to the plan and installation.
 The read-only --action defaults query uses the same engine logic as
 the plan.
+Turnstile requires a common read group (section 5).
 
 The engine first performs a dry run (plan). The menu applies changes
 only after explicit confirmation by the SYSOP.
@@ -264,6 +292,11 @@ and state.
 If a systemd drop-in overrides listening settings or service identity,
 it must be reconciled before using the installer; the installer does
 not silently remove it.
+Drop-ins are read in the order systemd applies them: for the same file
+name /etc takes precedence over /run and /run over /usr/lib, and the
+resulting files apply in file name order; a link to /dev/null masks a
+file. A drop-in that contradicts the trust of the new mode, or whose
+trust settings cannot be verified, stops the plan (see 8.2).
 
 
 4.1. FIRST DIRECT HTTP INSTALLATION
@@ -316,6 +349,14 @@ the certificate does not cover that identity.
 If the plan rejects a certificate, correct it before applying;
 do not bypass TLS.
 
+Current limitation (direct and Nginx HTTPS): the certificate and key
+must be regular files, not symbolic links. With direct HTTPS the
+service account must be able to read both; the plan checks this when
+run as root (a plan without root skips it).
+Recommendation: if your certificate tool publishes links, use copies
+at a stable path, keep the private key restricted and refresh the
+copies on renewal.
+
 4.3. NGINX HTTP OR HTTPS
 -----------------------
 The following menu procedure configures Nginx on the same host only.
@@ -330,7 +371,8 @@ Before installing:
   cp -a /etc/nginx/sites-enabled /root/dxweb-nginx-backup/
 
 Choose Nginx in the submenu and HTTP or HTTPS as appropriate.
-For HTTPS, provide a hostname, certificate and key.
+For HTTPS, provide a hostname, certificate and key (see the file
+limitation in 4.2).
 The engine uses /etc/nginx/sites-available/dxweb-installer.conf and its
 link in sites-enabled, and generates proxies to internal ports 7480
 and 7481.
@@ -393,6 +435,10 @@ If they were intentionally stopped, they will remain stopped as
 described in this manual.
 Check status and versions afterwards. Do not restart DXSpider unless
 the update also affects its loaded code.
+Current limitation: with remote proxy drop-ins (4.3.1) the manager
+rejects plan and install. In that deployment, after updating the code,
+restart only the affected installed services that were active, using
+systemctl try-restart (4.5); stopped services remain stopped.
 
 4.5. SERVICE LIFECYCLE AND UPDATES
 ---------------------------------
@@ -406,7 +452,9 @@ Web functions that exchange information with DXSpider require it to
 be available.
 
 Updating code files does not automatically reload running processes.
-After an update, restart the affected services:
+After an update, restart only the affected installed services that were
+active, using systemctl try-restart; stopped services remain stopped.
+Name only installed units:
   - DXSpider Perl modules loaded by cluster.pl: dxspider.service.
   - DXWeb code: dxweb.service.
   - DXWeb Admin code: dxweb-admin.service.
@@ -416,8 +464,8 @@ Example of a coordinated restart if a DXSpider update also modifies
 both web applications (this will temporarily interrupt DXSpider
 connections and web sessions):
 
-  systemctl restart dxspider.service
-  systemctl restart dxweb.service dxweb-admin.service
+  systemctl try-restart dxspider.service
+  systemctl try-restart dxweb.service dxweb-admin.service
   systemctl status dxspider.service dxweb.service dxweb-admin.service --no-pager
 
 If only web code changes, there is no need to restart DXSpider.
@@ -813,10 +861,16 @@ Do not roll back without inspecting the plan.
 
 Rollback restores configuration and service state; it does NOT change
 the Git revision of the code.
-If the first installation is rolled back, the units may be absent.
+If the first installation is rolled back, the units may be absent
+(LoadState=not-found, ActiveState=inactive).
 The engine creates a safety checkpoint and uses a bounded stop.
-Do not repeat rollback blindly.
-Do not delete databases, filters or certificates to recover.
+Do not repeat rollback blindly, and do not restore units manually
+without reviewing status and logs.
+Do not delete databases, filters, certificates or local configuration
+to recover.
+Turnstile is managed independently of the unit transactions; after
+recovering an identity, check option 2 and, if necessary, option 7 of
+the Turnstile menu.
 
 To locate the available transactions:
   ls -lt /var/backups/dxweb-installer/
@@ -848,17 +902,37 @@ applications continue to serve HTTP on loopback.
 Port 27754 is not a browser port.
 The default is 127.0.0.1:27754.
 An update preserves DXS_HOST and DXS_PORT from existing units.
+New DXWeb Admin units no longer receive DXS_HOST, because Admin always
+connects to 127.0.0.1. An existing Admin unit keeps its DXS_HOST line; if
+its value is not 127.0.0.1 the plan notes that Admin ignores it.
 
 8.2. CONFIGURATION VARIABLES AND PORTS
 --------------------------------------
 
 The following variables are set as Environment= in the systemd units.
-The manager generates them according to the selected mode.
-There is no need to edit them manually when using the installer.
+The manager generates the listener variables, including
+MOJO_REVERSE_PROXY, according to the selected mode; there is no need
+to edit those manually when using the installer.
+It also manages DXWEB_TRUST_LOOPBACK_PROXY: a new unit gets 0 in direct
+mode and 1 with local Nginx; when the mode changes it is set to the value
+of the new mode and the plan says so; with no change of mode the existing
+value is kept, including its absence (the application default is 1), and
+the plan warns if it differs from the recommended one.
+It never generates DXWEB_TRUSTED_PROXIES: an existing list is always
+kept, and the plan warns when the mode changes so that it is reviewed.
+The other Environment= lines of an installed unit, its other directives,
+comments and [Install] lines are kept as they are. The managed variables
+and the two trust variables must be in the simple form
+Environment=NAME=value, one per line, and User= and Group= in the form
+User=name; any other format (quotes, several variables on one line,
+escapes, an empty Environment=) stops the plan so that it can be
+reconciled, instead of being rewritten.
 
   Variable              Application      Function
   --------------------  ---------------  -----------------------------
-  DXS_HOST              Both             IntMsg listener host
+  DXS_HOST              DXWeb            IntMsg listener host (Admin
+                                         always uses 127.0.0.1; new
+                                         Admin units omit it)
   DXS_PORT              Both             IntMsg listener port
   HTTP_HOST             DXWeb            HTTP listening address
   HTTP_PORT             DXWeb            HTTP listening port
@@ -868,6 +942,7 @@ There is no need to edit them manually when using the installer.
   DXWEB_CLIENT_HOST     DXWeb Admin      Host for connection to DXWeb
   DXWEB_CLIENT_SCHEME   DXWeb Admin      DXWeb connection scheme
   DXWEB_SCHEME          Both             HTTP or HTTPS scheme
+  DXWEB_PUBLIC_HOST     Both             Public hostname, when given
   MOJO_REVERSE_PROXY    Both             Mojolicious proxy processing
   DXWEB_TRUSTED_PROXIES Both             Exact remote proxy IP list
   DXWEB_TRUST_LOOPBACK_PROXY Both        Loopback header trust (0/1)
@@ -920,14 +995,34 @@ addresses are configured only via DXWEB_TRUST_LOOPBACK_PROXY. Restart
 each configured web application after changing its environment. Do not
 enable forwarding-header trust for direct clients. See 4.3.1.
 
-For direct access, explicitly set all three variables in each service:
-  Environment=MOJO_REVERSE_PROXY=0
+Recommendation for direct access: all three variables should have the
+direct values above in each service. The manager writes
+MOJO_REVERSE_PROXY=0 and, in new units, DXWEB_TRUST_LOOPBACK_PROXY=0. An
+installation made earlier keeps the application default (1) until its
+mode changes; to set it without changing the mode, and to set the
+list, use "systemctl edit" for each installed service, then restart it:
+  [Service]
   Environment=DXWEB_TRUST_LOOPBACK_PROXY=0
   Environment=DXWEB_TRUSTED_PROXIES=
-An empty allowlist does not disable loopback trust by itself. When changing
-architecture, inspect existing systemd drop-ins and reconcile conflicting
-values. If present, the local 90-dxweb-direct-no-proxy.conf override must
-be removed or adapted before enabling a proxy. Preserve unrelated overrides.
+Current limitation: the manager rejects a drop-in containing
+MOJO_REVERSE_PROXY or listener settings, so do not put them in a
+drop-in on a manager-managed installation.
+An empty allowlist does not disable loopback trust by itself. Before
+changing mode, review these values: local Nginx requires loopback
+trust 1.
+Trust conflicts: a drop-in or an EnvironmentFile= that sets
+DXWEB_TRUST_LOOPBACK_PROXY to a value other than the one the new mode
+requires stops the plan, naming the file, when the unit is new, the mode
+changes or Nginx is selected; the same applies if its trust settings cannot
+be verified (EnvironmentFile= with wildcards or quotes, PassEnvironment=
+or UnsetEnvironment= naming the variable, an unreadable file). Where
+none of these applies and the mode is not changed, the plan only warns.
+The manager never edits or removes a drop-in: reconcile it yourself and
+plan again. If present, the local 90-dxweb-direct-no-proxy.conf override
+must be removed or adapted before enabling a proxy; if it contains
+MOJO_REVERSE_PROXY, the manager also rejects it in direct mode. Preserve
+unrelated overrides. A drop-in with DXWEB_TRUSTED_PROXIES is not a
+conflict: the list is kept and shown in a warning when the mode changes.
 
 DXWEB_TLS_CERT and DXWEB_TLS_KEY are only included when the
 applications serve HTTPS directly.
@@ -1042,6 +1137,10 @@ represent a new installation, with sysop:spider, /spider as the
 physical path and DXS_HOST=127.0.0.1, DXS_PORT=27754. If /spider is
 a symbolic link, the manager uses the resolved physical path; the
 examples require that path to be adjusted before manual installation.
+
+A real installation takes the identity of the installed services,
+which may differ from the examples (the distributed dxspider.service
+uses sysop:sysop).
 
 The examples are already included in /spider/dxweb/examples/.
 Check their values against the unit generator and local configuration

@@ -1,6 +1,6 @@
 DXWEB AND DXWEB ADMIN - TRUSTED REVERSE PROXIES
 =============================================
-Revision: 8 December 2026. Applies to code containing DXWEB_TRUSTED_PROXIES.
+Revision: 22 December 2026. Applies to code containing DXWEB_TRUSTED_PROXIES.
 Reference: INSTALL_DXWEB.en; see DXWeb_Proxy_Configuration_EN.png.
 
 1. SCOPE AND SECURITY
@@ -52,14 +52,46 @@ Example addresses (replace these documentation-only addresses):
   192.0.2.10 = Nginx source IP as seen by the application TCP socket.
   192.0.2.20 = private DXSpider host address reachable by Nginx.
 
-For direct access, explicitly set all three variables in each service:
-  Environment=MOJO_REVERSE_PROXY=0
+The manager writes MOJO_REVERSE_PROXY and DXWEB_TRUST_LOOPBACK_PROXY: a new
+unit gets 0 in direct mode and 1 with local Nginx, a change of mode sets the
+value of the new mode, and otherwise the existing value is kept (including
+its absence, which means the application default 1; the plan warns if it
+differs from the recommended one). It never generates DXWEB_TRUSTED_PROXIES:
+an existing list is always kept, and the plan warns when the mode changes so
+that it is reviewed.
+
+Recommendation for direct access: all three variables should have the
+direct values above in each service. An installation made earlier keeps the
+application default (1) until its mode changes. On a manager-managed
+installation, set the two trust variables with "systemctl edit" for each
+installed service, then restart it:
+  [Service]
   Environment=DXWEB_TRUST_LOOPBACK_PROXY=0
   Environment=DXWEB_TRUSTED_PROXIES=
-An empty allowlist does not disable loopback trust by itself. When changing
-architecture, inspect existing systemd drop-ins and reconcile conflicting
-values. If present, the local 90-dxweb-direct-no-proxy.conf override must
-be removed or adapted before enabling a proxy. Preserve unrelated overrides.
+
+Current limitation: the manager rejects a drop-in containing
+MOJO_REVERSE_PROXY or listener settings, so do not put them in a drop-in
+on a manager-managed installation.
+
+An empty allowlist does not disable loopback trust by itself. Before
+changing mode, review these values: local Nginx requires loopback trust 1.
+Drop-ins are read in the order systemd applies them (for the same file name
+/etc over /run over /usr/lib, then file name order; a link to /dev/null
+masks a file). A drop-in or EnvironmentFile= that sets
+DXWEB_TRUST_LOOPBACK_PROXY to a value other than the one the new mode
+requires stops the plan, naming the file, when the unit is new, the mode
+changes or Nginx is selected; so does trust that cannot be verified
+(EnvironmentFile= with wildcards or quotes, PassEnvironment= or
+UnsetEnvironment= naming the variable, an unreadable file). The manager
+never edits or removes a drop-in: reconcile it and plan again. A drop-in
+with DXWEB_TRUSTED_PROXIES is not a conflict; the list is kept. If present,
+the local 90-dxweb-direct-no-proxy.conf override must be removed or adapted
+before enabling a proxy; if it contains MOJO_REVERSE_PROXY, the manager also
+rejects it in direct mode. Preserve unrelated overrides; the manager keeps
+the other Environment= lines, directives, comments and [Install] lines of an
+installed unit, and stops on an Environment= format it cannot read
+(quotes, several variables on one line, escapes, an empty Environment=) for
+the managed or trust variables.
 
 3. REMOTE NGINX: MANUAL CONFIGURATION
 ------------------------------------
@@ -68,8 +100,12 @@ an explicitly managed deployment; the manager does not provision the
 remote machine, firewall, TLS certificates, or custom listener overrides.
 Use existing installed services (direct mode as a starting point), preserve
 their actual service identities, and back up existing configuration.
-If listener overrides are present, the manager may reject later changes;
-reconcile them manually first. Do not remove an unrelated Nginx site.
+Current limitation: with the remote proxy drop-ins below, the manager
+rejects plan and install. In this deployment, after updating the code,
+restart only the affected installed services that were active, using
+systemctl try-restart (name only installed units); stopped services remain
+stopped. To return to a manager-managed mode, reconcile those drop-ins
+manually first. Do not remove an unrelated Nginx site.
 
 On the DXSpider host, create or merge systemd drop-ins using the examples:
   /spider/dxweb/examples/dxweb.service.remote-proxy.conf.example
