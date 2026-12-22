@@ -21,7 +21,7 @@ use vars qw($root $is_win $systime $lockfn @inqueue $starttime $lockfn @outstand
 			$clusterport $mycall $decease $routeroot $me $reqreg $bumpexisting
 			$allowdxby $dbh $dsn $dbuser $dbpass $do_xml $systime_days $systime_daystart
 			$can_encode $maxconnect_user $maxconnect_node $idle_interval $log_flush_interval
-			$broadcast_debug $yes $no $user_interval
+			$broadcast_debug $yes $no $user_interval $debug_show_passwords
 		   );
 
 #$lang = 'en';					# default language
@@ -237,6 +237,7 @@ $starttime = 0;                 # the starting time of the cluster
 @listeners = ();				# list of listeners
 $reqreg = 0;					# 1 = registration required, 2 = deregister people
 $bumpexisting = 1 unless defined $bumpexisting;	# 1 = allow new connection to disconnect old, 0 - don't allow it
+$debug_show_passwords = 0 unless defined $debug_show_passwords;	# 1 = chan debug shows password input (local debug only, never rebroadcast)
 our $allowmultiple = 0;				# This is used in conjunction with $bumpexisting, in a rather weird way.
 our $min_reconnection_rate = 5*60;		# minimum value of seconds between connections per user to allow co-existing users
 our $max_ssid = 15;					# highest ssid to be searched for a spare one on multiple connections

@@ -550,6 +550,144 @@ sub _web_unknown_command_display
     return $name;
 }
 
+# Resolve a command word and its arguments to a command file exactly as run_cmd
+# runs it: alias first, then exact names, then abbreviations, local_cmd before cmd.
+# Returns ($cmd, $args, $path, $fcmd); $path and $fcmd are undefined if no command
+# matches. Shared by run_cmd and debug_input_text so the two cannot diverge.
+sub resolve_command
+{
+	my ($cmd, $args) = @_;
+	my ($path, $fcmd);
+	$args = "" unless defined $args;
+
+	my $acmd = CmdAlias::get_cmd($cmd);
+	if ($acmd) {
+		($cmd, $args) = split /\s+/, "$acmd $args", 2;
+		$args = "" unless defined $args;
+		dbg("cmd: aliased $cmd") if isdbg('command');
+	}
+
+	# first expand out the entry to a command
+	# Exact command names take precedence over abbreviations in either tree.
+	($path, $fcmd) = search_exact($main::localcmd, $cmd, "pl");
+	($path, $fcmd) = search_exact($main::cmd, $cmd, "pl") unless $path && $fcmd;
+	($path, $fcmd) = search($main::localcmd, $cmd, "pl") unless $path && $fcmd;
+	($path, $fcmd) = search($main::cmd, $cmd, "pl") unless $path && $fcmd;
+	return ($cmd, $args, $path, $fcmd);
+}
+
+# Commands whose arguments are passwords (resolved name, not the typed word).
+sub is_sensitive_command
+{
+	my $fcmd = shift;
+	return defined($fcmd) && $fcmd =~ m{\A(?:set|unset)/(?:password|passphrase)\z}i ? 1 : 0;
+}
+
+# Commands that open a password dialogue (sysop, and set/password without a
+# callsign): the next line the user sends is the password.
+sub starts_password_dialogue
+{
+	my ($fcmd, $args) = @_;
+	return 0 unless defined $fcmd;
+	return 1 if lc($fcmd) eq 'sysop';
+	return lc($fcmd) eq 'set/password' && (!defined $args || $args !~ /\S/) ? 1 : 0;
+}
+
+# Text of one typed command for the chan debug trace, and whether the commands that
+# follow it on the same line are "strict" (see below). A sensitive command keeps its
+# resolved name and, where its syntax identifies it unambiguously, the target callsign:
+# set/password and set/passphrase take "<callsign> <password>" (only a first word shaped
+# like a callsign is kept), unset/password and unset/passphrase take callsigns only (any
+# other word could be a mistyped password). Everything else is masked. A sensitive command
+# that run_cmd rejects for its length is masked like one that runs. Normal commands are
+# never hidden.
+# In strict mode (after a command that opens a password dialogue, or after a failed
+# resolution) only a command that run_cmd really runs stays visible: a word that is not a
+# recognised command, is not valid, is over the length limit or cannot be resolved could
+# be the password, so the whole segment is masked.
+sub _debug_command_text
+{
+	my ($seg, $strict) = @_;
+	my $s = $seg;
+	$s =~ s/^\s+//;
+	return ($seg, $strict) unless length $s;
+	my ($cmd, $args) = split /\s+/, $s, 2;
+	$args = "" unless defined $args;
+	$cmd =~ s|//+|/|g;
+
+	# run_cmd rejects a command word like this without resolving it
+	return ($strict ? ('********', 1) : ($seg, 0)) if $cmd =~ m|\.| || $cmd !~ m|^\w+(?:/\w+){0,2}(?:/\d+)?$|;
+	my $toolong = length $s > $maxcmdlth;			# rejected by run_cmd, but still resolved here
+
+	my @r;
+	my $ok = do { local $@; eval { @r = resolve_command($cmd, $args); 1 } };
+	isdbg('chan');				# resolution may have reset the debug label; restore it for the caller
+	return (($strict ? '********' : length($args) ? "$cmd ********" : $seg), 1) unless $ok;
+
+	my ($rcmd, $rargs, $path, $fcmd) = @r;
+	my $known = $path && defined $fcmd;
+	return ('********', 1) if $strict && (!$known || $toolong);
+
+	# a command rejected for its length does not run, so it opens no dialogue;
+	# strict mode, once entered, lasts to the end of the line
+	my $dialogue = $known && !$toolong ? starts_password_dialogue($fcmd, $rargs) : 0;
+	$dialogue ||= $strict ? 1 : 0;
+	return ($seg, $dialogue) unless $known && is_sensitive_command($fcmd);
+
+	my $name = lc $fcmd;
+	return ($name, $dialogue) unless $rargs =~ /\S/;
+	my @w = split ' ', $rargs;
+	if ($name =~ m{\Aunset/}) {
+		my @t;
+		for my $w (@w) {
+			my $t = is_callsign(uc $w) ? $w : '********';
+			push @t, $t unless $t eq '********' && @t && $t[-1] eq '********';
+		}
+		return ("$name @t", $dialogue);
+	}
+	return ("$name ********", $dialogue) unless is_callsign(uc $w[0]);
+	return (@w > 1 ? "$name $w[0] ********" : "$name $w[0]", $dialogue);
+}
+
+# Text of an input line for the chan debug trace (user channels, password display
+# off): password dialogue lines are fully masked, and so are the arguments of
+# sensitive commands. Normal commands stay readable. Which lines can run commands
+# follows normal(): talk and chat run one only after "cmd"; every other state is
+# resolved, so a command typed while paging, or in a stored-function state, that
+# resolves to a sensitive command is masked as well.
+sub debug_input_text
+{
+	my ($self, $line) = @_;
+	my $state = $self->{state} // '';
+	return '********' if $state =~ /\A(?:passwd[12]?|sysop)\z/;
+
+	if ($state eq 'talk' || $state eq 'chat') {
+		my $c = $line;
+		$c =~ s/^\s+//;
+		$c =~ s|^/||;
+		return $line unless $c =~ /^(cmd\s+)(.*)$/s;
+		my ($head, $body) = ($1, $2);
+		my ($text) = _debug_command_text($body, 0);
+		return $head . $text;
+	}
+
+	# Several commands may share a line, separated by a literal \n (see normal), and
+	# normal() runs all of them. Once a command opens a password dialogue (or its
+	# resolution failed) the rest of the line is strict: a command that is really run
+	# stays visible, anything else could be the password and is masked.
+	my ($n, $strict, @out) = (0, 0);
+	for my $part (split /(\s*\\n\s*)/, $line) {
+		if ($n++ % 2) {
+			push @out, $part;			# the separator
+		} else {
+			my ($text, $next) = _debug_command_text($part, $strict);
+			$strict = $next;
+			push @out, $text;
+		}
+	}
+	return join '', @out;
+}
+
 sub run_cmd
 {
 	my $self = shift;
@@ -587,20 +725,8 @@ sub run_cmd
 			
 		dbg("cmd: '$cmd'") if isdbg('command');
 
-		my $acmd = CmdAlias::get_cmd($cmd);
-		if ($acmd) {
-			($cmd, $args) = split /\s+/, "$acmd $args", 2;
-			$args = "" unless defined $args;
-			dbg("cmd: aliased $cmd") if isdbg('command');
-		}
-
-		# first expand out the entry to a command
-		# Exact command names take precedence over abbreviations in either tree.
-		($path, $fcmd) = search_exact($main::localcmd, $cmd, "pl");
-		($path, $fcmd) = search_exact($main::cmd, $cmd, "pl") unless $path && $fcmd;
-		($path, $fcmd) = search($main::localcmd, $cmd, "pl") unless $path && $fcmd;
-		($path, $fcmd) = search($main::cmd, $cmd, "pl") unless $path && $fcmd;
-		my $sensitive_cmd = defined($fcmd) && $fcmd =~ m{\A(?:set|unset)/(?:password|passphrase)\z}i;
+		($cmd, $args, $path, $fcmd) = resolve_command($cmd, $args);
+		my $sensitive_cmd = is_sensitive_command($fcmd);
         if ($self->{_web_command_capture} && !$self->{_web_command_display_set}++) {
             $self->{_web_command_display} = $path && defined($fcmd)
                 ? ($sensitive_cmd ? "$fcmd [REDACTED]" : $cmdline) : _web_unknown_command_display($cmdline);

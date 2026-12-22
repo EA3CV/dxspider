@@ -794,9 +794,12 @@ sub broadcast_list
 	}
 }
 
-# Input may contain a password before command or JSON decoding.  Preserve
-# direction, identity and length in chan/web, without copying the input text.
-# Node protocol diagnostics and Msg.pm's explicitly enabled raw are unchanged.
+# Input may contain a password before command or JSON decoding.  Web channels
+# keep direction, identity and length without the input text.  User channels show
+# normal commands and mask password dialogue lines and the arguments of password
+# commands (DXCommandmode::debug_input_text); $main::debug_show_passwords shows
+# them in the local debug only.  Node protocol diagnostics and Msg.pm's
+# explicitly enabled raw are unchanged.
 sub _debug_output_text
 {
     my ($self, $sort, $line) = @_;
@@ -815,8 +818,13 @@ sub _debug_input_text
     my ($self, $sort, $line) = @_;
     return $line unless $sort eq 'I' || $sort eq 'G';
     return '[REDACTED input length=' . length($line) . ']'
-        if ($self->{call} || '') =~ /^#WEB-\d+$/ || $self->is_user;
-    return $line;
+        if ($self->{call} || '') =~ /^#WEB-\d+$/;
+    return $line unless $self->is_user;
+    # $main::debug_show_passwords shows password input in the local debug only:
+    # never while debug lines are rebroadcast (senddbg), i.e. a callback is installed.
+    return $line if $main::debug_show_passwords && !$DXDebug::callback;
+    return defined &DXCommandmode::debug_input_text
+        ? DXCommandmode::debug_input_text($self, $line) : '********';
 }
 
 sub process_one

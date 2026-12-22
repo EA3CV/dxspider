@@ -9,6 +9,10 @@
    Permitted replacement of an operational session does not count its
    forced disconnection as a completed TML session. Existing penalties
    and normal connection controls remain in force.
+4. Restore normal user command visibility in chan debugging. Mask passwords
+   and sensitive command arguments by default. Add $main::debug_show_passwords
+   (default 0), configurable at runtime by the sysop. Setting it to 1 enables
+   password visibility in local debug only when debug rebroadcast is inactive.
 21Dec26======================================================================
 1. Filters: the text of a filter is no longer evaluated as Perl code, also in
    show/dx and for filters stored on disk. A rule which cannot be read is not
