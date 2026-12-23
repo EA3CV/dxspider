@@ -312,7 +312,7 @@ sub start
 	$host ||= $host if is_ipaddr($host);
 	$host ||= "unknown";
 	$self->{hostname} = $host if is_ipaddr($host);
-	Log('DXProt', "$call connected from $host");
+	Log('DXProt', "$call connected from $host transport=" . ($line || "unknown"));
 
 	# remember type of connection
 	$self->{consort} = $line;
@@ -1473,7 +1473,7 @@ sub disconnect
 	$self->tell_login('logoutn');
 	DXHealth::connection_down($self, 'node');
 
-	Log('DXProt', $call . " Disconnected");
+	Log('DXProt', $call . " Disconnected transport=" . ($self->{consort} || "unknown"));
 
 	$self->SUPER::disconnect;
 

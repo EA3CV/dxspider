@@ -38,6 +38,7 @@ if ($call) {
 	}
 } else {
 	if ($self->conn->{csort} eq 'telnet' ||
+	    $self->conn->{csort} eq 'ssh' ||
 	    $self->conn->{csort} eq 'local') {
 		$self->conn->{decho} = $self->conn->{echo};
 		$self->conn->{echo} = 0;

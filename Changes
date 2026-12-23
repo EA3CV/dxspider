@@ -1,3 +1,14 @@
+23Dec26======================================================================
+1. Add experimental, optional SSH transport for users and node links via
+   a libssh gateway managed by DXSpider. Existing Telnet listeners,
+   admission and PC protocol processing remain unchanged. SSH requires
+   a DXSpider password; outbound links verify the remote host key.
+   Configure SSH in local/Listeners.pm and restart DXSpider to enable it.
+   The gateway runs under the non-root DXSpider user and keeps its host
+   keys and runtime sockets under local_data/ssh. Include the connection
+   transport in user and node login/logout logs. See README_DXSSH.en
+   and README_DXSSH.es for configuration, dependencies and use.
+   Experimental: initially available for testing in the ea3cv branch.
 22Dec26======================================================================
 1. DXWeb installer v0.57: manage proxy trust according to the access mode,
    detect conflicting overrides, improve dependency and TLS preflight

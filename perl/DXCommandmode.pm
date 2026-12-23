@@ -148,7 +148,7 @@ sub start
 	$self->{width} = 80 unless $self->{width} && $self->{width} > 80;
 	$self->{consort} = $line;	# save the connection type
 
-	LogDbg('DXCommand', "$self->{dcall} connected from $self->{hostname} cols $self->{width}" . ($self->{enhanced}?" enhanced":''));
+	LogDbg('DXCommand', "$self->{dcall} connected from $self->{hostname} cols $self->{width}" . ($self->{enhanced}?" enhanced":'') . " transport=" . ($self->{consort} || "unknown"));
 
 	# set some necessary flags on the user if they are connecting
 	$self->{beep} = $user->wantbeep;
@@ -763,6 +763,10 @@ sub run_cmd
                }
 
                 unless ($dxc_handled) {
+                    # Scope the resolved native command to this handler only.
+                    local $self->{_native_voluntary_close} =
+                        $fcmd eq 'bye' && $path eq $main::cmd &&
+                        !$self->inscript && !$self->remotecmd;
                     eval { @ans = &{"${package}::handle"}($self, $args) };
                 }
 #				eval { @ans = &{"${package}::handle"}($self, $args) };
@@ -899,8 +903,13 @@ sub disconnect
 	DXHealth::connection_down($self, 'user');
 	$self->tell_buddies('logoutb');
 
-	LogDbg('DXCommand', "$self->{dcall} disconnected");
+	LogDbg('DXCommand', "$self->{dcall} disconnected transport=" . ($self->{consort} || "unknown"));
 
+	# Optional transport notification, after native logout processing.
+	if ($self->{_native_voluntary_close} && $self->is_user &&
+	    $self->{conn} && $self->{conn}->can('mark_voluntary_close')) {
+		$self->{conn}->mark_voluntary_close;
+	}
 	$self->SUPER::disconnect;
 }
 

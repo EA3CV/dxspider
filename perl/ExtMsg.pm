@@ -326,6 +326,19 @@ sub _docmd
 		$conn->_dotimeout($1) if $cmd =~ /^\s*t\w*\s+(\d+)/i;
 		$conn->_dolineend($1) if $cmd =~ /^\s*[Ll]\w*\s+\'((?:\\[rn])+)\'/i;
 		if ($cmd =~ /^\s*co\w*\s+(\w+)\s+(.*)$/i) {
+			if (lc($1) eq 'ssh') {
+				my $args = $2;
+				my $ok = eval {
+					require DXSSH::Spider;
+					DXSSH::Spider::outgoing($conn, $args);
+				};
+				unless ($ok) {
+					dbg("DXSSH outgoing setup rejected");
+					delete $conn->{cmd};
+					$conn->disconnect;
+				}
+				return;
+			}
 			unless ($conn->_doconnect($1, $2)) {
 				$conn->disconnect;
 				@{$conn->{cmd}} = [];    # empty any further commands

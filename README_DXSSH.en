@@ -1,0 +1,120 @@
+DXSpider — SSH transport: installation, configuration and use
+==============================================================================
+23 Dec 2026 — ea3cv — experimental
+
+SSH is optional. Existing Telnet users and node links continue to operate
+without changes; both transports can be enabled on different TCP ports.
+This feature is experimental. Use it initially on test nodes and report
+problems. The independent review and long-duration real-network testing
+are still pending.
+
+Requirements: Linux, the usual non-root DXSpider service user,
+Mojolicious, libssh >= 0.10.6 (libssh.so.4) and FFI::Platypus >= 2.00.
+No OpenSSH server or separate systemd service for DXSSH is required.
+Do not change the existing DXSpider user, group or directory ownership.
+
+On Debian/Ubuntu, if needed, install the available distribution packages
+as a user with sudo privileges:
+
+   sudo apt install libssh-4 libffi-platypus-perl
+
+Mojolicious must already be installed for DXSpider. Check dependencies
+with the same Perl interpreter used to run the node:
+
+   cd /spider
+   perl perl/DXSSH/gateway.pl --check
+
+If this check fails, leave SSH disabled. Package names and versions may
+vary by distribution. Verify the actual installed library and interpreter.
+Review the service's open-file limit for expected concurrent connections;
+SSH uses additional file descriptors. No new established-session limit
+is configured by DXSSH. Descriptor exhaustion and extreme output bursts
+are still under evaluation.
+
+As the DXSpider user, back up your existing configuration and edit
+/spider/local/Listeners.pm. Keep all existing listener entries, including
+the original Telnet port. Add one SSH entry. Example for IPv4:
+
+   @listen = (
+       ["0.0.0.0", 7300],          # Telnet IPv4
+       ["0.0.0.0", 7322, "SSH"],   # SSH IPv4
+   );
+
+Alternatively, for IPv6 and IPv4 on systems supporting dual-stack binds:
+
+   @listen = (
+       ["::", 7300],               # Telnet IPv4 and IPv6
+       ["::", 7322, "SSH"],        # SSH IPv4 and IPv6
+   );
+
+Use your actual Telnet port (7300 is only an example). Do not enable both
+wildcard address families for the same port if they conflict. To restrict
+testing to the local host, use 127.0.0.1 or ::1 for the SSH listener.
+Port 7322 is an example, not a required port. Review firewall rules.
+Do not expose the experimental listener to untrusted networks.
+
+Check syntax and restart DXSpider using its usual startup/shutdown method:
+
+   perl -c /spider/local/Listeners.pm
+   sudo systemctl restart dxspider    # only if this is your service unit
+   ss -ltn | grep -E ':7300|:7322'
+
+For a manually started node, stop it normally, then restart it as its
+usual non-root user (from /spider/perl, ./cluster.pl). Do not start a
+second copy. The restart is required to activate or remove listeners.
+DXSpider starts and stops the SSH gateway automatically. On first
+successful startup it creates /spider/local_data/ssh, its persistent
+ED25519 host key pair and known_hosts. It does not create Linux users.
+Keep the directory private and never share the private key.
+
+To test a user connection, use the existing DXSpider callsign and password:
+
+   ssh -p 7322 CALLSIGN@HOST
+   ssh -T -p 7322 CALLSIGN@HOST       # no terminal request
+
+Verify the server's fingerprint before accepting its identity. On the
+server, the sysop can obtain the fingerprint using:
+
+   ssh-keygen -lf /spider/local_data/ssh/ssh_host_ed25519_key.pub
+
+SSH requires a DXSpider password; SSH public keys are used for server
+identity, not password-free user authentication. No operating-system
+shell, exec, SFTP or forwarding is provided. Normal cluster commands,
+including bye, quit and exit, work as usual. Telnet remains available.
+
+For an outgoing SSH node link, both endpoints must support the relevant
+DXSpider node protocol and the remote endpoint must provide SSH. Configure
+the remote node's existing DXUser record and password as usual. Enable
+an SSH listener on the local node as above, even for outbound SSH links.
+Obtain the remote server public host key through a trusted channel and
+verify the fingerprint. In /spider/local_data/ssh/known_hosts, enter
+the verified key using the actual destination host and port, for example:
+
+   [remote.example.net]:7322 ssh-ed25519 VERIFIED_PUBLIC_KEY_BLOB
+
+Substitute the genuine public key data, not this placeholder. Never copy
+the remote private key. Use the same host spelling in the connect script.
+Do not disable host verification. Prefer IP literals during experimental
+testing; DNS latency and scoped IPv6 addresses are still under review.
+
+In /spider/connect/<remote-node>, using the normal filename convention:
+
+   timeout 30
+   connect ssh remote.example.net 7322
+   'login:' 'LOCAL-NODE-CALL'
+   'password:' 'REMOTE-DXUSER-PASSWORD'
+   client REMOTE-NODE-CALL ssh
+
+Replace all placeholders with the actual node callsigns, host and remote
+DXUser password. The login identifies the LOCAL node to the REMOTE node.
+Keep the connect script private. Do not copy real credentials into logs
+or documentation. The peer must have the proper DXUser node type.
+Use the normal CONNECT command to establish the link, and LINKS or
+STAT/CHANNEL to check it. Existing Telnet connect scripts remain valid.
+
+If needed, disconnect the SSH link, restore its previous Telnet connect
+script, comment out only the SSH entry in local/Listeners.pm and restart
+DXSpider. Existing Telnet ports remain unchanged. Preserve host keys for
+future use. Review the debug log for DXSSH messages and connection logs
+for transport=ssh or transport=telnet. Failure of an SSH dependency or
+listener should leave Telnet available; report unexpected behaviour.

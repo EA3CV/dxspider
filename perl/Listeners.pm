@@ -13,13 +13,15 @@ package main;
 use vars qw(@listen);
 
 @listen = (
-# remove the '#' character from the next line to enable the listener!
-  #		   ["0.0.0.0", 7300],     # IPV4 only
+# remove the '#' character to enable the listener!
+  #                ["0.0.0.0", 7300],          # Telnet IPV4 only
+  #                ["0.0.0.0", 7322, "SSH"],   # SSH IPV4 only
 # ^
 # |
-# 		   
+#
 # OR (IF you listen on IPV6 as well) This one!!!!!
-  #		   ["::", 7300],     # IPV4 and IPV6
+  #                ["::", 7300],              # Telnet IPV4 and IPV6
+  #                ["::", 7322, "SSH"],       # SSH IPV4 and IPV6
 # ^
 # |
 # This one!!!!!

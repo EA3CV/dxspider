@@ -238,6 +238,7 @@ $starttime = 0;                 # the starting time of the cluster
 $reqreg = 0;					# 1 = registration required, 2 = deregister people
 $bumpexisting = 1 unless defined $bumpexisting;	# 1 = allow new connection to disconnect old, 0 - don't allow it
 $debug_show_passwords = 0 unless defined $debug_show_passwords;	# 1 = chan debug shows password input (local debug only, never rebroadcast)
+our $dxssh_manager;              # optional managed SSH listener
 our $allowmultiple = 0;				# This is used in conjunction with $bumpexisting, in a rather weird way.
 our $min_reconnection_rate = 5*60;		# minimum value of seconds between connections per user to allow co-existing users
 our $max_ssid = 15;					# highest ssid to be searched for a spare one on multiple connections
@@ -870,6 +871,7 @@ sub cease
 		# Write route cache
 	Route::write_cache() if $save_route_cache;
 	
+	$dxssh_manager->stop if $dxssh_manager;
 	# close all listeners
 	foreach my $l (@listeners) {
 		$l->close_server;
@@ -893,8 +895,10 @@ sub reap
 {
 	my $cpid;
 	while (($cpid = waitpid(-1, WNOHANG)) > 0) {
+		my $status = $?;
 		dbg("cpid: $cpid") if isdbg('reap');
 #		Msg->pid_gone($cpid);
+		$dxssh_manager->reaped($cpid, $status) if $dxssh_manager;
 		$zombies-- if $zombies > 0;
 	}
 	dbg("cpid: $cpid") if isdbg('reap');
@@ -1103,6 +1107,7 @@ sub setup_start
 	dbg("Internal port: $clusteraddr $clusterport using IntMsg");
 	foreach my $l (@main::listen) {
 		no strict 'refs';
+		next if ($l->[2] || '') eq 'SSH';
 		my $pkg = $l->[2] || 'ExtMsg';
 		my $login = $l->[3] || 'login';
 
@@ -1110,6 +1115,17 @@ sub setup_start
 		$conn->conns("Server $l->[0]/$l->[1] using ${pkg}::${login}");
 		dbg("External Port: $l->[0] $l->[1] using ${pkg}::${login}");
 		push @listeners, $conn;
+	}
+
+	# SSH is opt-in via Listeners.pm; no FFI loaded in the core.
+	my @ssh = grep { ($_->[2] || '') eq 'SSH' } @main::listen;
+	if (@ssh) {
+		eval {
+			require DXSSH::Manager;
+			$dxssh_manager = DXSSH::Manager->new($root, \@ssh);
+			$dxssh_manager->tick;
+		};
+		dbg("DXSSH disabled: $@") if $@;
 	}
 
 	dbg("AGW Listener") if $AGWMsg::enable;
@@ -1261,6 +1277,7 @@ sub per_sec
 	cease(0) if $ending; 
 
 	reap() if $zombies;
+	$dxssh_manager->tick if $dxssh_manager;
 	$systime = $timenow;
 	my $days = int ($systime / 86400);
 	if ($systime_days != $days) {
