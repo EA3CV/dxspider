@@ -9,6 +9,8 @@
    transport in user and node login/logout logs. See README_DXSSH.en
    and README_DXSSH.es for configuration, dependencies and use.
    Experimental: initially available for testing in the ea3cv branch.
+2. Document optional DXSSH dependencies for Debian/Ubuntu and the CPAN
+   alternative in README_DXSSH.en, README_DXSSH.es and UPGRADE.mojo.
 22Dec26======================================================================
 1. DXWeb installer v0.57: manage proxy trust according to the access mode,
    detect conflicting overrides, improve dependency and TLS preflight

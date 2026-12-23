@@ -13,13 +13,43 @@ Mojolicious, libssh >= 0.10.6 (libssh.so.4) and FFI::Platypus >= 2.00.
 No OpenSSH server or separate systemd service for DXSSH is required.
 Do not change the existing DXSpider user, group or directory ownership.
 
-On Debian/Ubuntu, if needed, install the available distribution packages
-as a user with sudo privileges:
+Installing SSH dependencies (choose one method)
 
-   sudo apt install libssh-4 libffi-platypus-perl
+A. Debian/Ubuntu packages (recommended with the system Perl):
 
-Mojolicious must already be installed for DXSpider. Check dependencies
-with the same Perl interpreter used to run the node:
+   sudo apt update
+   sudo apt install libssh-4 libffi-platypus-perl libmojolicious-perl
+
+Mojolicious is already a DXSpider dependency. If it is installed and
+working with the Perl used by the node, do not reinstall or replace it
+merely to enable SSH. Check package versions with apt-cache policy.
+Older releases may provide versions below the required minimum.
+
+B. CPAN alternative for Perl modules (including custom Perl/perlbrew):
+
+   sudo apt install libssh-4 build-essential pkg-config libffi-dev cpanminus
+   sudo cpanm FFI::Platypus
+   # sudo cpanm Mojolicious   # only if missing or an update is needed
+
+For the system Perl, use sudo cpanm as above. With perlbrew or another
+user-managed Perl, run cpanm without sudo in that Perl environment.
+Install Mojolicious via CPAN only if it is missing or needs an update.
+FFI::Platypus installs its CPAN dependencies automatically; Buffer and
+Memory are part of its distribution. libssh-4 must still be installed
+as a system library; CPAN does not replace it. libssh-dev is not required
+to run DXSSH. If the distribution has an older libssh than 0.10.6, use
+a supported distribution/package providing the required library; do not
+bypass the version check.
+
+Optional client tools for manual tests and fingerprint inspection:
+
+   sudo apt install openssh-client
+
+Do not install openssh-server just for DXSSH. Neither method is needed
+for a Telnet-only node with working existing DXSpider dependencies.
+
+Check dependencies with the same Perl interpreter and environment used
+to run the node:
 
    cd /spider
    perl perl/DXSSH/gateway.pl --check

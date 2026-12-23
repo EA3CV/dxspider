@@ -13,13 +13,43 @@ Mojolicious, libssh >= 0.10.6 (libssh.so.4) y FFI::Platypus >= 2.00.
 No necesita un servidor OpenSSH ni un servicio systemd independiente.
 No cambiar el usuario, grupo ni propietarios de la instalacion existente.
 
-En Debian/Ubuntu, si fuera necesario, instalar los paquetes de la
-distribucion con un usuario que disponga de sudo:
+Instalacion de dependencias SSH (elegir un metodo)
 
-   sudo apt install libssh-4 libffi-platypus-perl
+A. Paquetes Debian/Ubuntu (recomendado con el Perl del sistema):
 
-Mojolicious debe estar ya instalado para DXSpider. Comprobar dependencias
-con el mismo interprete Perl con el que se ejecuta el nodo:
+   sudo apt update
+   sudo apt install libssh-4 libffi-platypus-perl libmojolicious-perl
+
+Mojolicious ya es una dependencia de DXSpider. Si esta instalado y
+funciona con el Perl del nodo, no reinstalarlo ni sustituirlo solo por
+habilitar SSH. Comprobar versiones con apt-cache policy. Distribuciones
+antiguas pueden ofrecer versiones inferiores a las minimas requeridas.
+
+B. Alternativa CPAN para los modulos Perl (incluido Perl propio/perlbrew):
+
+   sudo apt install libssh-4 build-essential pkg-config libffi-dev cpanminus
+   sudo cpanm FFI::Platypus
+   # sudo cpanm Mojolicious   # solo si falta o requiere actualizacion
+
+Para el Perl del sistema usar sudo cpanm como arriba. Con perlbrew u otro
+Perl gestionado por el usuario, ejecutar cpanm sin sudo dentro de ese
+entorno Perl. Instalar Mojolicious desde CPAN solo si falta o requiere
+actualizacion. FFI::Platypus instala automaticamente sus dependencias
+CPAN; Buffer y Memory pertenecen a la misma distribucion. libssh-4
+sigue siendo una biblioteca del sistema: CPAN no la sustituye.
+libssh-dev no es necesario para ejecutar DXSSH. Si la distribucion
+ofrece libssh anterior a 0.10.6, utilizar una distribucion/paquete
+compatible; no desactivar la comprobacion de version.
+
+Herramientas cliente opcionales para pruebas y comprobacion de huellas:
+
+   sudo apt install openssh-client
+
+No instalar openssh-server para DXSSH. Ninguno de estos metodos es
+necesario para un nodo exclusivamente Telnet que ya funcione correctamente.
+
+Comprobar dependencias con el mismo interprete y entorno Perl con el
+que se ejecuta el nodo:
 
    cd /spider
    perl perl/DXSSH/gateway.pl --check

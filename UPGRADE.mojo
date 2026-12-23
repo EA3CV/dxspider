@@ -114,6 +114,46 @@ packages, that your Mojolicious is at least version
 7.26. Mojo::IOLoop::ForkCall is NOT LONGER IN USE! The current version
 at time of writing is 8.36.
 
+Optional SSH dependencies (ea3cv branch, build 968 or later)
+----------------------------------------------------------
+
+The experimental SSH transport is not enabled by default. These
+additional dependencies are NOT required for a working Telnet-only node
+and do not apply to a branch without DXSSH.
+
+For Debian/Ubuntu with the system Perl:
+
+    sudo apt update
+    sudo apt install libssh-4 libffi-platypus-perl libmojolicious-perl
+
+Alternatively, to install the Perl modules from CPAN:
+
+    sudo apt install libssh-4 build-essential pkg-config libffi-dev cpanminus
+    sudo cpanm FFI::Platypus
+    # sudo cpanm Mojolicious   # only if missing or an update is needed
+
+Use cpanm without sudo from the selected Perl environment if using
+perlbrew or another user-managed Perl. Mojolicious is an existing
+DXSpider dependency; do not replace a working installation just for SSH.
+The system library libssh.so.4 (libssh >= 0.10.6) remains required with
+either method; FFI::Platypus must be at least 2.00. CPAN is not a
+replacement for an unsupported system libssh.
+
+Optional for manual SSH client tests and checking host fingerprints:
+
+    sudo apt install openssh-client
+
+Use the same Perl interpreter/environment as DXSpider for the check:
+
+    cd /spider
+    perl perl/DXSSH/gateway.pl --check
+
+If the check fails, leave SSH disabled. To enable it, retain the
+existing Telnet entries and add an SSH entry to local/Listeners.pm,
+then restart DXSpider normally as its existing non-root service user.
+No separate OpenSSH server or DXSSH service is required. See the
+dedicated README_DXSSH.en and README_DXSSH.es for full instructions.
+
 Login as the sysop user.
 
 Edit your /spider/local/DXVars.pm so that the bottom of the file is
