@@ -1,6 +1,6 @@
 DXSpider — SSH transport: installation, configuration and use
 ==============================================================================
-23 Dec 2026 — ea3cv — experimental
+24 Dec 2026 — ea3cv — experimental
 
 SSH is optional. Existing Telnet users and node links continue to operate
 without changes; both transports can be enabled on different TCP ports.
@@ -12,6 +12,22 @@ Requirements: Linux, the usual non-root DXSpider service user,
 Mojolicious, libssh >= 0.10.6 (libssh.so.4) and FFI::Platypus >= 2.00.
 No OpenSSH server or separate systemd service for DXSSH is required.
 Do not change the existing DXSpider user, group or directory ownership.
+
+Diagram (a network with SSH and Telnet nodes and users, build 971 or later):
+docs/dxssh/DXSpider_SSH_Telnet_EN.png
+
+Directory permissions. DXSSH keeps its host keys and sockets in
+local_data/ssh (mode 0700, service user) and checks every directory above
+it. Nobody but root and the service user may own them and none may be
+writable by other users. Group write is accepted in the DXSpider root and
+in local_data for any group of the service, and in the directories above
+the DXSpider root (for example /home/user when /spider is a link to
+/home/user/spider) only if the directory belongs to the service user and
+its group is the primary group of the service or the group of the
+DXSpider root, which must itself be group writable. Directories owned by
+root with group write remain refused. If a directory is refused, the log
+shows its path, owner, group and mode. DXSSH never changes permissions;
+correct it yourself, for example: chmod g-w DIRECTORY
 
 Installing SSH dependencies (choose one method)
 
@@ -111,6 +127,14 @@ SSH requires a DXSpider password; SSH public keys are used for server
 identity, not password-free user authentication. No operating-system
 shell, exec, SFTP or forwarding is provided. Normal cluster commands,
 including bye, quit and exit, work as usual. Telnet remains available.
+
+An SSH session always runs under exactly the callsign that authenticated.
+It never receives a spare SSID (CALL-1, CALL-2...) through allowmultiple,
+even if allowmultiple is set; Telnet keeps its historic behaviour. If that
+callsign already has a session, bumpexisting decides as for any other
+transport: the new SSH session replaces the old one, or it is refused and
+the existing session is kept. A different SSID is used only if the user
+authenticates with that SSID.
 
 For an outgoing SSH node link, both endpoints must support the relevant
 DXSpider node protocol and the remote endpoint must provide SSH. Configure

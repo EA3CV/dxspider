@@ -11,7 +11,6 @@ return (1, $self->msg('e5')) if $self->priv < 1;
 my @out;
 my $count = 0;
 my @rows;
-my $width = 27;
 
 foreach my $call (sort keys %Msg::conns) {
 	my $r = $Msg::conns{$call};
@@ -30,13 +29,31 @@ foreach my $call (sort keys %Msg::conns) {
 	}
 	my $csort = $r->{csort} || '';
 	my $sort = $r->{sort} || '';
-	$width = length($addr) if $csort eq 'ssh' && length($addr) > $width;
-	push @rows, [$r->{cnum}, $c, $addr, $r->{state}, $csort, $sort, ref $r];
+	# Presentation only: the SSH connection class is shown like the other modules.
+	my $module = ref $r;
+	$module = 'DXSSH::Spider' if $module eq 'DXSSH::Spider::Conn';
+	push @rows, [$r->{cnum} // '', $c, $addr, $r->{state} // '', $csort, $sort, $module];
 
 	$count++;
 }
-push @out, sprintf("Cnum Call      %-*sState  Type   Dir.     Module", $width+2, "Address/Port");
-push @out, map { sprintf(" %3d %-9s %-*.*s %3s %7s %8s %-8s", $_->[0], $_->[1], $width, $width, @$_[2..6]) } @rows;
+# One width per column, taken from the header and every row, so that nothing is truncated
+# (IPv4, IPv6, ports, SSH states) and header and rows share the same positions.
+my @hdr = ('Cnum', 'Call', 'Address/Port', 'State', 'Type', 'Dir.', 'Module');
+my @w = (4, 9, 27, 0, 0, 0);
+for my $i (0 .. 5) {
+	$w[$i] = length $hdr[$i] if length $hdr[$i] > $w[$i];
+	for my $row (@rows) {
+		$w[$i] = length $row->[$i] if length $row->[$i] > $w[$i];
+	}
+}
+my $line = sub {
+	my $l = sprintf("%*s %-*s %-*s %-*s %-*s %-*s %s", $w[0], $_[0], $w[1], $_[1], $w[2], $_[2],
+	                $w[3], $_[3], $w[4], $_[4], $w[5], $_[5], $_[6]);
+	$l =~ s/\s+$//;
+	return $l;
+};
+push @out, $line->(@hdr);
+push @out, map { $line->(@$_) } @rows;
 push @out, "$count Connections ($Msg::noconns Allocated)";
 # Logical web users are excluded from physical connection counts.
 # Read the same snapshot as show/health web.

@@ -515,7 +515,8 @@ sub new_channel
 		my $newcall = $call;
 		my ($replace, $dup_reject, $replace_operational);
 		if ($dxchan) {
-			if (!$takeover && $allowmultiple && $user && $user->is_user) {
+			# SSH keeps the exact authenticated call: it never receives a spare SSID.
+			if (!$takeover && $allowmultiple && $user && $user->is_user && ($conn->{csort} || '') ne 'ssh') {
 				# determine whether we are a candidate, have we flip-flopped frequently enough?
 				my @lastconns;
 				@lastconns = @{$user->connlist} if $user->connlist;

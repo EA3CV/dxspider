@@ -282,8 +282,9 @@ sub _admit {
     my $effective=$c->{call}//$call;
     my $channel=DXChannel::get($effective);
     my $owned=$channel && $channel->{conn} && $channel->{conn}==$c;
+    # An interactive SSH session must run under exactly the authenticated call.
     unless($ok && $owned && $channel->{state} && !$channel->{disconnecting} &&
-           !$c->{ssh_rejected} && !$c->{disconnecting} && !$c->{disable_read}) {
+           ($dir ne 'A' || $effective eq $call) && !$c->{ssh_rejected} && !$c->{disconnecting} && !$c->{disable_read}) {
         delete $c->{disconnecting};
         if($previous && $previous!=$c && !$previous->{disconnecting}){
             my $old=DXChannel::get($call);

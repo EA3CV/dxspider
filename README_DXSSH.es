@@ -1,6 +1,6 @@
 DXSpider — Transporte SSH: instalación, configuración y uso
 ==============================================================================
-23 Dec 2026 — ea3cv — experimental
+24 Dec 2026 — ea3cv — experimental
 
 SSH es opcional. Los usuarios y enlaces Telnet existentes siguen
 funcionando sin cambios; ambos transportes pueden habilitarse en puertos
@@ -12,6 +12,23 @@ Requisitos: Linux, el usuario habitual de DXSpider sin privilegios root,
 Mojolicious, libssh >= 0.10.6 (libssh.so.4) y FFI::Platypus >= 2.00.
 No necesita un servidor OpenSSH ni un servicio systemd independiente.
 No cambiar el usuario, grupo ni propietarios de la instalacion existente.
+
+Diagrama (red con nodos y usuarios SSH y Telnet, build 971 o posterior):
+docs/dxssh/DXSpider_SSH_Telnet_ES.png
+
+Permisos de directorios. DXSSH guarda sus claves de servidor y sockets en
+local_data/ssh (modo 0700, usuario del servicio) y comprueba todos los
+directorios superiores. Solo root y el usuario del servicio pueden ser sus
+propietarios y ninguno puede ser escribible por otros usuarios. La
+escritura de grupo se acepta en la raiz de DXSpider y en local_data para
+cualquier grupo del servicio, y en los directorios por encima de la raiz
+de DXSpider (por ejemplo /home/usuario si /spider es un enlace a
+/home/usuario/spider) solo si pertenecen al usuario del servicio y su
+grupo es el grupo primario del servicio o el de la raiz de DXSpider, que
+debe tener a su vez escritura de grupo. Los directorios de root con
+escritura de grupo siguen rechazandose. Si se rechaza un directorio, el
+registro muestra su ruta, propietario, grupo y modo. DXSSH nunca cambia
+permisos; corregirlo manualmente, por ejemplo: chmod g-w DIRECTORIO
 
 Instalacion de dependencias SSH (elegir un metodo)
 
@@ -115,6 +132,14 @@ servidor, no permiten autenticar usuarios sin contrasena. No proporciona
 shell del sistema operativo, exec, SFTP ni reenvio de puertos. Los
 comandos habituales del cluster, incluido bye, quit y exit, funcionan
 como siempre. Telnet sigue disponible.
+
+Una sesion SSH funciona siempre con exactamente el indicativo con el que
+se autentico. Nunca recibe un SSID libre (CALL-1, CALL-2...) por
+allowmultiple, aunque este activado; Telnet conserva su comportamiento
+historico. Si ese indicativo ya tiene una sesion, bumpexisting decide como
+en cualquier otro transporte: la nueva sesion SSH sustituye a la anterior,
+o se rechaza y se conserva la existente. Solo se usa otro SSID si el
+usuario se autentica con ese SSID.
 
 Para un enlace saliente por SSH, ambos extremos deben soportar el
 protocolo de nodo correspondiente y el remoto debe ofrecer SSH.

@@ -1,3 +1,27 @@
+24Dec26======================================================================
+1. Fixes for show/connect and stat/user. show/connect: size
+   every column from the header and all rows so that headers, IPv4/IPv6
+   addresses with ports, states, types, directions and modules stay
+   aligned without truncating anything, and show DXSSH::Spider instead of
+   DXSSH::Spider::Conn in the Module column (display only; the internal
+   class is unchanged). stat/user: align Connection and Transport with the
+   other fields and classify every live session by the connection type the
+   node already records (the Type column of show/connect), for users and
+   nodes alike: Telnet/TCP, SSH/TCP, Local/TCP, Net/TCP and AX.25/-.
+   No change to connection handling, authentication, TML, PC protocol
+   processing or Telnet/SSH behaviour.
+2. DXSSH: private_dir() accepts group write in the directories above the
+   DXSpider root when they belong to the service user and their group is
+   the primary group of the service or the group of the root (a /spider
+   link to /home/user/spider). Other users, root-owned and foreign
+   directories remain refused. The refusal now names the directory, owner,
+   group and mode; DXSSH never changes permissions. Update the SSH guides.
+3. DXSSH: an SSH session keeps exactly the authenticated callsign. It no
+   longer receives a spare SSID (CALL-1, CALL-2...) through allowmultiple;
+   Telnet keeps its historic behaviour. bumpexisting decides whether a new
+   SSH session replaces an existing session of that callsign. Interactive
+   SSH admission is refused if the effective callsign differs from the
+   authenticated one. Update README_DXSSH.en and README_DXSSH.es.
 23Dec26======================================================================
 1. Add experimental, optional SSH transport for users and node links via
    a libssh gateway managed by DXSpider. Existing Telnet listeners,
