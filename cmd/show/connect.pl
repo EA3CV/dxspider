@@ -9,9 +9,9 @@
 my $self = shift;
 return (1, $self->msg('e5')) if $self->priv < 1;
 my @out;
-my $count;
-
-push @out, "Cnum Call      Address/Port              State  Type   Dir.     Module";
+my $count = 0;
+my @rows;
+my $width = 27;
 
 foreach my $call (sort keys %Msg::conns) {
 	my $r = $Msg::conns{$call};
@@ -25,18 +25,18 @@ foreach my $call (sort keys %Msg::conns) {
 		$addr = "AGW Port ($r->{agwport})" if exists $r->{agwport};
 		$addr = "BPQ Stream ($r->{bpqstream})" if exists $r->{bpqstream};
 
-		$addr ||= "$r->{peerhost}/$r->{peerport}";
+		$addr ||= ($r->{peerhost}//'') . '/' . ($r->{peerport}//'');
 		$addr ||= "Unknown";
 	}
 	my $csort = $r->{csort} || '';
 	my $sort = $r->{sort} || '';
-	push @out, 	sprintf(" %3d %-9s %-27.27s %3s %7s %8s %-8s", 
-						$r->{cnum}, $c, 
-						$addr, $r->{state}, 
-						$csort, $sort, ref $r);
+	$width = length($addr) if $csort eq 'ssh' && length($addr) > $width;
+	push @rows, [$r->{cnum}, $c, $addr, $r->{state}, $csort, $sort, ref $r];
 
 	$count++;
 }
+push @out, sprintf("Cnum Call      %-*sState  Type   Dir.     Module", $width+2, "Address/Port");
+push @out, map { sprintf(" %3d %-9s %-*.*s %3s %7s %8s %-8s", $_->[0], $_->[1], $width, $width, @$_[2..6]) } @rows;
 push @out, "$count Connections ($Msg::noconns Allocated)";
 # Logical web users are excluded from physical connection counts.
 # Read the same snapshot as show/health web.

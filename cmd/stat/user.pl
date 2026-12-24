@@ -37,6 +37,9 @@ foreach $call (@list) {
 			} elsif ($active->is_web) {
 				$connection = 'WebChannel';
 				$transport = $active->call;
+			} elsif ($active->{conn} && ($active->{conn}{csort}//'') eq 'ssh') {
+				$connection = 'SSH';
+				$transport = 'TCP';
 			} elsif ($active->is_user && $active->{conn}) {
 				$connection = 'Telnet';
 				$transport = 'TCP';

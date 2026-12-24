@@ -205,6 +205,22 @@ sub dd
 	return $value;
 }
 
+# Bounded diagnostic summaries: do not traverse live sockets, reactor
+# objects, command scripts, queues or DXUser credentials.
+sub _psummary {
+    my ($value, @keys) = @_;
+    return '' unless ref($value);
+    return ref($value) . ' (' . join(', ', map { "$_=$value->{$_}" }
+        grep { defined($value->{$_}) && !ref($value->{$_}) &&
+            $value->{$_} =~ /\A[A-Za-z0-9._:%\/-]{1,128}\z/ } @keys) . ')';
+}
+sub pconnsummary { _psummary($_[0], qw(call cnum csort sort state peerhost peerport sockhost sockport linesin linesout datain dataout)) }
+sub pusersummary { _psummary($_[0], qw(call sort priv registered lockout isolate)) }
+sub pqueuesummary {
+    my ($v)=@_;
+    return ref($v) eq 'ARRAY' ? scalar(@$v) . ' entries' : ($v ? 'Present' : 'Empty');
+}
+
 # format a prompt with its current value and return it with its privilege
 sub promptf
 {

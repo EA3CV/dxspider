@@ -4,6 +4,7 @@ use warnings;
 use Mojo::IOLoop;
 use Mojo::IOLoop::Server;
 use Mojo::IOLoop::Client;
+use Socket ();
 use Mojo::IOLoop::Stream;
 use Scalar::Util qw(weaken);
 use DXSSH::LibSSH;
@@ -73,9 +74,15 @@ sub _session {
 sub _incoming {
     my ($g,$h)=@_;
     my $peer=eval{$h->peerhost}; my $local=eval{$h->sockhost};
-    unless (valid_ip($peer) && valid_ip($local)) { close $h; return; }
+    my $peerport=eval{$h->peerport}; my $localport=eval{$h->sockport};
+    for my $r (\$peer,\$local) { $$r=~s/%[A-Za-z0-9_.-]{1,64}\z// if defined $$r && !ref $$r; }
+    unless (valid_ip($peer) && valid_ip($local) && valid_port($peerport) && valid_port($localport)) {
+        my $p=defined($peer) && $peer=~/\A[0-9A-Fa-f:.%A-Za-z_-]{1,80}\z/ ? $peer : '?';
+        warn "DXSSH rx: connection from $p rejected: unsupported peer or local address\n";
+        close $h; return;
+    }
     my $s=$g->_session('rx',$peer); unless($s) { close $h; return; }
-    $s->{local_ip}=$local; $s->{remote_handle}=$h;
+    $s->{local_ip}=$local; $s->{peerport}=$peerport; $s->{localport}=$localport; $s->{remote_handle}=$h;
     $s->_guard(sub {
         my $ssh=$s->{ssh}=L('ssh_new') or die;
         # libssh owns the accepted fd. The reactor uses an independent duplicate.
@@ -107,7 +114,7 @@ package DXSSH::Gateway::Session;
 use strict;
 use warnings;
 use Scalar::Util qw(weaken);
-use DXSSH::Wire qw(frame take_frame password_to_wire password_from_wire valid_ip valid_host valid_port socket_path LIMIT QUEUE_LIMIT shell_decode);
+use DXSSH::Wire qw(frame take_frame password_to_wire password_from_wire valid_ip valid_host valid_port private_file socket_path LIMIT QUEUE_LIMIT shell_decode);
 use constant { AGAIN=>-2, EOF=>-127, AUTH_AGAIN=>4, MAX_WORK=>8, CHUNK=>16384 };
 sub L { goto &DXSSH::Gateway::L; }
 sub _guard {
@@ -208,7 +215,10 @@ sub _tcp_connect {
         $w->_guard(sub{
             $w->{remote_handle}=$h;
             $w->{peer}=eval{$h->peerhost}; $w->{local_ip}=eval{$h->sockhost};
-            die unless valid_ip($w->{peer}) && valid_ip($w->{local_ip});
+            for my $k (qw(peer local_ip)) { $w->{$k}=~s/%[A-Za-z0-9_.-]{1,64}\z// if defined $w->{$k}; }
+            $w->{peerport}=eval{$h->peerport}; $w->{localport}=eval{$h->sockport};
+            die unless valid_ip($w->{peer}) && valid_ip($w->{local_ip}) &&
+                valid_port($w->{peerport}) && valid_port($w->{localport});
             my $ssh=$w->{ssh}=L('ssh_new') or die;
             # Since libssh 0.10, caller retains ownership of SSH_OPTIONS_FD.
             my $g=$w->{owner} or die;
@@ -218,12 +228,47 @@ sub _tcp_connect {
             $w->_watch_remote; $w->drive;
         },'client_setup_failed');
     });
-    $c->connect(address=>$s->{host},port=>$s->{port},timeout=>10);
+    my ($host,$port)=($s->{host},$s->{port});
+    (my $bare=$host)=~s/%[A-Za-z0-9_.-]{1,64}\z//;
+    return $c->connect(address=>$host,port=>$port,timeout=>10) if valid_ip($bare);
+    # Mojo::IOLoop::Client resolves without blocking only with Net::DNS::Native; otherwise getaddrinfo() would run
+    # inside the reactor and stall every SSH session. Resolve in a subprocess, and reject if that is not possible.
+    return $c->connect(address=>$host,port=>$port,timeout=>10) if eval { Mojo::IOLoop::Client->can_nnr };
+    my $sp=eval { Mojo::IOLoop->subprocess };
+    return $s->close('tcp_failed') unless $sp;
+    $s->{resolver}=$sp;
+    $s->{dns_timer}=Mojo::IOLoop->timer(10=>sub { $w->close('tcp_failed') if $w && $w->{resolver} });
+    my $ok=eval {
+        $sp->run(
+            sub {
+                return {err=>'cancelled'} unless $w && !$w->{closed};
+                my ($err,@r)=Socket::getaddrinfo($host,"$port",{socktype=>Socket::SOCK_STREAM(),protocol=>Socket::IPPROTO_TCP()});
+                return $err ? {err=>"$err"} : {res=>\@r};
+            },
+            sub {
+                my ($p,$e,$r)=@_;
+                return unless $w && !$w->{closed} && $w->{resolver};
+                delete $w->{resolver}; Mojo::IOLoop->remove(delete $w->{dns_timer}) if defined $w->{dns_timer};
+                return $w->close('tcp_failed') if $e || ref($r) ne 'HASH' || $r->{err} || ref($r->{res}) ne 'ARRAY' || !@{$r->{res}};
+                # The sockaddr bytes cross the subprocess pipe as JSON and come back flagged as UTF-8 text, which
+                # Mojo::IOLoop::Client cannot connect() with. Validate each entry and restore the bytes.
+                my @ai;
+                for my $e (@{$r->{res}}) {
+                    my $good=ref($e) eq 'HASH' && defined $e->{addr} && !ref($e->{addr}) && length($e->{addr}) &&
+                        !grep { !defined($e->{$_}) || $e->{$_}!~/\A[0-9]+\z/ } qw(family socktype protocol);
+                    my %c; if ($good) { %c=%$e; $good=utf8::downgrade($c{addr},1); }
+                    return $w->close('tcp_failed') unless $good;
+                    push @ai,\%c;
+                }
+                $c->connect(address=>$host,port=>$port,addr_info=>\@ai,timeout=>10);
+            });
+        1; };
+    $s->close('tcp_failed') unless $ok;
 }
 sub _backend_connect {
     my ($s,$user,$password)=@_; my $g=$s->{owner} or die;
     my $path=socket_path($g->{runtime},'in.sock',1);
-    my $payload=frame({v=>1,op=>'authenticate',terminal_control=>1,exit_control=>1,call=>$user,password=>password_to_wire($password),peer=>$s->{peer},local=>$s->{local_ip}});
+    my $payload=frame({v=>1,op=>'authenticate',terminal_control=>1,exit_control=>1,call=>$user,password=>password_to_wire($password),peer=>$s->{peer},local=>$s->{local_ip},peerport=>$s->{peerport},localport=>$s->{localport}});
     my $w=$s; weaken($w);
     $s->{local_client_id}=Mojo::IOLoop->client({path=>$path,timeout=>5}=>sub{
         my ($loop,$err,$stream)=@_;
@@ -344,11 +389,31 @@ sub _message {
     $s->_active if $activate;
     $s->close('authentication_attempts') if $s->{attempts}>=3;
 }
+# Trust on first use: accept only a previously unknown host, persist the
+# key before sending any password, and never replace a known key.
+# The single gateway event loop serializes these checks/updates.
+sub _verify_host_key {
+    my ($s)=@_; my $g=$s->{owner};
+    my $known=$g && $g->{known_hosts};
+    return 'host_key_store_error' unless $known && eval { private_file($known); -r $known };
+    my $state=L('ssh_session_is_known_server',$s->{ssh});
+    return undef if $state==1;  # SSH_KNOWN_HOSTS_OK
+    return 'host_key_changed' if $state==2;
+    return 'host_key_other' if $state==3;
+    # A missing store after startup, or a libssh error, is not first use.
+    return 'host_key_store_error' unless $state==0;  # UNKNOWN
+    return 'host_key_store_error' unless -w $known;
+    return 'host_key_store_error' unless L('ssh_session_update_known_hosts',$s->{ssh})==0;
+    return 'host_key_store_error' unless eval { private_file($known); -r $known } &&
+        L('ssh_session_is_known_server',$s->{ssh})==1;
+    warn "DXSSH learned first host key [$s->{host}]:$s->{port} (TOFU)\n";
+    return undef;
+}
 sub _tx_step {
     my ($s)=@_; my $ssh=$s->{ssh};
     if($s->{state} eq 'tx_kex') {
         my $rc=L('ssh_connect',$ssh); return if $rc==AGAIN; die if $rc!=0;
-        unless(L('ssh_session_is_known_server',$ssh)==1){ $s->close('host_key_not_trusted'); return; }
+        if (my $reason=$s->_verify_host_key) { $s->close($reason); return; }
         $s->{state}='tx_auth';
     }
     if($s->{state} eq 'tx_auth') {
@@ -365,7 +430,7 @@ sub _tx_step {
     }
     if($s->{state} eq 'tx_shell') {
         my $rc=L('ssh_channel_request_shell',$s->{channel}); return if $rc==AGAIN; die if $rc!=0;
-        $s->_local_write(frame({v=>1,op=>'connected',peer=>$s->{peer},local=>$s->{local_ip}}));
+        $s->_local_write(frame({v=>1,op=>'connected',peer=>$s->{peer},local=>$s->{local_ip},peerport=>$s->{peerport},localport=>$s->{localport}}));
         $s->_active;
     }
 }
@@ -465,6 +530,8 @@ sub close {
     my $g=$s->{owner};
     Mojo::IOLoop->remove(delete $s->{timer}) if defined $s->{timer};
     Mojo::IOLoop->remove(delete $s->{local_client_id}) if defined $s->{local_client_id};
+    Mojo::IOLoop->remove(delete $s->{dns_timer}) if defined $s->{dns_timer};
+    if (my $sp=delete $s->{resolver}) { my $pid=eval { $sp->pid }; kill 'KILL',$pid if $pid && $pid>1; }
     delete $s->{client}; delete $s->{password}; delete $s->{wire}; delete $s->{to_ssh};
     if(my $h=$s->{remote_handle}) { Mojo::IOLoop->singleton->reactor->remove($h) if $s->{watching}; }
     if(my $m=delete $s->{auth_message}){ L('ssh_message_free',$m); }

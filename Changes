@@ -11,6 +11,16 @@
    Experimental: initially available for testing in the ea3cv branch.
 2. Document optional DXSSH dependencies for Debian/Ubuntu and the CPAN
    alternative in README_DXSSH.en, README_DXSSH.es and UPGRADE.mojo.
+3. DXSSH: accept abbreviated login/password prompts and persist unknown
+   host keys on first use before authentication; reject changed keys.
+   Report SSH setup failures without credential traces, retain TCP ports
+   and identify SSH sessions in status commands. Summarize administrative
+   connection/user objects and hide stored passwords. Update SSH guides.
+4. DXSSH: resolve outgoing host names outside the gateway event loop (reject
+   instead of blocking if that is impossible), accept link-local IPv6 peers
+   with a zone identifier and log when the output queue limit closes a
+   session. Document file-descriptor sizing (ulimit -n, LimitNOFILE) and the
+   256 KiB output queue limit in the SSH guides.
 22Dec26======================================================================
 1. DXWeb installer v0.57: manage proxy trust according to the access mode,
    detect conflicting overrides, improve dependency and TLS preflight

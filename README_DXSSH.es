@@ -120,18 +120,47 @@ Para un enlace saliente por SSH, ambos extremos deben soportar el
 protocolo de nodo correspondiente y el remoto debe ofrecer SSH.
 Configurar el registro y contrasena DXUser del nodo remoto como siempre.
 Habilitar una escucha SSH en el nodo local como se indica arriba,
-tambien para enlaces SSH salientes. Obtener la clave publica del
-servidor remoto a traves de un canal confiable y comprobar la huella.
-En /spider/local_data/ssh/known_hosts, introducir la clave verificada
-con el host y puerto reales de destino, por ejemplo:
+tambien para enlaces SSH salientes. La primera conexion a un host
+desconocido guarda automaticamente su clave publica en
+/spider/local_data/ssh/known_hosts (confianza en el primer uso, TOFU).
+Equivale a responder afirmativamente al primer aviso de clave SSH.
+La clave debe quedar guardada y verificada antes de enviar la contrasena
+DXUser. Las conexiones posteriores deben coincidir con la clave guardada;
+una clave cambiada, otro tipo de clave inesperado o un error del almacen
+de confianza rechazan la conexion. Para reforzar la primera conexion,
+obtener la clave publica remota por un canal independiente y comprobar
+su huella antes de anadirla con el host y puerto reales, por ejemplo:
 
    [remote.example.net]:7322 ssh-ed25519 BLOB_DE_CLAVE_PUBLICA_VERIFICADA
 
 Sustituir por los datos de la clave publica real, no este marcador.
-Nunca copiar la clave privada remota. Usar el mismo host en el script
-de conexion. No desactivar la verificacion de identidad. Preferir IP
-literales durante las pruebas: la latencia DNS y las direcciones IPv6
-con zona siguen en revision.
+TOFU por si solo no protege la primera conexion de una suplantacion
+activa. Nunca copiar la clave privada remota. Usar el mismo host en el
+script. Ante un cambio legitimo de clave, verificar la nueva huella por
+un canal independiente antes de sustituir la entrada de ese host.
+Detener DXSpider antes de editar known_hosts y conservar las demas
+entradas. Los nombres de host se resuelven fuera del bucle del gateway
+(Net::DNS::Native si esta instalado, o un subproceso de Mojolicious limitado a
+10 segundos). Si ninguno esta disponible, la conexion se rechaza en lugar de
+bloquear el gateway; usar una IP literal. Se admiten direcciones IPv6 de enlace
+local con zona (fe80::1%eth0).
+
+Dimensionamiento de recursos. El gateway mantiene unos tres descriptores de
+fichero por sesion SSH establecida (el socket TCP, un duplicado de libssh y el
+flujo IPC hacia el nodo), mas algunos por cada negociacion pendiente. Como
+estimacion prudente, el limite blando habitual de 1024 permite unas 300 sesiones
+SSH simultaneas. Antes de atender a muchos usuarios SSH, subirlo para la cuenta
+que ejecuta DXSpider, por ejemplo 'ulimit -n 8192' en el script de arranque o
+LimitNOFILE=8192 en una unidad systemd. DXSpider no modifica este limite ni anade
+limites de usuarios o nodos. Si un proceso agota los descriptores, las conexiones
+nuevas esperan en la cola del kernel y el bucle de eventos puede consumir hasta un
+nucleo completo de CPU hasta que se liberen; las sesiones establecidas siguen
+funcionando. Lo mismo ocurre con las escuchas Telnet.
+
+Cola de salida. Si se encolan mas de 256 KiB para una sesion SSH en una sola
+rafaga (por ejemplo el comando type sobre un fichero muy grande con set/page 0),
+la sesion se desconecta para proteger la memoria y el log de depuracion registra
+'output queue limit exceeded'. Telnet no tiene este tope.
 
 En /spider/connect/<nodo-remoto>, con la convencion habitual de nombres:
 
@@ -145,9 +174,14 @@ Sustituir los marcadores por los indicativos, host y contrasena DXUser
 del remoto. El login identifica al nodo LOCAL ante el nodo REMOTO.
 Mantener privado el script. No copiar credenciales reales a logs ni
 documentacion. El remoto debe tener el tipo de nodo DXUser apropiado.
-Usar el comando CONNECT habitual para establecer el enlace, y LINKS o
-STAT/CHANNEL para comprobarlo. Los scripts Telnet existentes siguen
-siendo validos.
+Se admiten tambien los prompts abreviados 'ogin:' y 'assword:'.
+Usar CONNECT y comprobar el enlace con LINKS, SHOW/CONNECT o STAT/CHANNEL.
+SHOW/CONNECT incluye el puerto TCP real del remoto SSH y STAT/USER muestra
+SSH en conexiones SSH activas. Debug registra motivos de fallo predefinidos
+y la primera aceptacion de clave, no contrasenas. STAT/CHANNEL resume los
+objetos internos de conexion y usuario sin volcar secretos ni reactores;
+STAT/USER indica si existe contrasena, sin mostrarla.
+Los scripts Telnet existentes siguen siendo validos.
 
 Si es necesario, desconectar el enlace SSH, recuperar su script Telnet
 anterior, comentar solo la entrada SSH de local/Listeners.pm y reiniciar

@@ -116,16 +116,44 @@ For an outgoing SSH node link, both endpoints must support the relevant
 DXSpider node protocol and the remote endpoint must provide SSH. Configure
 the remote node's existing DXUser record and password as usual. Enable
 an SSH listener on the local node as above, even for outbound SSH links.
-Obtain the remote server public host key through a trusted channel and
-verify the fingerprint. In /spider/local_data/ssh/known_hosts, enter
-the verified key using the actual destination host and port, for example:
+The first connection to a previously unknown host automatically saves its
+public host key in /spider/local_data/ssh/known_hosts (trust on first use,
+TOFU). This is equivalent to accepting the first SSH host-key prompt.
+The key must be saved and verified before the DXUser password is sent.
+Later connections must match the saved key; a changed key, an unexpected
+key type or a failed trust-store check rejects the connection. For stronger
+first-contact assurance, obtain the remote public host key independently
+and verify its fingerprint, then add it beforehand using the actual
+destination host and port, for example:
 
    [remote.example.net]:7322 ssh-ed25519 VERIFIED_PUBLIC_KEY_BLOB
 
-Substitute the genuine public key data, not this placeholder. Never copy
-the remote private key. Use the same host spelling in the connect script.
-Do not disable host verification. Prefer IP literals during experimental
-testing; DNS latency and scoped IPv6 addresses are still under review.
+Substitute the genuine public key, not this placeholder. TOFU alone
+cannot authenticate a first connection against an active impersonator.
+Never copy the remote private key. Use the same host spelling in the
+connect script. If the remote host key changes legitimately, verify the
+new fingerprint independently before replacing that host's saved entry.
+Stop DXSpider before editing its known_hosts file; preserve other entries.
+Host names are resolved outside the gateway event loop (Net::DNS::Native when
+installed, otherwise a Mojolicious subprocess, limited to 10 seconds). If neither
+is available the connection is rejected instead of blocking the gateway; use an
+IP literal. Link-local IPv6 addresses with a zone (fe80::1%eth0) are accepted.
+
+Resource sizing. The gateway keeps about three file descriptors per established
+SSH session (the TCP socket, a libssh duplicate and the IPC stream to the node)
+plus a few for each pending handshake. As a conservative estimate, the usual soft
+limit of 1024 allows roughly 300 concurrent SSH sessions. Before serving many SSH
+users, raise it for the account that runs DXSpider, for example 'ulimit -n 8192'
+in the start script or LimitNOFILE=8192 in a systemd unit. DXSpider does not
+change this limit and adds no limit on users or nodes. When a process runs out of
+descriptors, new connections wait in the kernel queue and the event loop can use
+up to one full CPU core until descriptors are freed; established sessions keep
+working. The same applies to Telnet listeners.
+
+Output queue. If more than 256 KiB of output is queued for one SSH session in a
+single burst (for example the type command on a very large file with set/page 0),
+the session is disconnected to protect memory and the debug log records 'output
+queue limit exceeded'. Telnet has no such cap.
 
 In /spider/connect/<remote-node>, using the normal filename convention:
 
@@ -139,8 +167,14 @@ Replace all placeholders with the actual node callsigns, host and remote
 DXUser password. The login identifies the LOCAL node to the REMOTE node.
 Keep the connect script private. Do not copy real credentials into logs
 or documentation. The peer must have the proper DXUser node type.
-Use the normal CONNECT command to establish the link, and LINKS or
-STAT/CHANNEL to check it. Existing Telnet connect scripts remain valid.
+The existing abbreviated prompts 'ogin:' and 'assword:' are also accepted.
+Use the normal CONNECT command, then LINKS, SHOW/CONNECT or STAT/CHANNEL.
+SHOW/CONNECT includes the actual TCP peer port for SSH; STAT/USER shows SSH
+for active SSH connections. The debug log records fixed failure reasons and
+first key acceptance, not passwords. STAT/CHANNEL summarizes internal
+connection and user objects rather than dumping secrets or live reactors;
+STAT/USER indicates whether a password exists without displaying it.
+Existing Telnet connect scripts remain valid.
 
 If needed, disconnect the SSH link, restore its previous Telnet connect
 script, comment out only the SSH entry in local/Listeners.pm and restart

@@ -29,7 +29,9 @@ if (ref($self) && ref($main::me) && $self == $main::me && !Mojo::IOLoop->is_runn
         ExtMsg::start_connect($call, $connect_script);
     });
 } else {
-    ExtMsg::start_connect($call, $connect_script);
+    my $ssh_error;
+    ExtMsg::start_connect($call, $connect_script, \$ssh_error);
+    return (1, "SSH connection to $call rejected: $ssh_error") if defined $ssh_error;
 }
 return (1, @out);
 

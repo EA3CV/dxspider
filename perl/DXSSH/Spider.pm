@@ -8,7 +8,7 @@ use Mojo::IOLoop::Server;
 use Mojo::IOLoop::Stream;
 use DXUtil;
 use DXDebug;
-use DXSSH::Wire qw(frame take_frame password_to_wire password_from_wire valid_ip private_dir socket_path LIMIT QUEUE_LIMIT);
+use DXSSH::Wire qw(frame take_frame password_to_wire password_from_wire valid_ip valid_host private_dir socket_path LIMIT QUEUE_LIMIT);
 use Scalar::Util qw(weaken);
 our $runtime;
 our $listener;
@@ -37,26 +37,26 @@ sub _parse_connect_spec {
     die "DXSSH: invalid parser input\n" unless defined $args && ref($remaining) eq 'ARRAY';
     $args =~ s/\r?\n\z//;
     $args =~ s/\r\z//;
-    my ($host, $port) = $args =~ /\A\s*([A-Za-z0-9._:%-]+)(?:[ \t]+([0-9]{1,5}))?[ \t]*\z/;
-    die "DXSSH: invalid host or port\n" unless defined $host;
+    my ($host, $port) = $args =~ /\A[ \t]*([A-Za-z0-9._:%-]+)(?:[ \t]+([0-9]{1,5}))?[ \t]*\z/;
+    die "DXSSH: invalid host or port\n" unless valid_host($host);
     $port = 22 unless defined $port;
     die "DXSSH: invalid port\n" unless $port >= 1 && $port <= 65535;
     my @lines;
     for my $original (@$remaining) {
         my $line = $original;
         die "DXSSH: invalid script line\n" if !defined($line) || ref($line);
-        $line =~ s/\r?\n\z//;
+        $line =~ s/(?:\r\n|\n|\r)\z//;
         next if $line =~ /\A\s*(?:\#.*)?\z/;
         push @lines, $line;
     }
     # Match the documented expect/send idiom, not arbitrary remote shell chat.
     my $login_line = shift @lines // '';
     my ($expect_login, $login) = _pair($login_line);
-    die "DXSSH: login instruction required\n" unless defined($login) && $expect_login =~ /\Alogin\s*:?\s*\z/i;
+    die "DXSSH: login instruction required\n" unless defined($login) && $expect_login =~ /\A(?:login|ogin)\s*:?\s*\z/i;
     die "DXSSH: invalid login callsign\n" unless DXUtil::is_callsign(uc $login);
     my $pass_line = shift @lines // '';
     my ($expect_pass, $password) = _pair($pass_line);
-    die "DXSSH: password instruction required\n" unless defined($password) && $expect_pass =~ /\A(?:password|passwd|ssword|word)\s*:?\s*\z/i;
+    die "DXSSH: password instruction required\n" unless defined($password) && $expect_pass =~ /\A(?:password|assword|passwd|ssword|word)\s*:?\s*\z/i;
     die "DXSSH: nonempty password required\n" unless length($password) && $password !~ /[\x00\r\n]/;
     my $remote = $default_call;
     if (@lines) {
@@ -95,6 +95,7 @@ sub outgoing {
     bless $conn,'DXSSH::Spider::Conn';
     $conn->{state}='SX_TX'; $conn->{csort}='ssh'; $conn->{sort}='Outgoing';
     $conn->{observed_peer_login}=uc $login;
+    DXDebug::dbg("DXSSH outgoing $target to [$spec->{host}]:$spec->{port}");
     $conn->{ssh_wire}=''; $conn->{ssh_buffer}='';
     # Native timeout and disconnect commands remain authoritative.
     # Never call Msg::connect with the Unix socket, since it is not a TCP peer.
@@ -103,9 +104,9 @@ sub outgoing {
         my ($loop,$err,$stream)=@_;
         unless($w && !$w->{disconnecting}){ $stream->close if $stream; return; }
         delete $w->{ssh_client_id};
-        if($err || !$stream){ $req=''; $w->disconnect; return; }
-        my $ok=eval { $w->_attach($stream); $stream->write($req); 1 }; $req='';
-        $w->disconnect unless $ok;
+        if($err || !$stream){ $req=''; $w->_setup_failure('ipc_unavailable'); $w->disconnect; return; }
+        my $ok=eval { local $SIG{__DIE__}='DEFAULT'; $w->_attach($stream); $stream->write($req); 1 }; $req='';
+        unless ($ok) { $w->_setup_failure('ipc_invalid'); $w->disconnect; }
     });
     return 1;
 }
@@ -142,7 +143,7 @@ use strict;
 use warnings;
 no warnings 'once';
 our @ISA=('ExtMsg');
-use DXSSH::Wire qw(frame take_frame password_from_wire valid_ip QUEUE_LIMIT shell_output);
+use DXSSH::Wire qw(frame take_frame password_from_wire valid_ip valid_port QUEUE_LIMIT shell_output);
 use Scalar::Util qw(weaken);
 # Native cluster admission installs its own callbacks after it has a DXChannel.
 sub _attach {
@@ -152,11 +153,11 @@ sub _attach {
     $stream->timeout(0);
     $stream->on(read=>sub{
         my ($st,$b)=@_; return unless $w && !$w->{disconnecting};
-        my $ok=eval { $w->_rcv($b); 1 };
-        $w->disconnect unless $ok;
+        my $ok=eval { local $SIG{__DIE__}='DEFAULT'; $w->_rcv($b); 1 };
+        unless ($ok) { $w->_setup_failure('ipc_invalid'); $w->disconnect; }
     });
-    $stream->on(close=>sub { $w->disconnect if $w && !$w->{ssh_admitted} && !$w->{disconnecting}; });
-    $stream->on(error=>sub { $w->disconnect if $w && !$w->{ssh_admitted} && !$w->{disconnecting}; });
+    $stream->on(close=>sub { if ($w && !$w->{ssh_admitted} && !$w->{disconnecting}) { $w->_setup_failure('ipc_closed'); $w->disconnect; } });
+    $stream->on(error=>sub { if ($w && !$w->{ssh_admitted} && !$w->{disconnecting}) { $w->_setup_failure('ipc_error'); $w->disconnect; } });
     $stream->start;
 }
 sub _release_pending {
@@ -174,6 +175,7 @@ sub disconnect {
         $c->{ssh_rejected}=1; $c->{disconnecting}=1;
         return;
     }
+    $c->_setup_failure('setup_failed') unless $c->{disconnecting};
     if(defined(my $id=delete $c->{ssh_client_id})){ Mojo::IOLoop->remove($id); }
     # All native output (including logout) precedes this last control marker.
     if (!$c->{disconnecting} && delete($c->{ssh_bye}) && $c->{ssh_exit_control}) {
@@ -184,6 +186,14 @@ sub disconnect {
     $c->_release_pending;
     delete @{$c}{qw(ssh_wire ssh_buffer ssh_input ssh_line ssh_cr ssh_escape)};
     return $c->SUPER::disconnect(@_[1..$#_]);
+}
+# Log only fixed diagnostic identifiers, not exceptions or IPC payloads.
+sub _setup_failure {
+    my ($c,$reason)=@_;
+    return unless $c->{outgoing} && !$c->{ssh_admitted} && !$c->{ssh_failure_logged}++;
+    $reason='setup_failed' unless defined($reason) && !ref($reason) &&
+        $reason =~ /\A(?:setup_timeout|tcp_failed|client_setup_failed|ssh_failed|host_key_changed|host_key_other|host_key_store_error|host_key_not_trusted|password_denied|backend_unavailable|admission_denied|ipc_invalid|ipc_unavailable|ipc_closed|ipc_error)\z/;
+    DXDebug::dbg("DXSSH outgoing $c->{call} failed: $reason");
 }
 sub _rcv {
     my ($c,$b)=@_;
@@ -212,15 +222,21 @@ sub _rcv {
         die if length($extra);
         $c->_authenticate($req);
     } else {
-        unless(($req->{v}//0)==1 && ($req->{op}//'') eq 'connected' && valid_ip($req->{peer}) && valid_ip($req->{local})){
+        unless(($req->{v}//0)==1 && ($req->{op}//'') eq 'connected' && valid_ip($req->{peer}) && valid_ip($req->{local}) &&
+                valid_port($req->{peerport}) && valid_port($req->{localport})){
+            $c->_setup_failure(($req->{op}//'') eq 'denied' ? $req->{reason} : 'ipc_invalid');
             $c->disconnect; return;
         }
         $c->{peerhost}=$req->{peer}; $c->{sockhost}=$req->{local};
+        $c->{peerport}=$req->{peerport}; $c->{sockport}=$req->{localport};
         my $u=DXUser::get_current($c->{call});
         unless($u && ($u->{call}//'') eq $c->{call} && $u->is_node && !$u->lockout) {
-            $c->disconnect; return;
+            $c->_setup_failure('admission_denied'); $c->disconnect; return;
         }
-        if($c->_admit($c->{call},'O')) { $c->_receive_data($extra) if length($extra); }
+        if($c->_admit($c->{call},'O')) {
+            DXDebug::dbg("DXSSH outgoing $c->{call} connected [$c->{peerhost}]:$c->{peerport}");
+            $c->_receive_data($extra) if length($extra);
+        } else { $c->_setup_failure('admission_denied'); }
     }
 }
 sub _authenticate {
@@ -228,7 +244,7 @@ sub _authenticate {
     my $call=$req->{call};
     unless(($req->{v}//0)==1 && ($req->{op}//'') eq 'authenticate' &&
       defined($req->{terminal_control}) && !ref($req->{terminal_control}) && $req->{terminal_control} eq '1' && defined($call) && !ref($call) &&
-      valid_ip($req->{peer}) && valid_ip($req->{local}) && length($call)<=25){ $c->_deny; return; }
+      valid_ip($req->{peer}) && valid_ip($req->{local}) && valid_port($req->{peerport}) && valid_port($req->{localport}) && length($call)<=25){ $c->_deny; return; }
     $call=uc $call;
     unless(DXUtil::is_callsign($call) && ($main::allowslashcall || $call!~m!/!)){ $c->_deny; return; }
     $call=DXUtil::normalise_call($call);
@@ -240,6 +256,7 @@ sub _authenticate {
       defined($user->passwd) && length($user->passwd) && $pw eq $user->passwd){ $c->_deny; return; }
     undef $pw;
     $c->{peerhost}=$req->{peer}; $c->{sockhost}=$req->{local};
+    $c->{peerport}=$req->{peerport}; $c->{sockport}=$req->{localport};
     $c->{usedpasswd}=1;
     $c->{ssh_exit_requested}=1 if defined($req->{exit_control}) &&
         !ref($req->{exit_control}) && $req->{exit_control} eq '1';
@@ -274,7 +291,7 @@ sub _admit {
         }
         if($owned){ eval { $channel->disconnect; 1 }; }
         unless($c->{disconnecting}){
-            if($dir eq 'A'){ $c->_deny; } else { $c->disconnect; }
+            if($dir eq 'A'){ $c->_deny; } else { $c->_setup_failure('admission_denied'); $c->disconnect; }
         }
         return 0;
     }
@@ -322,7 +339,11 @@ sub _write_data {
     }
     my $stream=$c->{sock} or return;
     my $wire=$c->{ssh_exit_control} ? shell_output($b) : $b;
-    if(length($wire)+$stream->bytes_waiting>QUEUE_LIMIT){$c->disconnect; return;}
+    if(length($wire)+$stream->bytes_waiting>QUEUE_LIMIT){
+        # Fixed numeric fields only, never payload: the slow-consumer/burst drop must be diagnosable.
+        DXDebug::dbg("DXSSH ".($c->{call}//'?')." output queue limit exceeded (waiting=".$stream->bytes_waiting." chunk=".length($wire)." limit=".QUEUE_LIMIT."), disconnecting");
+        $c->disconnect; return;
+    }
     $stream->write($wire);
     $Msg::total_out+=length($b); $c->{dataout}+=length($b);
     ++$Msg::total_lines_out; ++$c->{linesout};

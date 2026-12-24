@@ -293,6 +293,7 @@ sub start_connect
 {
 	my $call = shift;
 	my $fn = shift;
+	my $ssh_error = shift; # optional, for synchronous SSH setup only
 
 	# open the script before anything is registered for this callsign
 	my $f = new IO::File $fn;
@@ -309,13 +310,14 @@ sub start_connect
 	$f->close;
 	$conn->{state} = 'WC';
 	$conn->_dotimeout($deftimeout);
-	$conn->_docmd;
+	$conn->_docmd(undef, $ssh_error);
 }
 
 sub _docmd
 {
 	my $conn = shift;
 	my $msg = shift;
+	my $ssh_error = shift;
 	my $cmd;
 
 	while ($cmd = shift @{$conn->{cmd}}) {
@@ -329,11 +331,17 @@ sub _docmd
 			if (lc($1) eq 'ssh') {
 				my $args = $2;
 				my $ok = eval {
+					local $SIG{__DIE__} = 'DEFAULT'; # connect scripts contain passwords
 					require DXSSH::Spider;
 					DXSSH::Spider::outgoing($conn, $args);
 				};
 				unless ($ok) {
-					dbg("DXSSH outgoing setup rejected");
+					my $reason = 'setup failed';
+					if ($@ =~ /\ADXSSH: (invalid parser input|invalid host or port|invalid port|invalid script line|login instruction required|invalid login callsign|password instruction required|nonempty password required|unsupported instruction after credentials|invalid client transport|unexpected instructions after client|invalid remote callsign|transport disabled|outgoing requires a configured node|node already connected|client identity differs from target|nonempty byte password required)\n\z/) {
+						$reason = $1;
+					}
+					$$ssh_error = $reason if ref($ssh_error) eq 'SCALAR';
+					dbg("DXSSH outgoing $conn->{call} setup rejected: $reason");
 					delete $conn->{cmd};
 					$conn->disconnect;
 				}
