@@ -2360,7 +2360,7 @@ ese parametro al conectarnos.
 
 Pide help SET/STARTUP  para leer acerca de este comando.
 
-=== 9^SET/PINGINTERVAL <time> <nodecall>^Ajusta el intervalo ping a un nodo
+=== 8^SET/PINGINTERVAL <time> <nodecall>^Ajusta el intervalo ping a un nodo
 Desde la versión 1.35 todos los nodos que conectan directamente a nosotros
 son chequeados con un ping para determinar la calidad del enlace, y en
 un futuro, afecte a decisiones de mejor ruta. Por defecto este intervalo

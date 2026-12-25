@@ -2338,7 +2338,7 @@ La valeur par défaut est 20. Une valeur de 0 désactive la pagination.
 
 Ce réglage est conservé dans votre profil utilisateur.
 
-=== 9^SET/PINGINTERVAL <intervalle> <serveur>^Détermine l'intervalle de ping vers un serveur voisin
+=== 8^SET/PINGINTERVAL <intervalle> <serveur>^Détermine l'intervalle de ping vers un serveur voisin
 Depuis la version 1.35, DXSpider envoie à intervalle réguliers des pings
 pour déterminer la qualité du link et, dans des versions ultérieures,
 pourra en tenir compte pour choisir la meilleure route.

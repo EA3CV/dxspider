@@ -206,7 +206,9 @@ SHOW/CONNECT incluye el puerto TCP real del remoto SSH y STAT/USER muestra
 SSH en conexiones SSH activas. Debug registra motivos de fallo predefinidos
 y la primera aceptacion de clave, no contrasenas. STAT/CHANNEL resume los
 objetos internos de conexion y usuario sin volcar secretos ni reactores;
-STAT/USER indica si existe contrasena, sin mostrarla.
+STAT/USER muestra el campo Password solo con privilegio 9 (nunca en AX.25):
+No si no hay, la contrasena guardada en otro caso (texto plano; leerla por
+SSH, no por Telnet).
 Los scripts Telnet existentes siguen siendo validos.
 
 Si es necesario, desconectar el enlace SSH, recuperar su script Telnet

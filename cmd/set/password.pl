@@ -47,6 +47,16 @@ if ($call) {
 			push @out, $self->msg('pw0');
 			$self->state('passwd');
 		} else {
+			# A record with more privilege than this session has (a login
+			# without a password is reduced to 0) must not set its own first
+			# password: sysop would then restore the full privilege. The
+			# sysop sets it with set/password <call> <password>.
+			if (($self->user->priv || 0) > $self->priv) {
+				$self->conn->{echo} = $self->conn->{decho};
+				delete $self->conn->{decho};
+				Log('DXCommand', $self->call . " attempted to set an initial password without privilege");
+				return (1, $self->msg('e5'));
+			}
 			push @out, $self->msg('pw1');
 			$self->state('passwd1');
 		}

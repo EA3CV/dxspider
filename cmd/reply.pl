@@ -20,6 +20,8 @@ my ($self, $line) = @_;
 my @out;
 my $loc;
 
+return (1, $self->msg('e5')) if $self->remotecmd || $self->inscript;
+
 #$DB::single = 1;
 
 if ($self->state eq "prompt") {
@@ -56,7 +58,7 @@ if ($self->state eq "prompt") {
 	#  $DB::single = 1;
 	
 	$oref = DXMsg::get($msgno) if $msgno;
-	return (1, $self->msg('m4', $i)) unless $oref;
+	return (1, $self->msg('m4', $msgno // 0)) unless $oref;
 	# same access rule as read.pl
 	return (1, $self->msg('read3', $msgno))
 		if $self->priv < 5 && $oref->private && $oref->to ne $self->call && $oref->from ne $self->call;

@@ -31,8 +31,13 @@ foreach $call (@args) {
     if (!$f && $user) {
         $chan->disconnect() if $chan;
         $user = DXUser::get($call) || $user;
+        my %previous = %$user;
         $user->isolate(1);
-        $user->put();
+        unless (eval { $user->put() }) {
+            %$user = %previous;
+            push @out, $self->msg('e2', "Unable to save isolation for $call");
+            next;
+        }
         push @out, $self->msg($create ? 'isoc' : 'iso', $call);
         Log('DXCommand', $self->msg($create ? 'isoc' : 'iso', $call));
     }

@@ -10,6 +10,27 @@
    except the DXSpider root and local_data when their group is a group
    of the process. The message no longer suggests changing the group.
    Update README_DXSSH.en and README_DXSSH.es.
+2. set/password: an account whose record has more privilege than its
+   session (a login without a password runs at privilege 0) can no longer
+   set its own first password; with it, sysop restored the privilege of
+   the record. The sysop still sets it with set/password <call> <password>.
+3. accept/route, reject/route and clear/route are refused when run
+   remotely with rcmd, as accept/pc92 and reject/pc92 already were. A
+   neighbour node could replace or clear its own route filter, including
+   one set by the sysop. Local use is unchanged.
+4. agwrestart and send_config are refused from rcmd and from scripts.
+5. set/isolate and unset/isolate: unset/isolate now needs privilege 9, like
+   set/isolate (it was 5). Neither confirms the change if the user record
+   cannot be saved: the previous value is kept and an error is reported.
+6. disconnect needs privilege 8 also to disconnect nodes (it was 5, the
+   help already said 8). The help of set/pinginterval says 8, as the code.
+7. reply: the error for a missing message names the message asked for (it
+   always said 0), and reply is refused from rcmd and scripts, like send.
+8. stat/user: the Password field (privilege 9, not on AX.25) shows No when
+   there is no password and the stored password otherwise, in one line on
+   the same colon column. Authentication and storage are unchanged. The
+   password is plain text: use SSH or DXWeb behind HTTPS, not Telnet, to
+   read it.
 24Dec26======================================================================
 1. Fixes for show/connect and stat/user. show/connect: size
    every column from the header and all rows so that headers, IPv4/IPv6

@@ -31,6 +31,31 @@ foreach $call (@list) {
 		} else {
 			@block = print_all_fields($self, $ref, "User Information $call");
 		}
+		# Password (priv >= 9, never on AX.25): "No" without a password, the real
+		# value otherwise, in ONE line on the same colon column (the debug and
+		# log redaction of "Password:" lines relies on it not being wrapped).
+		if ($self->consort ne 'ax25' && $self->priv >= 9) {
+			my $pw = $ref->{passwd};
+			my $line_at = -1;
+			my $cs = -1;
+			for my $i (0 .. $#block) {
+				$cs = $i if $cs < 0 && $block[$i] =~ /^\s*Callsign\s*:/;
+				$line_at = $i if $line_at < 0 && $block[$i] =~ /^\s*Password\s*:/;
+			}
+			my $pcolon = $cs >= 0 ? index($block[$cs], ':') : 10;
+			$pcolon = 10 if $pcolon < 10;
+			my $pline = sprintf('%*s: %s', $pcolon, 'Password', (defined $pw && length $pw) ? $pw : 'No');
+			if ($line_at >= 0) {
+				$block[$line_at] = $pline;
+			} else {
+				my $pos = scalar @block;	# alphabetical, like print_all_fields
+				for my $i (0 .. $#block) {
+					my ($lab) = $block[$i] =~ /^\s*([^:]*?)\s*:/;
+					if (defined $lab && lc $lab gt 'password') { $pos = $i; last; }
+				}
+				splice @block, $pos, 0, $pline;
+			}
+		}
 		# Display live session transport without changing persistent DXUser fields.
 		# A logical WebChannel user has its own DXChannel identity but shares
 		# the technical #WEB-n socket; do not confuse the two.

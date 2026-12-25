@@ -197,7 +197,9 @@ SHOW/CONNECT includes the actual TCP peer port for SSH; STAT/USER shows SSH
 for active SSH connections. The debug log records fixed failure reasons and
 first key acceptance, not passwords. STAT/CHANNEL summarizes internal
 connection and user objects rather than dumping secrets or live reactors;
-STAT/USER indicates whether a password exists without displaying it.
+STAT/USER shows the Password field only at privilege 9 (never on AX.25):
+No when there is none, the stored password otherwise (plain text; read it
+over SSH, not Telnet).
 Existing Telnet connect scripts remain valid.
 
 If needed, disconnect the SSH link, restore its previous Telnet connect

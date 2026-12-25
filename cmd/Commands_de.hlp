@@ -1916,7 +1916,7 @@ Ausgaben. Default ist 20.
 
 setzt die Anzahl der Zeilen auf unendlich.
 
-=== 9^SET/PINGINTERVAL <time> <nodecall>^Setzt das Ping Intervall zum Nachbar Node
+=== 8^SET/PINGINTERVAL <time> <nodecall>^Setzt das Ping Intervall zum Nachbar Node
 Default ist 300 Sekunden.
 Gueltige Werte sind :-
 

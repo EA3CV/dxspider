@@ -14,6 +14,9 @@ my $fno = 1;
 my $call = $self->call;
 my $f;
 
+# a neighbour node (rcmd) must not clear route filters, as with accept/pc92
+return (1, $self->msg('e5')) if $self->remotecmd;
+
 if ($self->priv >= 8) {
 	if (@f && is_callsign(uc $f[0])) {
 		$f = uc shift @f;

@@ -2600,7 +2600,7 @@ explicitly to 0 will disable paging.
 
 The setting is stored in your user profile.
 
-=== 9^SET/PINGINTERVAL <time> <nodecall>^Set ping time to neighbouring nodes 
+=== 8^SET/PINGINTERVAL <time> <nodecall>^Set ping time to neighbouring nodes 
 As from release 1.35 all neighbouring nodes are pinged at regular intervals
 in order to determine the rolling quality of the link and, in future, to
 affect routing decisions. The default interval is 300 secs or 5 minutes.

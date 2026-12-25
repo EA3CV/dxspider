@@ -6,7 +6,7 @@ my @calls = split /\s+/, $line;
 my $call;
 my @out;
 
-if ($self->priv < 5) {
+if ($self->priv < 8) {
 	return (1, $self->msg('e5'));
 }
 
