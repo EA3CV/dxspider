@@ -1,3 +1,15 @@
+25Dec26======================================================================
+1. DXSSH: private_dir() no longer requires the group of a directory
+   owned by the service user to be a group of the service process.
+   Such a directory above local_data may have group write whatever its
+   group (a service with User=sysop and Group=spider under a
+   /home/sysop/spider owned by sysop:sysop failed with "unsafe runtime
+   parent"). Unchanged: owners must be root or the service user; links,
+   directories writable by others and non-private runtime directories
+   are refused; root-owned directories with group write are refused,
+   except the DXSpider root and local_data when their group is a group
+   of the process. The message no longer suggests changing the group.
+   Update README_DXSSH.en and README_DXSSH.es.
 24Dec26======================================================================
 1. Fixes for show/connect and stat/user. show/connect: size
    every column from the header and all rows so that headers, IPv4/IPv6

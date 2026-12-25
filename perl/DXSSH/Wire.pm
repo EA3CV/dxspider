@@ -87,8 +87,7 @@ sub private_dir {
     while (1) {
         my @a=lstat($parent);
         my ($isdir,$islnk)=@a ? ((-d _)?1:0, (-l _)?1:0) : (0,0);
-        my $why=_parent_problem($parent,\@a,$isdir,$islnk,$>,\@gids,$native_root,
-            sub { my @r=lstat($native_root); return \@r });
+        my $why=_parent_problem($parent,\@a,$isdir,$islnk,$>,\@gids,$native_root);
         die _parent_message($parent,\@a,$why,$>,\@gids) if $why;
         last if $parent eq '/';
         $parent=dirname($parent);
@@ -96,10 +95,18 @@ sub private_dir {
     return $p;
 }
 # Classify one parent directory of a private runtime directory: '' if acceptable,
-# otherwise a reason code. Pure function of its arguments (no NSS, no file access
-# except the lazy $rootst callback), so it can be tested with injected values.
+# otherwise a reason code. Pure function of its arguments (no NSS, no file access),
+# so it can be tested with injected values.
+# The user and group that run DXSpider are the administrator's choice. A parent is
+# acceptable when root or the service user own it, it is a real directory and it is
+# not writable by others. Group write on a directory owned by the service user is
+# accepted whatever its group: that user, and whoever the administrator placed in
+# the group, already control the DXSpider installation that the service runs.
+# Root-owned directories with group write are refused, except the DXSpider root and
+# local_data when their group is a group of the process (the service needs it to
+# use them). Others-writable directories and other owners stay refused.
 sub _parent_problem {
-    my ($path,$a,$isdir,$islnk,$uid,$gids,$root,$rootst)=@_;
+    my ($path,$a,$isdir,$islnk,$uid,$gids,$root)=@_;
     return 'stat' unless @$a;
     return 'notdir' unless $isdir && !$islnk;
     return 'owner' unless $a->[4]==0 || $a->[4]==$uid;
@@ -107,23 +114,11 @@ sub _parent_problem {
     return '' unless $mode&0022;
     return '' if $a->[4]==0 && ($mode&01000);          # root-owned sticky directory, e.g. /tmp
     return 'others' if $mode&0002;
-    # Only group write is set. The native root and local_data keep accepting any group of the process.
-    if (defined($root) && ($path eq $root || $path eq "$root/local_data")) {
-        return (grep { $_==$a->[5] } @$gids) ? '' : 'group_untrusted';
-    }
-    return 'group_root' if $a->[4]==0;
-    return _group_write_trusted($path,$a,$gids,$root,$rootst) ? '' : 'group_untrusted';
-}
-# A directory above the native root, owned by the service UID, may be group writable
-# when its group is the service's effective primary group or the group of the
-# installation (the native root's group, which must itself be group writable).
-sub _group_write_trusted {
-    my ($path,$a,$gids,$root,$rootst)=@_;
-    return 0 unless defined($root) && $path ne $root &&
-        ($path eq '/' || index($root,"$path/")==0);
-    return 1 if @$gids && $a->[5]==$gids->[0];
-    my $r=$rootst ? $rootst->() : undef;
-    return $r && @$r && ($r->[2]&0020) && $r->[5]==$a->[5] && (grep { $_==$a->[5] } @$gids) ? 1 : 0;
+    # Only group write is set.
+    return '' if $a->[4]!=0;                           # owned by the service user: the group is the administrator's choice
+    # Owned by root: only the DXSpider root and local_data keep accepting a group of the process.
+    return '' if defined($root) && ($path eq $root || $path eq "$root/local_data") && grep { $_==$a->[5] } @$gids;
+    return 'group_root';
 }
 # One-line diagnostic for a rejected parent directory. It never changes permissions.
 sub _parent_message {
@@ -135,10 +130,9 @@ sub _parent_message {
         owner => sprintf('must be root or the service user (uid %d)',$uid),
         others => 'is writable by others',
         group_root => 'is owned by root and writable by its group',
-        group_untrusted => sprintf('is group writable but its group is neither the primary group of the service (gid %s) nor the group of the DXSpider installation',defined($gids->[0])?$gids->[0]:'?'),
     );
-    my $fix=$code eq 'group_untrusted' || $code eq 'group_root' || $code eq 'others'
-        ? ' Remove group/other write (for example chmod g-w, o-w) or give the directory the service primary group.' : '';
+    my $fix=$code eq 'group_root' || $code eq 'others'
+        ? ' Remove group/other write (for example chmod g-w, o-w).' : '';
     return sprintf("DXSSH: unsafe runtime parent %s%s: %s. DXSSH never changes permissions.%s\n",
         $path,$info,$why{$code}//$code,$fix);
 }

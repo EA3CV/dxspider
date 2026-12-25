@@ -19,15 +19,15 @@ docs/dxssh/DXSpider_SSH_Telnet_EN.png
 Directory permissions. DXSSH keeps its host keys and sockets in
 local_data/ssh (mode 0700, service user) and checks every directory above
 it. Nobody but root and the service user may own them and none may be
-writable by other users. Group write is accepted in the DXSpider root and
-in local_data for any group of the service, and in the directories above
-the DXSpider root (for example /home/user when /spider is a link to
-/home/user/spider) only if the directory belongs to the service user and
-its group is the primary group of the service or the group of the
-DXSpider root, which must itself be group writable. Directories owned by
-root with group write remain refused. If a directory is refused, the log
-shows its path, owner, group and mode. DXSSH never changes permissions;
-correct it yourself, for example: chmod g-w DIRECTORY
+writable by other users. The user and group that run DXSpider are your
+choice. A directory owned by the service user may have group write
+whatever its group: its group need not be a group of the service. A
+directory owned by root with group write is refused, except the DXSpider
+root and local_data when their group is a group of the service. Whoever
+can write to a directory above local_data can replace what lies below it,
+so give group write only to groups you trust. If a directory is refused,
+the log shows its path, owner, group and mode. DXSSH never changes
+permissions; correct it yourself, for example: chmod g-w DIRECTORY
 
 Installing SSH dependencies (choose one method)
 

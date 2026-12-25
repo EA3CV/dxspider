@@ -19,16 +19,17 @@ docs/dxssh/DXSpider_SSH_Telnet_ES.png
 Permisos de directorios. DXSSH guarda sus claves de servidor y sockets en
 local_data/ssh (modo 0700, usuario del servicio) y comprueba todos los
 directorios superiores. Solo root y el usuario del servicio pueden ser sus
-propietarios y ninguno puede ser escribible por otros usuarios. La
-escritura de grupo se acepta en la raiz de DXSpider y en local_data para
-cualquier grupo del servicio, y en los directorios por encima de la raiz
-de DXSpider (por ejemplo /home/usuario si /spider es un enlace a
-/home/usuario/spider) solo si pertenecen al usuario del servicio y su
-grupo es el grupo primario del servicio o el de la raiz de DXSpider, que
-debe tener a su vez escritura de grupo. Los directorios de root con
-escritura de grupo siguen rechazandose. Si se rechaza un directorio, el
-registro muestra su ruta, propietario, grupo y modo. DXSSH nunca cambia
-permisos; corregirlo manualmente, por ejemplo: chmod g-w DIRECTORIO
+propietarios y ninguno puede ser escribible por otros usuarios. El usuario
+y el grupo con que se ejecuta DXSpider son eleccion del administrador. Un
+directorio del usuario del servicio puede tener escritura de grupo sea
+cual sea su grupo: no hace falta que sea un grupo del servicio. Un
+directorio de root con escritura de grupo se rechaza, salvo la raiz de
+DXSpider y local_data cuando su grupo es un grupo del servicio. Quien
+pueda escribir en un directorio por encima de local_data puede sustituir
+lo que hay debajo, de modo que conceda escritura de grupo solo a grupos
+de confianza. Si se rechaza un directorio, el registro muestra su ruta,
+propietario, grupo y modo. DXSSH nunca cambia permisos; corregirlo
+manualmente, por ejemplo: chmod g-w DIRECTORIO
 
 Instalacion de dependencias SSH (elegir un metodo)
 
