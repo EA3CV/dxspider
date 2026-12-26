@@ -522,10 +522,16 @@ sub accept_request
 
     # Only the base call and SSIDs explicitly requested in this approval
     # receive profile updates. Already-registered SSIDs remain registered
-    # and retain their existing profile; the established password sync
-    # behavior is preserved.
+    # and retain their existing profile.
     my %update_profile = map { $_ => 1 }
         ($base, map { "$base-$_" } @$clean_requested);
+
+    # The password is the initial credential of the base callsign and of the
+    # SSIDs of this request. A record which already has a password keeps it,
+    # and a registered SSID which is not in the request is not touched: after
+    # the first assignment every callsign has its own credentials.
+    my %in_request = %update_profile;
+    my $assigned = 0;
 
     # Stage detached copies; neither cache nor session objects change yet.
     my @changes;
@@ -535,7 +541,7 @@ sub accept_request
         for my $call (@calls) {
             my $live = DXUser::get_current($call);
             my $ref = $live ? bless({%$live}, 'DXUser') : DXUser->alloc($call);
-            push @revoke, $call if ($ref->passwd // '') ne $password;
+            my $old_passwd = $ref->passwd // '';
 
             # Keep the profile of pre-existing, unrequested SSIDs intact.
             if ($existing) {
@@ -588,7 +594,12 @@ sub accept_request
                     if length($main::mycall // '');
             }
             $ref->registered(1);
-            $ref->passwd($password);
+            if ($in_request{$call} && !length $old_passwd) {
+                $ref->passwd($password);
+                $assigned++;
+                # a live session had no password: it must log in again
+                push @revoke, $call if $live;
+            }
             push @changes, [$call, $live, $ref];
         }
         1;
@@ -621,10 +632,11 @@ sub accept_request
     DXLog::LogDbg(
         'registration',
         sprintf(
-            'registration request #%d %s accepted by %s; password synchronized across %d DXUser record(s)',
+            'registration request #%d %s accepted by %s; initial password assigned to %d of %d DXUser record(s), existing credentials kept',
             $id,
             $request->{call},
             $sysop,
+            $assigned,
             scalar @calls
         )
     );

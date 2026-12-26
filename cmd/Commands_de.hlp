@@ -1290,8 +1290,9 @@ Beim Akzeptieren eines Antrags:
 - bedeutet das Fehlen von SSIDs niemals deren Entfernung;
 - wird ein vorhandenes Passwort des Basisrufzeichens wiederverwendet;
 - wird andernfalls ein neues Passwort erzeugt;
-- wird dasselbe Passwort fuer das Basisrufzeichen und alle registrierten SSIDs
-  verwendet;
+- wird dieses Passwort nur dem Basisrufzeichen und den SSIDs des Antrags
+  gegeben, die noch keines haben; ein Eintrag mit Passwort behaelt es, und
+  eine registrierte SSID, die nicht im Antrag steht, wird nicht veraendert;
 - werden beantragte und akzeptierte SSIDs getrennt in der Historie gespeichert.
 
 Das Passwort wird niemals in registration.json oder Debug-Logs gespeichert.

@@ -1,3 +1,18 @@
+26Dec26======================================================================
+1. DXReg: accepting a registration request no longer rewrites the
+   passwords of the SSIDs already registered. The password (the existing
+   one of the base callsign, or a generated one) is the initial credential
+   of the base callsign and of the SSIDs in the request which have no
+   password; a record with a password keeps it, and a registered SSID not
+   in the request is not touched. From then on every callsign has its own
+   password, and a later approval, also adding SSIDs, never changes it.
+   accept/register and the DXWeb Admin approval share the code, so they
+   behave the same. The acceptance e-mail no longer says that the same
+   password was applied to every SSID. Unchanged: when e-mail is sent, the
+   output of accept/register, public keys (never touched) and remove/register
+   (still clears the passwords of the whole family). Update README_DXReg.en,
+   README_DXReg.es, the acceptance e-mail templates and the help of
+   accept/register in en, es, de and fr.
 25Dec26======================================================================
 1. DXSSH: private_dir() no longer requires the group of a directory
    owned by the service user to be a group of the service process.
@@ -34,16 +49,16 @@
 9. crontab: month names (jan-dec) and weekday names (sun-sat), alone,
    in ranges and with steps, are accepted in the month and weekday
    fields, and 7 is accepted as Sunday (stored as 0).
-10. showdx: the exit status is 0 when any query produced output and 1
-    only when none did (it depended on the last query alone).
-11. Sun::Calculate_LatLonAlt no longer loops for ever with non-numeric
-    (NaN) input: the iteration is capped at 100 steps. Normal results are
-    unchanged.
-12. connect scripts and the Telnet login: the line typed while the node
-    waits for a password, and what a script sends in reply to a password
-    prompt, are shown as [REDACTED password] in the debug log (category
-    connect).
-13. DXSSH: SSH public-key authentication for users and node links, next to
+10.showdx: the exit status is 0 when any query produced output and 1
+   only when none did (it depended on the last query alone).
+11.Sun::Calculate_LatLonAlt no longer loops for ever with non-numeric
+   (NaN) input: the iteration is capped at 100 steps. Normal results are
+   unchanged.
+12.connect scripts and the Telnet login: the line typed while the node
+   waits for a password, and what a script sends in reply to a password
+   prompt, are shown as [REDACTED password] in the debug log (category
+   connect).
+13.DXSSH: SSH public-key authentication for users and node links, next to
    the DXSpider password (Telnet and AX.25 are unchanged). Each exact
    callsign (EA3CV and EA3CV-2 are different) can register one public key
    (ssh-ed25519, ecdsa-sha2-nistp256/384/521, ssh-rsa of 3072 bits or
@@ -59,18 +74,18 @@
    scripts or AX.25; a sysop (privilege 9) may manage another exact
    callsign. Limitation: the native command line limit (512 characters)
    does not fit a 3072-bit RSA key line, so use ed25519 or ECDSA.
-14. DXSSH node links: a node creates its own ed25519 key pair at startup
-    when DXSSH is enabled and it has none (an existing or inconsistent
-    pair is never replaced; ssh/keygen replace does it explicitly). In a
-    connect script, "auth key" replaces the password pair; "auth password"
-    is a synonym of the usual pair; they are never combined and there is
-    no fallback. "client CALL ssh" is still accepted but no longer
-    documented. The node pair is part of the canonical user_json backup
-    and so a restore returns the same identity; an export to a named file
-    never contains it. DXSupervisor reports password_used false for key
-    logins and a new auth_method field.
-15. Update README_DXSSH.en and README_DXSSH.es. Tested with libssh 0.11.5
-    and 0.10.6.
+14.DXSSH node links: a node creates its own ed25519 key pair at startup
+   when DXSSH is enabled and it has none (an existing or inconsistent
+   pair is never replaced; ssh/keygen replace does it explicitly). In a
+   connect script, "auth key" replaces the password pair; "auth password"
+   is a synonym of the usual pair; they are never combined and there is
+   no fallback. "client CALL ssh" is still accepted but no longer
+   documented. The node pair is part of the canonical user_json backup
+   and so a restore returns the same identity; an export to a named file
+   never contains it. DXSupervisor reports password_used false for key
+   logins and a new auth_method field.
+15.Update README_DXSSH.en and README_DXSSH.es. Tested with libssh 0.11.5
+   and 0.10.6.
 24Dec26======================================================================
 1. Fixes for show/connect and stat/user. show/connect: size
    every column from the header and all rows so that headers, IPv4/IPv6

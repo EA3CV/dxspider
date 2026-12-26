@@ -1515,8 +1515,9 @@ Al aceptar una solicitud:
 - la ausencia de SSID en la solicitud nunca significa eliminarlos;
 - si el indicativo base ya tiene contrasena, se reutiliza;
 - si no existe contrasena, se genera una nueva;
-- se utiliza la misma contrasena para el indicativo base y todos sus
-  SSID registrados;
+- esa contrasena se da solo al indicativo base y a los SSID de la solicitud
+  que no tienen; un registro con contrasena la conserva y un SSID registrado
+  que no esta en la solicitud no se toca;
 - los SSID solicitados y aceptados quedan registrados separadamente
   en el historico.
 

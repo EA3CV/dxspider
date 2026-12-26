@@ -1524,8 +1524,9 @@ Lorsqu'une demande est acceptee :
 - l'absence de SSID dans la demande ne signifie jamais leur suppression ;
 - si l'indicatif de base possede deja un mot de passe, il est reutilise ;
 - sinon, un nouveau mot de passe est genere ;
-- le meme mot de passe est utilise pour l'indicatif de base et tous les SSID
-  enregistres ;
+- ce mot de passe n'est donne qu'a l'indicatif de base et aux SSID de la
+  demande qui n'en ont pas ; un enregistrement qui en a un le garde et un
+  SSID enregistre absent de la demande n'est pas touche ;
 - les SSID demandes et acceptes sont stockes separement dans l'historique.
 
 Le mot de passe n'est jamais stocke dans registration.json ni ecrit dans les

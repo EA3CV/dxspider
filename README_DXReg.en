@@ -172,8 +172,11 @@ Acceptance:
 - never interprets omitted SSIDs as removal;
 - reuses the base callsign password if one exists;
 - otherwise generates a new password;
-- synchronizes the same password across the base callsign and all
-  accepted/current SSIDs;
+- gives that password only to the base callsign and to the SSIDs of the
+  request which have no password yet (the initial credential). A record
+  which already has a password keeps it, and a registered SSID which is
+  not in the request is not touched: from then on every callsign has its
+  own password, and a later approval never changes it;
 - stores requested_ssids and accepted_ssids separately in history;
 - never stores the password in registration.json or debug logs.
 

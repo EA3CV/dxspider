@@ -1776,7 +1776,9 @@ When a request is accepted:
 - omitted SSIDs are never interpreted as removals;
 - if the base callsign already has a password, it is reused;
 - otherwise a new password is generated;
-- the same password is used for the base callsign and all registered SSIDs;
+- that password is given only to the base callsign and to the SSIDs of the
+  request which have none; a record with a password keeps it and a
+  registered SSID not in the request is not touched;
 - requested and accepted SSIDs are stored separately in the history.
 
 The password is never stored in registration.json or written to debug logs.

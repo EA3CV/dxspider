@@ -176,8 +176,11 @@ La aceptacion:
 - nunca interpreta la omision de SSID como una eliminacion;
 - reutiliza la contrasena del indicativo base si ya existe;
 - de lo contrario, genera una nueva contrasena;
-- sincroniza la misma contrasena entre el indicativo base y todos los SSID
-  aceptados/actuales;
+- asigna esa contrasena solo al indicativo base y a los SSID de la solicitud
+  que aun no tienen contrasena (la credencial inicial). Un registro que ya
+  tiene contrasena la conserva, y un SSID registrado que no esta en la
+  solicitud no se toca: desde entonces cada indicativo tiene su propia
+  contrasena y una aprobacion posterior nunca la cambia;
 - almacena requested_ssids y accepted_ssids por separado en el historial;
 - nunca almacena la contrasena en registration.json ni en los logs de debug.
 

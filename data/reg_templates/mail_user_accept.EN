@@ -8,7 +8,7 @@ Your DXSpider registration request has been accepted.
             Password: $PASSWORD
     Registered SSIDs: $ACCEPTED_SSIDS
 
-The same password has been applied to the base callsign and all accepted SSIDs.
+The SSIDs in your request which had no password use that of the base callsign; those which already had one keep it.
 
 73,
 $NODE

@@ -8,7 +8,7 @@ Tu solicitud de registro DXSpider ha sido aceptada.
             Password: $PASSWORD
     SSID registrados: $ACCEPTED_SSIDS
 
-La misma contraseña se ha aplicado al indicativo base y a todos los SSID aceptados.
+Los SSID de tu solicitud que no tenían contraseña usan la del indicativo base; los que ya la tenían la conservan.
 
 73,
 $NODE
