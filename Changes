@@ -43,6 +43,34 @@
     waits for a password, and what a script sends in reply to a password
     prompt, are shown as [REDACTED password] in the debug log (category
     connect).
+13. DXSSH: SSH public-key authentication for users and node links, next to
+   the DXSpider password (Telnet and AX.25 are unchanged). Each exact
+   callsign (EA3CV and EA3CV-2 are different) can register one public key
+   (ssh-ed25519, ecdsa-sha2-nistp256/384/521, ssh-rsa of 3072 bits or
+   more) in its DXUser record: fields ssh_pubkey, ssh_node_pubkey and
+   ssh_node_privkey, no new file or table. New commands: set/sshkey,
+   unset/sshkey, show/sshkey, ssh/keygen [replace] and ssh/showkey, with
+   help in en, es, de and fr. stat/user shows "SSH Public Key:" under
+   Password (privilege 9, not on AX.25). A key login goes through the same
+   native admission as a password login (lockout, bumpexisting, TML,
+   privileges); a wrong key never falls back to the password; offering
+   keys is not a login attempt and no new limit or counter is added.
+   Registering needs a login verified by password or key, never rcmd,
+   scripts or AX.25; a sysop (privilege 9) may manage another exact
+   callsign. Limitation: the native command line limit (512 characters)
+   does not fit a 3072-bit RSA key line, so use ed25519 or ECDSA.
+14. DXSSH node links: a node creates its own ed25519 key pair at startup
+    when DXSSH is enabled and it has none (an existing or inconsistent
+    pair is never replaced; ssh/keygen replace does it explicitly). In a
+    connect script, "auth key" replaces the password pair; "auth password"
+    is a synonym of the usual pair; they are never combined and there is
+    no fallback. "client CALL ssh" is still accepted but no longer
+    documented. The node pair is part of the canonical user_json backup
+    and so a restore returns the same identity; an export to a named file
+    never contains it. DXSupervisor reports password_used false for key
+    logins and a new auth_method field.
+15. Update README_DXSSH.en and README_DXSSH.es. Tested with libssh 0.11.5
+    and 0.10.6.
 24Dec26======================================================================
 1. Fixes for show/connect and stat/user. show/connect: size
    every column from the header and all rows so that headers, IPv4/IPv6

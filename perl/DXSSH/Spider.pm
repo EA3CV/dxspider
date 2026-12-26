@@ -8,10 +8,11 @@ use Mojo::IOLoop::Server;
 use Mojo::IOLoop::Stream;
 use DXUtil;
 use DXDebug;
-use DXSSH::Wire qw(frame take_frame password_to_wire password_from_wire valid_ip valid_host private_dir socket_path LIMIT QUEUE_LIMIT);
+use DXSSH::Wire qw(frame take_frame password_to_wire password_from_wire privkey_to_wire pubkey_normalize valid_ip valid_host private_dir socket_path LIMIT QUEUE_LIMIT);
 use Scalar::Util qw(weaken);
 our $runtime;
 our $listener;
+our $node_key_state;   # 'ok' | 'absent' | 'inconsistent' | 'error' (set by DXSSH::Manager at startup; unset = not prepared)
 sub start {
     my ($dir)=@_;
     die "DXSSH: already enabled\n" if $listener;
@@ -54,10 +55,24 @@ sub _parse_connect_spec {
     my ($expect_login, $login) = _pair($login_line);
     die "DXSSH: login instruction required\n" unless defined($login) && $expect_login =~ /\A(?:login|ogin)\s*:?\s*\z/i;
     die "DXSSH: invalid login callsign\n" unless DXUtil::is_callsign(uc $login);
+    # Authentication method. "auth key" takes the place of the password pair and selects the node's own key pair; "auth password"
+    # is an explicit synonym of the historical form and is followed by the usual password pair. Without an auth line the script
+    # means exactly what it always meant. With "auth key" no password is accepted or tried.
+    my $auth = 'password';
     my $pass_line = shift @lines // '';
-    my ($expect_pass, $password) = _pair($pass_line);
-    die "DXSSH: password instruction required\n" unless defined($password) && $expect_pass =~ /\A(?:password|assword|passwd|ssword|word)\s*:?\s*\z/i;
-    die "DXSSH: nonempty password required\n" unless length($password) && $password !~ /[\x00\r\n]/;
+    if ($pass_line =~ /\A[ \t]*auth[ \t]+(key|password)[ \t]*\z/i) {
+        $auth = lc $1;
+        $pass_line = $auth eq 'password' ? (shift(@lines) // '') : '';
+    }
+    my $password;
+    if ($auth eq 'key') {
+        die "DXSSH: password not allowed with auth key\n" if @lines && defined((_pair($lines[0]))[1]);
+    } else {
+        my ($expect_pass, $pw) = _pair($pass_line);
+        die "DXSSH: password instruction required\n" unless defined($pw) && $expect_pass =~ /\A(?:password|assword|passwd|ssword|word)\s*:?\s*\z/i;
+        die "DXSSH: nonempty password required\n" unless length($pw) && $pw !~ /[\x00\r\n]/;
+        $password = $pw;
+    }
     my $remote = $default_call;
     if (@lines) {
         my $line = shift @lines;
@@ -68,7 +83,7 @@ sub _parse_connect_spec {
     }
     die "DXSSH: unexpected instructions after client\n" if @lines;
     die "DXSSH: invalid remote callsign\n" unless defined($remote) && DXUtil::is_callsign(uc $remote);
-    return { host => $host, port => 0+$port, login => $login, password => $password,
+    return { host => $host, port => 0+$port, login => $login, password => $password, auth => $auth,
              remote_call => uc($remote), transport => 'ssh' };
 }
 sub _pair {
@@ -89,7 +104,16 @@ sub outgoing {
     die "DXSSH: node already connected\n" if DXChannel::get($target);
     # Explicit client line may confirm, never redirect, the target.
     die "DXSSH: client identity differs from target\n" unless $target eq $conn->{call};
-    my $req=frame({v=>1,op=>'connect',host=>$spec->{host},port=>$spec->{port},login=>$spec->{login},password=>password_to_wire(delete $spec->{password})});
+    my $req;
+    if (($spec->{auth}//'password') eq 'key') {
+        # The node's own pair, prepared at startup. Nothing else is ever tried when the script asks for a key.
+        my (undef,$priv)=DXUser::ssh_node_keys();
+        die "DXSSH: node key unavailable\n" unless ($node_key_state//'') eq 'ok' && defined($priv) && DXSSH::Wire::privkey_valid($priv);
+        $req=frame({v=>1,op=>'connect',host=>$spec->{host},port=>$spec->{port},login=>$spec->{login},auth=>'key',key=>privkey_to_wire($priv)});
+        undef $priv;
+    } else {
+        $req=frame({v=>1,op=>'connect',host=>$spec->{host},port=>$spec->{port},login=>$spec->{login},password=>password_to_wire(delete $spec->{password})});
+    }
     my $login=$spec->{login};
     delete $conn->{cmd};
     bless $conn,'DXSSH::Spider::Conn';
@@ -192,7 +216,7 @@ sub _setup_failure {
     my ($c,$reason)=@_;
     return unless $c->{outgoing} && !$c->{ssh_admitted} && !$c->{ssh_failure_logged}++;
     $reason='setup_failed' unless defined($reason) && !ref($reason) &&
-        $reason =~ /\A(?:setup_timeout|tcp_failed|client_setup_failed|ssh_failed|host_key_changed|host_key_other|host_key_store_error|host_key_not_trusted|password_denied|backend_unavailable|admission_denied|ipc_invalid|ipc_unavailable|ipc_closed|ipc_error)\z/;
+        $reason =~ /\A(?:setup_timeout|tcp_failed|client_setup_failed|ssh_failed|host_key_changed|host_key_other|host_key_store_error|host_key_not_trusted|password_denied|key_denied|key_unusable|backend_unavailable|admission_denied|ipc_invalid|ipc_unavailable|ipc_closed|ipc_error)\z/;
     DXDebug::dbg("DXSSH outgoing $c->{call} failed: $reason");
 }
 sub _rcv {
@@ -220,6 +244,7 @@ sub _rcv {
     my $extra=delete $c->{ssh_wire};
     if($state eq 'SX_RX') {
         die if length($extra);
+        if(($req->{op}//'') eq 'probe_key') { $c->_probe($req); return; }
         $c->_authenticate($req);
     } else {
         unless(($req->{v}//0)==1 && ($req->{op}//'') eq 'connected' && valid_ip($req->{peer}) && valid_ip($req->{local}) &&
@@ -248,20 +273,56 @@ sub _authenticate {
     $call=uc $call;
     unless(DXUtil::is_callsign($call) && ($main::allowslashcall || $call!~m!/!)){ $c->_deny; return; }
     $call=DXUtil::normalise_call($call);
-    my $pw=eval { password_from_wire(delete $req->{password}) };
-    my $user=defined($pw)?DXUser::get_current($call):undef;
-    # Exact persistent identity and nonempty existing password. No anonymous SSH,
-    # no local exception, no automatic record creation, no Web role conversion.
-    unless($user && ($user->{call}//'') eq $call && ($user->is_user || $user->is_node) &&
-      defined($user->passwd) && length($user->passwd) && $pw eq $user->passwd){ $c->_deny; return; }
-    undef $pw;
+    my $method=defined($req->{method}) ? $req->{method} : 'password';
+    unless(!ref($method) && ($method eq 'password' || $method eq 'publickey')){ $c->_deny; return; }
+    my $user;
+    if($method eq 'publickey') {
+        # The gateway only forwards the key of a signature libssh verified. Same exact persistent identity as for a
+        # password, and the key must be the one registered for THIS callsign (no inheritance between callsigns or SSIDs).
+        $user=_key_user($call,$req->{key});
+        unless($user){ $c->_deny; return; }
+    } else {
+        my $pw=eval { password_from_wire(delete $req->{password}) };
+        $user=defined($pw)?DXUser::get_current($call):undef;
+        # Exact persistent identity and nonempty existing password. No anonymous SSH,
+        # no local exception, no automatic record creation, no Web role conversion.
+        unless($user && ($user->{call}//'') eq $call && ($user->is_user || $user->is_node) &&
+          defined($user->passwd) && length($user->passwd) && $pw eq $user->passwd){ $c->_deny; return; }
+        undef $pw;
+    }
     $c->{peerhost}=$req->{peer}; $c->{sockhost}=$req->{local};
     $c->{peerport}=$req->{peerport}; $c->{sockport}=$req->{localport};
-    $c->{usedpasswd}=1;
+    # usedpasswd means "credential verified by the transport" (password or public key): privilege, session replacement
+    # and operational-session checks in the core read it. authmethod says which one, for reports.
+    $c->{usedpasswd}=1; $c->{authmethod}=$method;
     $c->{ssh_exit_requested}=1 if defined($req->{exit_control}) &&
         !ref($req->{exit_control}) && $req->{exit_control} eq '1';
     $c->{echo}=$user->is_user ? 1 : 0;  # native start() may disable it
     $c->_admit($call,'A');
+}
+# The record of exactly this callsign if it is a user or node whose registered public key is $key; otherwise undef.
+sub _key_user {
+    my ($call,$key)=@_;
+    $key=DXSSH::Wire::pubkey_normalize($key);
+    return undef unless defined($key);
+    my $user=DXUser::get_current($call);
+    return undef unless $user && ($user->{call}//'') eq $call && ($user->is_user || $user->is_node);
+    my $reg=DXSSH::Wire::pubkey_normalize($user->ssh_pubkey);
+    return (defined($reg) && $reg eq $key) ? $user : undef;
+}
+# Authorization probe from the gateway (part of the SSH public-key exchange): answers only whether this key is registered
+# for this callsign. It is not an admission: no channel, no lockout/TML evaluation and no session state are touched.
+sub _probe {
+    my ($c,$req)=@_;
+    my $call=$req->{call}; my $ok=0;
+    if(($req->{v}//0)==1 && defined($call) && !ref($call) && length($call)<=25) {
+        $call=uc $call;
+        if(DXUtil::is_callsign($call) && ($main::allowslashcall || $call!~m!/!)) {
+            $ok=1 if _key_user(DXUtil::normalise_call($call),$req->{key});
+        }
+    }
+    if(my $stream=$c->{sock}){ $stream->write(frame({v=>1,op=>$ok?'key_ok':'denied'})); }
+    $c->disconnect;
 }
 sub _deny {
     my ($c)=@_;

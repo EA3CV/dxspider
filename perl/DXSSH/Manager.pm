@@ -6,6 +6,8 @@ use Fcntl qw(F_GETFL F_SETFL O_NONBLOCK O_WRONLY O_CREAT O_EXCL);
 use Errno qw(EINTR ECHILD);
 use Cwd qw(realpath);
 use File::Temp qw(tempdir);
+use IPC::Open2 qw(open2);
+use DXSSH::Wire ();
 use DXDebug;
 use DXSSH::Wire qw(native_root private_dir private_file valid_ip valid_port);
 use DXSSH::Spider;
@@ -36,6 +38,72 @@ sub _prepare_directory {
     }
     private_file($known);
 }
+# ---- The node's own authentication key pair (outbound "auth key" links). Kept in the DXUser record of $main::mycall
+# (fields ssh_node_pubkey / ssh_node_privkey, one record update), separate from the gateway's host key file.
+# Run gateway.pl in a helper mode: no network, no database, nothing on disk; the key travels on its standard streams.
+sub _helper {
+    my ($s,$mode,$stdin)=@_;
+    my ($out,$in); local $SIG{PIPE}='IGNORE';
+    my $pid=eval { open2($out,$in,$^X,"$s->{root}/perl/DXSSH/gateway.pl",$mode) } or return undef;
+    binmode($in); binmode($out);
+    print $in $stdin if defined $stdin; close $in;
+    my $buf=''; my $ok=eval { local $SIG{ALRM}=sub { die "timeout\n" }; alarm 20; local $/; $buf=<$out>; alarm 0; 1 };
+    alarm 0; close $out;
+    kill 'KILL',$pid unless $ok;
+    waitpid($pid,0); my $st=$?;
+    # cluster.pl counts SIGCHLD in $zombies and reaps with waitpid(-1); this child was reaped here
+    { no warnings 'once'; $main::zombies-- if defined($main::zombies) && $main::zombies>0; }
+    return ($ok && $st==0 && defined($buf) && length($buf)) ? $buf : undef;
+}
+sub _canon_pair {
+    my ($out)=@_;
+    return unless defined $out;
+    my ($p,$k)=split /\n/,$out,2;
+    my $pub=DXSSH::Wire::pubkey_normalize($p);
+    return unless defined($pub) && $pub =~ /\Assh-ed25519 / && defined($k) && DXSSH::Wire::privkey_valid($k);
+    return ($pub,$k);
+}
+sub _store_new_pair {
+    my ($s)=@_;
+    my ($pub,$priv)=_canon_pair($s->_helper('--auth-keygen')) or return 'error';
+    my ($saved)=DXUser::set_ssh_node_keys($pub,$priv);
+    my ($rp,$rk)=DXUser::ssh_node_keys();
+    return ($saved && defined($rp) && $rp eq $pub && defined($rk) && $rk eq $priv) ? 'ok' : 'error';
+}
+# Once per node process (and after ssh/keygen). Never replaces an existing pair, whatever its state.
+sub prepare_node_key {
+    my ($s)=@_;
+    return $DXSSH::Spider::node_key_state if $s->{node_key_checked};
+    my ($pub,$priv)=DXUser::ssh_node_keys();
+    my $state;
+    if (!defined($pub) && !defined($priv)) {
+        $state=$s->_store_new_pair;
+        dbg("DXSSH node key pair ".($state eq 'ok' ? 'generated' : 'generation failed'));
+    } elsif (defined($pub) && defined($priv)) {
+        my $out=$s->_helper('--auth-check',$priv);
+        my $derived=defined($out) ? DXSSH::Wire::pubkey_normalize($out) : undef;
+        my $stored=DXSSH::Wire::pubkey_normalize($pub);
+        $state=(defined($derived) && defined($stored) && $derived eq $stored && $derived =~ /\Assh-ed25519 / && DXSSH::Wire::privkey_valid($priv)) ? 'ok' : 'inconsistent';
+        dbg("DXSSH node key pair is inconsistent; it was NOT replaced (use ssh/keygen replace)") if $state eq 'inconsistent';
+    } else {
+        $state='inconsistent';
+        dbg("DXSSH node key pair is incomplete; it was NOT replaced (use ssh/keygen replace)");
+    }
+    $DXSSH::Spider::node_key_state=$state;
+    $s->{node_key_checked}=1 unless $state eq 'error';   # a failed write is retried at the next gateway start
+    return $state;
+}
+# ssh/keygen: create the pair when there is none, or (with $replace) replace whatever is there. Returns 'ok', 'exists' or 'error'.
+sub node_key_new {
+    my ($s,$replace)=@_;
+    my ($pub,$priv)=DXUser::ssh_node_keys();
+    return 'exists' if (defined($pub) || defined($priv)) && !$replace;
+    my $state=$s->_store_new_pair;
+    $DXSSH::Spider::node_key_state=$state;
+    $s->{node_key_checked}=1 if $state eq 'ok';
+    dbg("DXSSH node key pair ".($replace ? 'replaced' : 'generated')." by command") if $state eq 'ok';
+    return $state;
+}
 sub tick {
     my ($s)=@_;
     $s->_drain;
@@ -46,6 +114,8 @@ sub tick {
 sub _spawn {
     my ($s)=@_;
     $s->_prepare_directory;
+    # The node's own authentication pair is prepared once; a problem with it never prevents the listener from starting.
+    eval { $s->prepare_node_key; 1 } or dbg("DXSSH node key preparation failed");
     my $dir=$s->{runtime}=tempdir('run-XXXXXXXX',DIR=>$s->{dir},CLEANUP=>0);
     $s->{listener}=DXSSH::Spider::start($dir);
     pipe(my $r,my $w) or die "DXSSH pipe: $!";

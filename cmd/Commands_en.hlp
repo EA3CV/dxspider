@@ -2649,6 +2649,46 @@ use. If you want to get your normal privilege back you will need to
 either logout and login again (if you are on a console) or use the
 SYSOP command.
 
+=== 9^SET/SSHKEY <callsign> <key>^Set the SSH public key of a user or node
+=== 0^SET/SSHKEY <key>^Set your own SSH public key
+Registers the ONE public key that may be used to log in over SSH as this
+exact callsign (EA3CV and EA3CV-2 are independent; nothing is inherited).
+Paste the line printed by ssh-keygen or PuTTYgen, for example:
+
+  set/sshkey ssh-ed25519 AAAAC3Nza... my-laptop
+
+ssh-ed25519, ecdsa-sha2-nistp256/384/521 and ssh-rsa of at least 3072 bits
+are accepted; the comment is ignored. A new key replaces the previous one.
+The password keeps working.
+
+You must be logged in with your password or an authorized key: a callsign
+alone is not enough. A sysop (privilege 9) can set the key of any exact
+callsign; everybody else only their own. A callsign that has neither a
+password nor a key gets its first key from the sysop.
+
+See also UNSET/SSHKEY, SHOW/SSHKEY, SSH/KEYGEN and README_DXSSH.
+
+=== 0^UNSET/SSHKEY [<callsign>]^Remove an SSH public key
+Removes the SSH public key of your own callsign, or (sysop) of another exact
+callsign. Logins with that key stop immediately; sessions that are already
+open are not closed (use DISCONNECT).
+
+=== 0^SHOW/SSHKEY [<callsign>]^Show the type and fingerprint of an SSH public key
+Shows the type and SHA256 fingerprint of the key registered for your own
+callsign or (sysop) another exact callsign. STAT/USER shows the whole key.
+
+=== 9^SSH/KEYGEN [replace]^Create the node's own SSH authentication key pair
+The node uses this pair to log in to other nodes with "auth key" in the
+connect script. The pair is created automatically when DXSSH is enabled and
+none exists. SSH/KEYGEN creates it when there is none; an existing pair
+(even a damaged one) is only replaced with SSH/KEYGEN REPLACE, after which
+each peer must be given the new public key (see SSH/SHOWKEY). The private
+key is stored in the node's own user record and is never displayed.
+
+=== 9^SSH/SHOWKEY^Show the node's own SSH public key
+Shows the public key and fingerprint of the node's authentication pair, to
+be registered at each peer with SET/SSHKEY <this node callsign> <key>.
+
 === 9^SET/PASSWORD <callsign> <string>^Set a users password
 The password for a user can only be set by a full sysop. The string
 can contain any characters. 

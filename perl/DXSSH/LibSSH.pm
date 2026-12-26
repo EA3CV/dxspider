@@ -8,7 +8,8 @@ use POSIX ();
 # Linux ABI, libssh >= 0.10.6. No libssh2, no private symbols or struct layouts.
 use constant {
  SSH_OK=>0, SSH_ERROR=>-1, SSH_AGAIN=>-2, SSH_EOF=>-127,
- SSH_AUTH_SUCCESS=>0, SSH_AUTH_AGAIN=>4, SSH_AUTH_METHOD_PASSWORD=>2,
+ SSH_AUTH_SUCCESS=>0, SSH_AUTH_AGAIN=>4, SSH_AUTH_METHOD_PASSWORD=>2, SSH_AUTH_METHOD_PUBLICKEY=>4,
+ SSH_PUBLICKEY_STATE_ERROR=>-1, SSH_PUBLICKEY_STATE_NONE=>0, SSH_PUBLICKEY_STATE_VALID=>1, SSH_PUBLICKEY_STATE_WRONG=>2,
  SSH_REQUEST_AUTH=>1, SSH_REQUEST_CHANNEL_OPEN=>2, SSH_REQUEST_CHANNEL=>3, SSH_REQUEST_SERVICE=>4,
  SSH_CHANNEL_SESSION=>1, SSH_CHANNEL_REQUEST_PTY=>1, SSH_CHANNEL_REQUEST_SHELL=>3, SSH_CHANNEL_REQUEST_WINDOW_CHANGE=>6,
  SSH_CLOSED=>1, SSH_CLOSED_ERROR=>4, SSH_WRITE_PENDING=>8,
@@ -56,6 +57,15 @@ sub init {
       [ssh_pki_generate=>['int','int','opaque*'],'int'],[ssh_key_free=>['opaque'],'void'],
       [ssh_pki_export_privkey_file=>['opaque','string','opaque','opaque','string'],'int'],
       [ssh_pki_export_pubkey_file=>['opaque','string'],'int'],
+      # public-key authentication
+      [ssh_message_auth_pubkey=>['opaque'],'opaque'],[ssh_message_auth_publickey_state=>['opaque'],'int'],
+      [ssh_message_auth_reply_pk_ok_simple=>['opaque'],'int'],
+      [ssh_pki_export_pubkey_base64=>['opaque','opaque*'],'int'],
+      [ssh_pki_export_privkey_base64=>['opaque','string','opaque','opaque','opaque*'],'int'],
+      [ssh_pki_import_privkey_base64=>['string','string','opaque','opaque','opaque*'],'int'],
+      [ssh_pki_export_privkey_to_pubkey=>['opaque','opaque*'],'int'],
+      [ssh_key_is_private=>['opaque'],'int'],[ssh_string_free_char=>['opaque'],'void'],
+      [ssh_userauth_publickey=>['opaque','string','opaque'],'int'],
     );
     for my $a (@api) { $f->attach($a->[0]=>$a->[1]=>$a->[2]); }
     my $v=ssh_version(0)//'';
@@ -110,6 +120,57 @@ sub write_channel {
     my ($ch,$b)=@_;
     my ($ptr,$len)=scalar_to_buffer($b);
     return ssh_channel_write($ch,$ptr,$len);
+}
+# ---- public-key authentication helpers. Private key text is returned to the caller and never written, logged or printed here.
+sub _take_str {
+    my ($p)=@_; return undef unless $p;
+    my $s=$ffi->cast('opaque'=>'string',$p);
+    ssh_string_free_char($p);
+    return $s;
+}
+# The blob's own first string names the type ("ssh-ed25519", "ssh-rsa", "ecdsa-sha2-nistp256"...).
+sub _pub_line {
+    my ($key)=@_; my $p;
+    return undef unless ssh_pki_export_pubkey_base64($key,\$p)==0 && $p;
+    my $b64=_take_str($p); return undef unless defined($b64) && $b64 =~ /\A[A-Za-z0-9+\/]+={0,2}\z/;
+    require MIME::Base64;
+    my $blob=MIME::Base64::decode_base64($b64);
+    return undef unless length($blob)>4; my $n=unpack('N',$blob); return undef unless $n && $n<=40 && length($blob)>=4+$n;
+    return substr($blob,4,$n)." $b64";
+}
+# Key presented in a public-key auth message ("TYPE BASE64"). The key object belongs to the message: not freed here.
+sub message_pubkey {
+    my ($m)=@_; my $k=ssh_message_auth_pubkey($m) or return undef;
+    return _pub_line($k);
+}
+# New ED25519 pair for outbound authentication: ("ssh-ed25519 BASE64", OpenSSH private key text). Nothing touches disk.
+sub generate_pair {
+    my $key;
+    die "DXSSH: key generation failed\n" unless ssh_pki_generate(5,0,\$key)==0 && $key;
+    my ($pub,$priv);
+    eval {
+        $pub=_pub_line($key); my $p;
+        $priv=_take_str($p) if ssh_pki_export_privkey_base64($key,undef,undef,undef,\$p)==0 && $p;
+        1;
+    };
+    ssh_key_free($key);
+    die "DXSSH: key export failed\n" unless defined($pub) && defined($priv) && length($priv);
+    return ($pub,$priv);
+}
+# Imported private key object (caller frees with ssh_key_free), or undef.
+sub import_privkey {
+    my ($pem)=@_; my $k;
+    return undef unless defined($pem) && ssh_pki_import_privkey_base64($pem,undef,undef,undef,\$k)==0 && $k;
+    unless (ssh_key_is_private($k)) { ssh_key_free($k); return undef; }
+    return $k;
+}
+# Public line derived from private key text, or undef when it cannot be imported.
+sub pub_from_priv {
+    my ($pem)=@_; my $k=import_privkey($pem) or return undef;
+    my ($pk,$line);
+    if (ssh_pki_export_privkey_to_pubkey($k,\$pk)==0 && $pk) { $line=_pub_line($pk); ssh_key_free($pk); }
+    ssh_key_free($k);
+    return $line;
 }
 sub generate_key {
     my ($path)=@_;

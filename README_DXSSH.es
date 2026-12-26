@@ -128,8 +128,10 @@ El sysop puede obtenerla en el servidor mediante:
 
    ssh-keygen -lf /spider/local_data/ssh/ssh_host_ed25519_key.pub
 
-SSH exige contrasena DXSpider; las claves publicas SSH identifican al
-servidor, no permiten autenticar usuarios sin contrasena. No proporciona
+SSH acepta la contrasena DXSpider o, si el usuario la ha registrado, la
+clave publica SSH de ese indicativo exacto (ver "Autenticacion por clave
+publica" al final de este fichero). La clave del propio servidor lo
+identifica ante los clientes. No proporciona
 shell del sistema operativo, exec, SFTP ni reenvio de puertos. Los
 comandos habituales del cluster, incluido bye, quit y exit, funcionan
 como siempre. Telnet sigue disponible.
@@ -194,7 +196,15 @@ En /spider/connect/<nodo-remoto>, con la convencion habitual de nombres:
    connect ssh remote.example.net 7322
    'login:' 'INDICATIVO-NODO-LOCAL'
    'password:' 'CONTRASENA-DXUSER-DEL-REMOTO'
-   client INDICATIVO-NODO-REMOTO ssh
+
+Para autenticarse con el par de claves propio de este nodo en lugar de
+contrasena, sustituir la linea 'password:' por "auth key" (ver
+"Autenticacion por clave publica"):
+
+   timeout 30
+   connect ssh remote.example.net 7322
+   'login:' 'INDICATIVO-NODO-LOCAL'
+   auth key
 
 Sustituir los marcadores por los indicativos, host y contrasena DXUser
 del remoto. El login identifica al nodo LOCAL ante el nodo REMOTO.
@@ -218,3 +228,133 @@ uso futuro. Revisar mensajes DXSSH en debug y transport=ssh o
 transport=telnet en el log de conexiones. Un fallo de dependencia o
 escucha SSH deberia dejar Telnet disponible; comunicar cualquier
 comportamiento inesperado.
+
+
+AUTENTICACION POR CLAVE PUBLICA
+==============================================================================
+Ademas de la contrasena DXSpider, SSH acepta autenticacion por clave publica
+para usuarios y enlaces entre nodos. Telnet y AX.25 no cambian: siguen usando
+la contrasena como siempre. Nada cambia para una cuenta sin clave.
+
+Funcionamiento
+  * Cada indicativo (cadena exacta: EA3CV y EA3CV-2 son cuentas distintas y
+    nunca comparten ni heredan la clave) puede registrar UNA clave publica SSH,
+    guardada en su registro DXUser (la base de usuarios existente; sin
+    ficheros ni tablas nuevos).
+  * Una entrada SSH con clave se comprueba contra la clave registrada y pasa
+    por la misma admision que una entrada con contrasena: lockout,
+    bumpexisting, privilegios, TML y tipo de nodo/usuario. La clave es una
+    credencial, no una exencion.
+  * Los metodos son independientes. Un cliente que ofrece una clave
+    incorrecta es rechazado; DXSpider nunca retrocede a la contrasena por
+    el (el cliente puede probarla despues si esta configurado para ello).
+    Se aplica el mismo limite de tres intentos de autenticacion por conexion.
+  * Quien ha entrado con clave se considera con credencial verificada: las
+    ordenes que la exigen (set/sshkey, set/password...) estan disponibles,
+    igual que tras entrar con contrasena.
+  * Claves aceptadas: ssh-ed25519, ecdsa-sha2-nistp256/384/521 y ssh-rsa de
+    3072 bits o mas. Una linea "TIPO BASE64 [comentario]" sin opciones. El
+    comentario no se guarda.
+
+Ordenes
+  set/sshkey [INDICATIVO] CLAVE   registra (o sustituye) la clave publica
+  unset/sshkey [INDICATIVO]       la elimina
+  show/sshkey [INDICATIVO]        muestra tipo y huella (SHA256:...), no la clave
+  ssh/keygen                      crea el par propio del nodo (sysop, priv 9)
+  ssh/keygen replace              lo sustituye de forma expresa
+  ssh/showkey                     muestra la clave publica y huella del nodo
+  stat/user INDICATIVO            solo priv 9: linea "SSH Public Key:" bajo Password
+Cada usuario gestiona su clave; un sysop (priv 9, entrada verificada, nunca
+desde un guion, orden remota o AX.25) puede gestionar la de otro indicativo
+exacto. Una cuenta sin contrasena ni clave no puede registrar por si misma su
+primera clave: la registra el sysop. La misma clave puede registrarse en
+varios indicativos. Nunca se muestra ni se registra nada de una clave privada.
+
+Para el sysop
+  1. Nada que instalar: un nodo con DXSSH habilitado crea su propio par ED25519
+     en el primer arranque si no lo tiene (nunca sustituye uno existente; un
+     par inconsistente se avisa y se deja). ssh/showkey muestra la parte
+     publica; ssh/keygen replace crea un par nuevo de inmediato: los nodos
+     que confiaban en el anterior deben recibir la clave publica nueva.
+  2. Entregar la clave publica del nodo al sysop remoto, que la registra para
+     el indicativo de este nodo; en el nodo remoto, como sysop:
+        set/sshkey INDICATIVO-NODO-LOCAL ssh-ed25519 AAAA...
+     (el registro DXUser del nodo LOCAL debe existir en el remoto).
+  3. En el script de conexion usar "auth key" en lugar de la linea de
+     contrasena (ver arriba). "auth password" es sinonimo del par habitual.
+     Un script usa un metodo u otro; no hay retroceso entre ellos.
+  4. Copias de seguridad: la exportacion de usuarios sin argumento (el
+     user_json que se usa para restaurar) conserva las claves de usuario Y el
+     par de claves del nodo, de modo que una restauracion devuelve la misma
+     identidad y los vecinos no deben cambiar nada. Una exportacion a un
+     fichero con nombre nunca contiene el par del nodo. Tratar la copia como
+     secreta, como ya ocurre con las contrasenas.
+  5. Las claves del servidor (identidad de este nodo ante los clientes) son
+     distintas del par de autenticacion del nodo; no mezclarlas.
+  La clave privada se guarda en el mismo registro DXUser del indicativo del
+  propio nodo y solo se usa para autenticar enlaces salientes; nunca se muestra.
+
+Para usuarios: registrar una clave
+  Linux y macOS (OpenSSH):
+     ssh-keygen -t ed25519
+     cat ~/.ssh/id_ed25519.pub        # copiar esta unica linea
+     ssh -p 7322 INDICATIVO@HOST      # entrar con la contrasena y despues:
+     set/sshkey ssh-ed25519 AAAA... usted@equipo
+     (la proxima vez: ssh -p 7322 INDICATIVO@HOST usa la clave)
+  Para que solo se pruebe la clave:
+     ssh -o PreferredAuthentications=publickey -i ~/.ssh/id_ed25519 -p 7322 INDICATIVO@HOST
+  Si hay muchas claves en un agente, usar -o IdentitiesOnly=yes -i FICHERO
+  para ofrecer solo la deseada (las claves meramente ofrecidas y no
+  registradas para el indicativo no cuentan como intento de entrada).
+  Windows:
+     * Windows 10/11 incluyen OpenSSH: ssh-keygen y ssh funcionan como arriba
+       en PowerShell (claves en %USERPROFILE%\.ssh).
+     * PuTTY: ejecutar PuTTYgen, generar una clave Ed25519 (o ECDSA), copiar el
+       texto bajo "Public key for pasting into OpenSSH authorized_keys file"
+       (es la linea que se da a set/sshkey), guardar la clave privada (.ppk) y
+       seleccionarla en PuTTY en Connection > SSH > Auth > Credentials;
+       Pageant puede custodiarla. Indicar el indicativo en
+       Connection > Data > Auto-login username.
+  Programas de terminal y de log: conectar con ssh -T (sin terminal) o con
+  terminal, como se prefiera; ambos funcionan con claves. Proteger la clave
+  privada con frase de paso.
+
+Para desarrolladores de aplicaciones de radio, log y cluster
+  * Usar una biblioteca SSH normal (libssh, libssh2, Paramiko, asyncssh, JSch...)
+    y el indicativo como nombre de usuario; no existe protocolo propio.
+  * Autenticar con "publickey" usando la clave registrada para ese indicativo
+    exacto. No ofrecer varias claves en bucle: cada firma incorrecta cuenta
+    como intento (3 por conexion). No reintentar en bucle.
+  * Ofrecer una clave que solo se posee (la fase de consulta del protocolo)
+    no es un intento de entrada; solo cuenta la peticion firmada.
+  * La sesion es de texto, como la de contrasena; solicitar PTY solo si el
+    programa lo necesita (basta el estilo ssh -T).
+  * Guardar las claves privadas en el almacen de secretos del sistema.
+
+Compatibilidad y libssh
+  El gateway usa libssh mediante FFI (libssh-4). Se usan: ssh_message_auth_pubkey,
+  ssh_message_auth_publickey_state, ssh_message_auth_reply_pk_ok_simple,
+  ssh_userauth_publickey y las funciones ssh_pki_*. La autenticacion por clave
+  se ha probado con clientes OpenSSH reales y dos nodos reales con libssh
+  0.11.5 (Debian 13) y con libssh 0.10.6 (paquete libssh-4 0.10.6-0+deb12u2 de
+  Debian 12, no instalado en el sistema: desempaquetado y cargado con
+  LD_LIBRARY_PATH en un laboratorio aislado). No se han probado otras versiones.
+  Claves RSA: ssh-rsa de 3072 bits o mas se acepta para autenticar, pero una
+  linea de clave de 3072 bits (unos 570 caracteres) supera el limite nativo de
+  linea de ordenes de DXSpider (512 caracteres, maxcmdlth de DXCommandmode), por
+  lo que set/sshkey no puede registrarla. Usar claves ed25519 o ECDSA.
+  Nota: el numero en un nombre como libssh.so.4.10.5 es la version ABI de la
+  biblioteca, no la version de libssh; consultar la version con
+  "dpkg -s libssh-4 | grep Version".
+
+Resolucion de problemas
+  * "Permission denied (publickey)": la clave no esta registrada para ese
+    indicativo exacto (como sysop: show/sshkey INDICATIVO) o el agente envio
+    otra clave (usar -i FICHERO -o IdentitiesOnly=yes).
+  * El par del nodo figura como inconsistente en el debug: la parte publica y
+    la privada guardadas no coinciden; no se sustituyo nada. Usar ssh/keygen
+    replace tras revisar la copia de seguridad.
+  * Enlace "key_denied": el nodo remoto no tiene registrada la clave publica de
+    este nodo para el indicativo del nodo local.
+  * La politica nativa de entradas repetidas (TML) limita las entradas
+    rapidas de un mismo indicativo; no se modifica y tambien aplica a claves.

@@ -1952,6 +1952,48 @@ Um die Privilegien wieder zu erhalten ist es notwendig erneut
 wieder einzuloggen oder an der Konsole das SYSOP Kommando zu
 verwenden.
 
+=== 9^SET/SSHKEY <Rufzeichen> <Schluessel>^SSH-Public-Key eines Benutzers oder Knotens setzen
+=== 0^SET/SSHKEY <Schluessel>^Eigenen SSH-Public-Key setzen
+Registriert den EINEN oeffentlichen Schluessel, mit dem man sich per SSH unter
+genau diesem Rufzeichen anmelden darf (EA3CV und EA3CV-2 sind unabhaengig;
+es wird nichts vererbt). Die von ssh-keygen oder PuTTYgen ausgegebene Zeile
+einfuegen, zum Beispiel:
+
+  set/sshkey ssh-ed25519 AAAAC3Nza... mein-laptop
+
+Erlaubt sind ssh-ed25519, ecdsa-sha2-nistp256/384/521 und ssh-rsa mit
+mindestens 3072 Bit; der Kommentar wird ignoriert. Ein neuer Schluessel ersetzt
+den alten. Das Passwort funktioniert weiterhin.
+
+Man muss mit Passwort oder einem autorisierten Schluessel angemeldet sein; das
+Rufzeichen allein genuegt nicht. Ein Sysop (Privileg 9) kann den Schluessel
+jedes genauen Rufzeichens setzen, alle anderen nur den eigenen. Ein Rufzeichen
+ohne Passwort und ohne Schluessel erhaelt den ersten Schluessel vom Sysop.
+
+Siehe auch UNSET/SSHKEY, SHOW/SSHKEY, SSH/KEYGEN und README_DXSSH.
+
+=== 0^UNSET/SSHKEY [<Rufzeichen>]^SSH-Public-Key entfernen
+Entfernt den SSH-Public-Key des eigenen Rufzeichens oder (Sysop) eines anderen
+genauen Rufzeichens. Anmeldungen mit diesem Schluessel sind sofort nicht mehr
+moeglich; bereits offene Sitzungen werden nicht beendet (DISCONNECT).
+
+=== 0^SHOW/SSHKEY [<Rufzeichen>]^Typ und Fingerabdruck eines SSH-Public-Keys anzeigen
+Zeigt Typ und SHA256-Fingerabdruck des fuer das eigene oder (Sysop) ein anderes
+genaues Rufzeichen registrierten Schluessels. STAT/USER zeigt den ganzen Schluessel.
+
+=== 9^SSH/KEYGEN [replace]^SSH-Authentifizierungsschluesselpaar des Knotens erzeugen
+Der Knoten meldet sich mit diesem Paar bei anderen Knoten an, wenn das
+Connect-Skript "auth key" enthaelt. Das Paar wird bei aktiviertem DXSSH
+automatisch erzeugt, falls keines existiert. SSH/KEYGEN erzeugt es, wenn keines
+vorhanden ist; ein vorhandenes (auch beschaedigtes) Paar wird nur mit
+SSH/KEYGEN REPLACE ersetzt, danach braucht jeder Partner den neuen oeffentlichen
+Schluessel (siehe SSH/SHOWKEY). Der private Schluessel liegt im eigenen
+Benutzerdatensatz des Knotens und wird nie angezeigt.
+
+=== 9^SSH/SHOWKEY^Oeffentlichen SSH-Schluessel des Knotens anzeigen
+Zeigt oeffentlichen Schluessel und Fingerabdruck des Authentifizierungspaares,
+zur Registrierung bei jedem Partner mit SET/SSHKEY <Rufzeichen dieses Knotens> <Schluessel>.
+
 === 9^SET/PASSWORD <callsign> <string>^Setzt ein User Passwort
 Das Passwort eines Users kann vom Sysop nur mit Level 9
 gesetzt werden. Die Zeichenkette kann alle Zeichen enthalten.

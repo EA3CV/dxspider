@@ -45,8 +45,10 @@ foreach $call (@list) {
 			my $pcolon = $cs >= 0 ? index($block[$cs], ':') : 10;
 			$pcolon = 10 if $pcolon < 10;
 			my $pline = sprintf('%*s: %s', $pcolon, 'Password', (defined $pw && length $pw) ? $pw : 'No');
+			my $pw_at;
 			if ($line_at >= 0) {
 				$block[$line_at] = $pline;
+				$pw_at = $line_at;
 			} else {
 				my $pos = scalar @block;	# alphabetical, like print_all_fields
 				for my $i (0 .. $#block) {
@@ -54,7 +56,12 @@ foreach $call (@list) {
 					if (defined $lab && lc $lab gt 'password') { $pos = $i; last; }
 				}
 				splice @block, $pos, 0, $pline;
+				$pw_at = $pos;
 			}
+			# SSH Public Key: right under Password; the complete key (never truncated or wrapped) or No.
+			my $sshkey = $ref->ssh_pubkey;
+			splice @block, $pw_at + 1, 0,
+				sprintf('%*s: %s', $pcolon, 'SSH Public Key', (defined $sshkey && length $sshkey) ? $sshkey : 'No');
 		}
 		# Display live session transport without changing persistent DXUser fields.
 		# A logical WebChannel user has its own DXChannel identity but shares

@@ -798,6 +798,141 @@ sub change_password
     return (1, $changed ? 1 : 0);
 }
 
+# SSH public-key authentication fields. They are deliberately NOT in %valid: fields()/print_all_fields (stat/user,
+# set/uservar) never print or wrap them, and AUTOLOAD does not create accessors. They are stored in the same JSON record
+# as every other field, so DB_File (users.v3j), SQLite and MySQL need no schema change.
+#   ssh_pubkey        the one authorized public key of this exact callsign ("TYPE BASE64", see DXSSH::Wire::pubkey_normalize)
+#   ssh_node_pubkey   the node's own outbound-authentication public key   (record $main::mycall only)
+#   ssh_node_privkey  the matching private key                              (record $main::mycall only; never printed)
+sub ssh_pubkey { return $_[0]->{ssh_pubkey}; }
+
+sub _without_ssh_node
+{
+	my $rec = shift;
+	my %c = %$rec;
+	delete @c{qw(ssh_node_pubkey ssh_node_privkey)};
+	return bless \%c, ref($rec) || __PACKAGE__;
+}
+
+# Atomically set ($set: name=>value) and/or delete ($del: [names]) top-level fields of ONE persistent record.
+# Same transactional shape as change_password (copy, one SQL transaction or DBM put with rollback, nothing logged
+# but the callsign). Values are never logged. Returns (saved, changed).
+sub change_fields
+{
+	my ($self, $set, $del) = @_;
+	return (0, 0) unless ref($self) eq 'DXUser' && $self->{call};
+	$set ||= {};
+	$del ||= [];
+	return (0, 0) if ref($set) ne 'HASH' || ref($del) ne 'ARRAY';
+	for my $k (keys %$set, @$del) {
+		return (0, 0) unless $k =~ /\A(?:ssh_pubkey|ssh_node_pubkey|ssh_node_privkey)\z/;
+	}
+	for my $v (values %$set) { return (0, 0) if !defined($v) || ref($v) || $v =~ /[\0]/; }
+
+	my $changed = 0;
+	for my $k (keys %$set) { $changed = 1 if !defined($self->{$k}) || $self->{$k} ne $set->{$k}; }
+	for my $k (@$del) { $changed = 1 if exists $self->{$k}; }
+	return (1, 0) unless $changed;
+
+	my $call = $self->{call};
+	my $copy = bless { %$self }, ref($self);
+	$copy->{$_} = $set->{$_} for keys %$set;
+	delete $copy->{$_} for @$del;
+	my $own_transaction = 0;
+	my ($legacy_old, $legacy_written);
+	my $ok = eval {
+		my $data = JSON::PP->new->canonical(1)->encode({%$copy});
+		die "field encoding failed\n" unless defined($data) && length($data);
+		if ($dbh) {
+			local $dbh->{PrintError} = 0;
+			unless ($dbh->{AutoCommit}) {
+				$dbh->commit or die "field commit barrier failed\n";
+			}
+			$dbh->begin_work or die "field begin failed\n";
+			$own_transaction = 1;
+			my $rows = $dbh->do('UPDATE users SET data = ? WHERE call = ?', undef, $data, $call);
+			die "field record update failed\n" unless defined($rows) && $rows == 1;
+			$dbh->commit or die "field commit failed\n";
+			$own_transaction = 0;
+		} else {
+			die "field DBM unavailable\n" unless $dbm;
+			die "field record missing\n" unless $dbm->get($call, $legacy_old) == 0;
+			die "field DBM write failed\n" unless $dbm->put($call, $data) == 0;
+			$legacy_written = 1;
+			die "field DBM sync failed\n" unless $dbm->sync == 0;
+		}
+		1;
+	};
+	unless ($ok) {
+		my $recovered = 1;
+		if ($own_transaction) {
+			$recovered = eval { !$dbh->{AutoCommit} && $dbh->rollback ? 1 : 0 } || 0;
+		} elsif ($legacy_written) {
+			$recovered = eval { $dbm->put($call, $legacy_old) == 0 && $dbm->sync == 0 } || 0;
+		}
+		LogDbg('err', "DXUser SSH key persistence failed for $call" .
+			($recovered ? '' : ' (storage outcome uncertain; reconcile)'));
+		return (0, 0);
+	}
+	$self->{$_} = $set->{$_} for keys %$set;
+	delete $self->{$_} for @$del;
+	$lru->put($call, $self);
+	return (1, 1);
+}
+
+# Is this command session backed by a verified credential (password or SSH key), or is it the direct local console?
+# Same predicate that decides privilege in DXCommandmode (a callsign alone, Telnet without password or AX.25 are not).
+sub ssh_session_verified
+{
+	my $chan = shift;
+	my $conn = ref($chan) ? $chan->conn : undef;
+	return 0 unless $conn && ref($conn);
+	return 0 if ($conn->{csort} || '') eq 'ax25';
+	return 1 if $conn->{usedpasswd};
+	return ($conn->isa('IntMsg') && ExtMsg::_direct_local($conn)) ? 1 : 0;
+}
+
+# Authorization for set/unset/show sshkey. $arg is the callsign argument (or empty for the session's own callsign).
+# Returns the exact DXUser record, or (undef, message-key[, text]) to be passed to $self->msg. Rules:
+#  - never from a remote command or a script, never without a verified credential (so an unauthenticated session can
+#    not take over a callsign), never over AX.25;
+#  - another callsign: privilege 9 only; the callsign is matched exactly (no SSID or prefix inheritance, no creation);
+#  - own callsign: the session privilege must reach the record's privilege.
+sub ssh_key_target
+{
+	my ($chan, $arg) = @_;
+	return (undef, 'e5') if $chan->remotecmd || $chan->inscript;
+	return (undef, 'e5') unless ssh_session_verified($chan);
+	my $me = uc $chan->call;
+	my $call = (defined $arg && length $arg) ? uc $arg : $me;
+	return (undef, 'e5') if $call ne $me && $chan->priv < 9;
+	my $ref = get_current($call);
+	return (undef, 'e3', 'User record for', $call) unless $ref && ($ref->{call} || '') eq $call;
+	return (undef, 'e5') unless $ref->is_user || $ref->is_node;
+	return (undef, 'e5') if $call eq $me && $chan->priv < ($ref->priv || 0);
+	return $ref;
+}
+
+# The node's own key pair lives in the record of $main::mycall (always present: cluster.pl refuses to start without it).
+sub ssh_node_keys
+{
+	my $u = defined($main::mycall) && length($main::mycall) ? get_current($main::mycall) : undef;
+	return unless $u;
+	return ($u->{ssh_node_pubkey}, $u->{ssh_node_privkey});
+}
+
+# Both fields are written in ONE record update, or neither is.
+sub set_ssh_node_keys
+{
+	my ($pub, $priv) = @_;
+	return (0, 0) unless defined($main::mycall) && length($main::mycall);
+	my $u = get_current($main::mycall) or return (0, 0);
+	return (0, 0) unless ($u->{call} // '') eq $main::mycall;
+	return $u->change_fields({ssh_node_pubkey => $pub, ssh_node_privkey => $priv}) if defined $pub && defined $priv;
+	return (0, 0) if defined $pub || defined $priv;
+	return $u->change_fields({}, ['ssh_node_pubkey', 'ssh_node_privkey']);
+}
+
 # iterate through the complete users file
 #
 # This expects a reference to a function with the shape &process([decoded] DXUser reference)
@@ -1706,7 +1841,10 @@ sub export
 			}
 
 			# only store users that are reasonably active or have useful information
-			print $fh "$key\t" . Encode::encode("UTF-8", encode($ref)) . "\n";
+			# The canonical user_json keeps the node's own SSH key pair (it is the backup/restore source, like the passwords);
+			# an export to an explicitly named file never carries the private key.
+			my $out = ($name eq 'user_json' || !exists $ref->{ssh_node_privkey}) ? $ref : _without_ssh_node($ref);
+			print $fh "$key\t" . Encode::encode("UTF-8", encode($out)) . "\n";
 			++$count;
 		}
 	}
@@ -1810,6 +1948,16 @@ sub export
 			while (my $row = $final->fetchrow_arrayref) {
 				my ($call, $data) = @$row;
 				next if $omit_export{$call};
+				if ($name ne 'user_json' && index($data, 'ssh_node_privkey') >= 0) {
+					my $rec = eval { decode($data) };
+					my $clean = $rec ? encode(_without_ssh_node($rec)) : undef;
+					unless (defined $clean) {
+						# never write the private key to a named export: fail closed
+						LogDbg('dxuser', "Export: record omitted from named export (cannot remove SSH node key)");
+						next;
+					}
+					$data = $clean;
+				}
 				print {$finalfh} "$call\t" . Encode::encode('UTF-8', $data) . "\n"
 					or die "Export final row write: $!";
 				++$final_count;

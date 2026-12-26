@@ -2411,6 +2411,46 @@ uso no autorizado. Si quieres tener de nuevo tus privilegios deberás
 bien desconectarte y conectarte de nuevo (si estás en consola) o usar
 el comando SYSOP.
 
+=== 9^SET/SSHKEY <indicativo> <clave>^Define la clave pública SSH de un usuario o nodo
+=== 0^SET/SSHKEY <clave>^Define tu propia clave pública SSH
+Registra la ÚNICA clave pública con la que se puede entrar por SSH con este
+indicativo exacto (EA3CV y EA3CV-2 son independientes; no se hereda nada).
+Pega la línea que muestran ssh-keygen o PuTTYgen, por ejemplo:
+
+  set/sshkey ssh-ed25519 AAAAC3Nza... mi-portatil
+
+Se aceptan ssh-ed25519, ecdsa-sha2-nistp256/384/521 y ssh-rsa de al menos
+3072 bits; el comentario se ignora. Una clave nueva sustituye a la anterior.
+El password sigue funcionando.
+
+Debes haber entrado con tu password o con una clave autorizada: el indicativo
+solo no basta. Un sysop (privilegio 9) puede definir la clave de cualquier
+indicativo exacto; los demás, solo la suya. Un indicativo que no tiene ni
+password ni clave recibe su primera clave del sysop.
+
+Ver también UNSET/SSHKEY, SHOW/SSHKEY, SSH/KEYGEN y README_DXSSH.
+
+=== 0^UNSET/SSHKEY [<indicativo>]^Elimina una clave pública SSH
+Elimina la clave pública SSH de tu indicativo o, el sysop, la de otro
+indicativo exacto. Las entradas con esa clave cesan de inmediato; las sesiones
+ya abiertas no se cierran (usa DISCONNECT).
+
+=== 0^SHOW/SSHKEY [<indicativo>]^Muestra el tipo y la huella de una clave pública SSH
+Muestra el tipo y la huella SHA256 de la clave registrada para tu indicativo
+o, el sysop, para otro indicativo exacto. STAT/USER muestra la clave completa.
+
+=== 9^SSH/KEYGEN [replace]^Crea la pareja de claves SSH de autenticación del nodo
+El nodo usa esta pareja para entrar en otros nodos con "auth key" en el guion
+de conexión. Se crea automáticamente al habilitar DXSSH si no existe.
+SSH/KEYGEN la crea si no hay ninguna; una pareja existente (incluso dañada)
+solo se sustituye con SSH/KEYGEN REPLACE, y después cada nodo par debe recibir
+la nueva clave pública (ver SSH/SHOWKEY). La clave privada se guarda en el
+registro del propio nodo y nunca se muestra.
+
+=== 9^SSH/SHOWKEY^Muestra la clave pública SSH del propio nodo
+Muestra la clave pública y la huella de la pareja de autenticación del nodo,
+para registrarla en cada nodo par con SET/SSHKEY <indicativo de este nodo> <clave>.
+
 === 9^SET/PASSWORD <indicativo> <cadena>^Define un password para un usuario
 El password sólo puede ser definido en primer lugar por el sysop. La cadena
 puede contener cualquier carácter.

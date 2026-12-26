@@ -6,12 +6,24 @@ use lib "$FindBin::Bin/..";
 use Getopt::Long qw(GetOptions);
 use DXSSH::Wire qw(native_root private_dir private_file valid_port valid_ip);
 my $parent; my @listeners;
-my ($runtime,$key,$known,$address,$port,$timeout,$check,$keygen,$help,$verbose);
+my ($runtime,$key,$known,$address,$port,$timeout,$check,$keygen,$help,$verbose,$authkeygen,$authcheck);
 $address='127.0.0.1'; $port=2222; $timeout=30;
-GetOptions('parent=i'=>\$parent,'runtime=s'=>\$runtime,'host-key=s'=>\$key,'known-hosts=s'=>\$known,'listen=s'=>\$address,'port=i'=>\$port,'listener=s@'=>\@listeners,'timeout=i'=>\$timeout,'check'=>\$check,'keygen=s'=>\$keygen,'help'=>\$help,'verbose'=>\$verbose) or die "Invalid options\n";
-if($help){print "gateway.pl --check | --keygen /private/path/ssh_host_ed25519_key | --runtime DIR --host-key FILE --known-hosts FILE [--listener 127.0.0.1,7322 --listener ::1,7322 --timeout 30 --verbose]\n";exit 0;}
+GetOptions('auth-keygen'=>\$authkeygen,'auth-check'=>\$authcheck,'parent=i'=>\$parent,'runtime=s'=>\$runtime,'host-key=s'=>\$key,'known-hosts=s'=>\$known,'listen=s'=>\$address,'port=i'=>\$port,'listener=s@'=>\@listeners,'timeout=i'=>\$timeout,'check'=>\$check,'keygen=s'=>\$keygen,'help'=>\$help,'verbose'=>\$verbose) or die "Invalid options\n";
+if($help){print "gateway.pl --check | --keygen /private/path/ssh_host_ed25519_key | --auth-keygen | --auth-check (private key on stdin) | --runtime DIR --host-key FILE --known-hosts FILE [--listener 127.0.0.1,7322 --listener ::1,7322 --timeout 30 --verbose]\n";exit 0;}
 require DXSSH::LibSSH;
 my $v=DXSSH::LibSSH::init();
+# Helpers for the node's own authentication key pair. Short-lived, no network, no database, nothing written to disk:
+# the pair travels only on this process's standard streams, to the DXSpider process that started it.
+if($authkeygen){
+    my ($pub,$priv)=DXSSH::LibSSH::generate_pair();
+    print "$pub\n$priv"; exit 0;
+}
+if($authcheck){
+    local $/; binmode(STDIN); my $pem=<STDIN>; $pem='' unless defined $pem;
+    die "DXSSH: invalid key\n" if length($pem)>4096;
+    my $pub=DXSSH::LibSSH::pub_from_priv($pem) or die "DXSSH: invalid key\n";
+    print "$pub\n"; exit 0;
+}
 require Mojolicious;
 require Mojo::IOLoop;
 require DXSSH::Gateway;

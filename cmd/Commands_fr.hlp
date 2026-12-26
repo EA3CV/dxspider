@@ -2393,6 +2393,48 @@ usage abusif. Pour récupérer vos privilèges, il faudra soit vous
 déconnecter et reconnecter (si vous êtes à la console), soit utiliser
 la commande SYSOP.
 
+=== 9^SET/SSHKEY <indicatif> <clé>^Définit la clé publique SSH d'un utilisateur ou d'un noeud
+=== 0^SET/SSHKEY <clé>^Définit votre propre clé publique SSH
+Enregistre l'UNIQUE clé publique permettant de se connecter en SSH avec cet
+indicatif exact (EA3CV et EA3CV-2 sont indépendants ; rien n'est hérité).
+Collez la ligne affichée par ssh-keygen ou PuTTYgen, par exemple :
+
+  set/sshkey ssh-ed25519 AAAAC3Nza... mon-portable
+
+Sont acceptées : ssh-ed25519, ecdsa-sha2-nistp256/384/521 et ssh-rsa d'au
+moins 3072 bits ; le commentaire est ignoré. Une nouvelle clé remplace la
+précédente. Le mot de passe continue de fonctionner.
+
+Vous devez être connecté avec votre mot de passe ou une clé autorisée :
+l'indicatif seul ne suffit pas. Un sysop (privilège 9) peut définir la clé de
+n'importe quel indicatif exact ; les autres, seulement la leur. Un indicatif
+sans mot de passe ni clé reçoit sa première clé du sysop.
+
+Voir aussi UNSET/SSHKEY, SHOW/SSHKEY, SSH/KEYGEN et README_DXSSH.
+
+=== 0^UNSET/SSHKEY [<indicatif>]^Supprime une clé publique SSH
+Supprime la clé publique SSH de votre indicatif ou, pour le sysop, d'un autre
+indicatif exact. Les connexions avec cette clé cessent aussitôt ; les sessions
+déjà ouvertes ne sont pas fermées (utilisez DISCONNECT).
+
+=== 0^SHOW/SSHKEY [<indicatif>]^Affiche le type et l'empreinte d'une clé publique SSH
+Affiche le type et l'empreinte SHA256 de la clé enregistrée pour votre
+indicatif ou, pour le sysop, un autre indicatif exact. STAT/USER affiche la
+clé complète.
+
+=== 9^SSH/KEYGEN [replace]^Crée la paire de clés SSH d'authentification du noeud
+Le noeud utilise cette paire pour se connecter aux autres noeuds avec "auth
+key" dans le script de connexion. Elle est créée automatiquement quand DXSSH
+est activé et qu'aucune n'existe. SSH/KEYGEN la crée s'il n'y en a pas ; une
+paire existante (même endommagée) n'est remplacée que par SSH/KEYGEN REPLACE,
+après quoi chaque noeud voisin doit recevoir la nouvelle clé publique (voir
+SSH/SHOWKEY). La clé privée est conservée dans l'enregistrement du noeud et
+n'est jamais affichée.
+
+=== 9^SSH/SHOWKEY^Affiche la clé publique SSH du noeud
+Affiche la clé publique et l'empreinte de la paire d'authentification du noeud,
+à enregistrer chez chaque voisin avec SET/SSHKEY <indicatif de ce noeud> <clé>.
+
 === 9^SET/PASSWORD <indicatif> <chaîne>^Définit le mot de passe d'un utilisateur
 Le mot de passe d'un utilisateur ne peut être défini que par un sysop ayant
 le niveau de privilèges maximal. La chaîne peut contenir n'importe quels

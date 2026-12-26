@@ -114,7 +114,7 @@ package DXSSH::Gateway::Session;
 use strict;
 use warnings;
 use Scalar::Util qw(weaken);
-use DXSSH::Wire qw(frame take_frame password_to_wire password_from_wire valid_ip valid_host valid_port private_file socket_path LIMIT QUEUE_LIMIT shell_decode);
+use DXSSH::Wire qw(frame take_frame password_to_wire password_from_wire privkey_from_wire valid_ip valid_host valid_port private_file socket_path LIMIT QUEUE_LIMIT shell_decode);
 use constant { AGAIN=>-2, EOF=>-127, AUTH_AGAIN=>4, MAX_WORK=>8, CHUNK=>16384 };
 sub L { goto &DXSSH::Gateway::L; }
 sub _guard {
@@ -172,11 +172,29 @@ sub _local_read {
     if ($s->{state} eq 'tx_request') {
         die if length($s->{wire}) || ($r->{op}//'') ne 'connect' || ($r->{v}//0)!=1;
         die unless valid_host($r->{host}) && valid_port($r->{port}) && defined($r->{login}) && !ref($r->{login}) && $r->{login}=~/\A[A-Za-z0-9\/-]{3,25}\z/;
-        $s->{password}=password_from_wire(delete $r->{password});
+        # auth=>'key' selects the node's own key pair; the password field must then be absent (never a fallback).
+        my $auth=defined($r->{auth}) ? $r->{auth} : 'password';
+        die unless !ref($auth) && ($auth eq 'password' || $auth eq 'key');
+        if($auth eq 'key') { die if exists $r->{password}; $s->{authkey_pem}=privkey_from_wire(delete $r->{key}); }
+        else { die if exists $r->{key}; $s->{password}=password_from_wire(delete $r->{password}); }
+        $s->{auth}=$auth; delete $r->{auth};
         @$s{qw(host port login)}=@$r{qw(host port login)};
         $s->{state}='tx_tcp'; $s->_tcp_connect;
     } else {
         my $m=delete $s->{auth_message} or die;
+        if (delete $s->{probe}) {
+            my $ok=(($r->{op}//'') eq 'key_ok' && ($r->{v}//0)==1) ? 1 : 0;
+            die if length($s->{wire});
+            # The probe connection to the node ends here; it is not the session's backend stream.
+            if (my $st=delete $s->{local}) { $st->unsubscribe($_) for qw(read error close); $st->close; }
+            my $rc=1;
+            if ($ok) { $rc=L('ssh_message_auth_reply_pk_ok_simple',$m); }
+            else { L('ssh_message_auth_set_methods',$m,6); $rc=L('ssh_message_reply_default',$m); }
+            L('ssh_message_free',$m);
+            die if $rc!=0;
+            $s->{wire}=''; $s->{state}='rx_auth'; $s->_update_watch; $s->_later;
+            return;
+        }
         if (($r->{op}//'') ne 'accepted' || ($r->{v}//0)!=1) {
             L('ssh_message_reply_default',$m); L('ssh_message_free',$m);
             $s->close('admission_denied'); return;
@@ -278,6 +296,22 @@ sub _backend_connect {
         $w->_guard(sub{ $w->_attach_local($stream); $w->_local_write($payload); $payload=''; },'backend_unavailable');
     });
 }
+# Public key: a short authorization probe ('probe_key') or the admission request ('authenticate', method publickey).
+# The key is the PUBLIC line taken from the same message libssh verified; no private material is involved.
+sub _backend_connect_key {
+    my ($s,$user,$key,$probe)=@_; my $g=$s->{owner} or die;
+    my $path=socket_path($g->{runtime},'in.sock',1);
+    my $payload=frame($probe ? {v=>1,op=>'probe_key',call=>$user,key=>$key}
+        : {v=>1,op=>'authenticate',method=>'publickey',terminal_control=>1,exit_control=>1,call=>$user,key=>$key,peer=>$s->{peer},local=>$s->{local_ip},peerport=>$s->{peerport},localport=>$s->{localport}});
+    my $w=$s; weaken($w);
+    $s->{local_client_id}=Mojo::IOLoop->client({path=>$path,timeout=>5}=>sub{
+        my ($loop,$err,$stream)=@_;
+        unless($w && !$w->{closed}){ $stream->close if $stream; return; }
+        delete $w->{local_client_id};
+        if($err || !$stream) { $w->close('backend_unavailable'); return; }
+        $w->_guard(sub{ $w->_attach_local($stream); $w->_local_write($payload); $payload=''; },'backend_unavailable');
+    });
+}
 sub _watch_remote {
     my ($s)=@_; my $h=$s->{remote_handle} or return;
     my $r=Mojo::IOLoop->singleton->reactor;
@@ -325,7 +359,7 @@ sub _drive {
     my ($s)=@_; my $ssh=$s->{ssh}; my $st=$s->{state};
     if($st eq 'rx_kex') {
         my $rc=L('ssh_handle_key_exchange',$ssh); return if $rc==AGAIN; die if $rc!=0;
-        L('ssh_set_auth_methods',$ssh,2); $s->{state}='rx_auth';
+        L('ssh_set_auth_methods',$ssh,6); $s->{state}='rx_auth';  # 2 password | 4 public key
     }
     if($s->{state} eq 'rx_wait_backend') {
         # No processing of further network input while the password decision is pending.
@@ -360,6 +394,21 @@ sub _message {
             $s->_backend_connect($u,$p); return;
         }
     }
+    # Public key. A probe (no signature yet) is part of the SSH protocol, not a new connection or an attempt: the node says
+    # whether this key is authorized for the call and only then is "pk_ok" answered. A signed request that libssh verified
+    # (VALID) goes to the node for admission; a failed or invalid one adds to the same existing attempt counter as a wrong
+    # password. No new limit, counter or close reason.
+    if($st eq 'rx_auth' && $t==1 && $sub==4) {
+        my $state=L('ssh_message_auth_publickey_state',$m);
+        if($state!=DXSSH::LibSSH::SSH_PUBLICKEY_STATE_NONE) { ++$s->{attempts}; }
+        my $u=L('ssh_message_auth_user',$m); my $key=DXSSH::LibSSH::message_pubkey($m);
+        if(defined($u) && $u=~/\A[A-Za-z0-9\/-]{3,25}\z/ && defined($key) &&
+           ($state==DXSSH::LibSSH::SSH_PUBLICKEY_STATE_NONE || $state==DXSSH::LibSSH::SSH_PUBLICKEY_STATE_VALID)) {
+            $s->{auth_message}=$m; $s->{state}='rx_wait_backend';
+            $s->{probe}=1 if $state==DXSSH::LibSSH::SSH_PUBLICKEY_STATE_NONE;
+            $s->_backend_connect_key($u,$key,$s->{probe}); return;
+        }
+    }
     my ($rc,$activate);
     if($st eq 'rx_auth' && $t==4 && (L('ssh_message_service_service',$m)//'') eq 'ssh-userauth') {
         $rc=L('ssh_message_service_reply_success',$m);
@@ -381,7 +430,7 @@ sub _message {
     } else {
         # Duplicate/late PTY, exec, subsystem, forwarding, agent, second session,
         # public key, none: default reject.
-        L('ssh_message_auth_set_methods',$m,2) if $t==1;
+        L('ssh_message_auth_set_methods',$m,6) if $t==1;
         $rc=L('ssh_message_reply_default',$m);
     }
     L('ssh_message_free',$m);
@@ -417,10 +466,21 @@ sub _tx_step {
         $s->{state}='tx_auth';
     }
     if($s->{state} eq 'tx_auth') {
-        my $p=$s->{password}; die unless defined($p) && length($p);
-        my $rc=L('ssh_userauth_password',$ssh,undef,$p); return if $rc==AUTH_AGAIN;
-        delete $s->{password};
-        if($rc!=0){ $s->close('password_denied'); return; }
+        if(($s->{auth}//'password') eq 'key') {
+            # Key authentication only: no password exists in this session and none is ever tried.
+            unless($s->{authkey}) {
+                $s->{authkey}=DXSSH::LibSSH::import_privkey(delete $s->{authkey_pem});
+                unless($s->{authkey}) { $s->close('key_unusable'); return; }
+            }
+            my $rc=L('ssh_userauth_publickey',$ssh,undef,$s->{authkey}); return if $rc==AUTH_AGAIN;
+            L('ssh_key_free',delete $s->{authkey});
+            if($rc!=0){ $s->close('key_denied'); return; }
+        } else {
+            my $p=$s->{password}; die unless defined($p) && length($p);
+            my $rc=L('ssh_userauth_password',$ssh,undef,$p); return if $rc==AUTH_AGAIN;
+            delete $s->{password};
+            if($rc!=0){ $s->close('password_denied'); return; }
+        }
         $s->{channel}=L('ssh_channel_new',$ssh) or die;
         $s->{state}='tx_open';
     }
@@ -532,7 +592,8 @@ sub close {
     Mojo::IOLoop->remove(delete $s->{local_client_id}) if defined $s->{local_client_id};
     Mojo::IOLoop->remove(delete $s->{dns_timer}) if defined $s->{dns_timer};
     if (my $sp=delete $s->{resolver}) { my $pid=eval { $sp->pid }; kill 'KILL',$pid if $pid && $pid>1; }
-    delete $s->{client}; delete $s->{password}; delete $s->{wire}; delete $s->{to_ssh};
+    delete $s->{client}; delete $s->{password}; delete $s->{wire}; delete $s->{to_ssh}; delete $s->{authkey_pem};
+    if(my $k=delete $s->{authkey}){ L('ssh_key_free',$k); }
     if(my $h=$s->{remote_handle}) { Mojo::IOLoop->singleton->reactor->remove($h) if $s->{watching}; }
     if(my $m=delete $s->{auth_message}){ L('ssh_message_free',$m); }
     if(my $ssh=delete $s->{ssh}) {

@@ -7,7 +7,8 @@ use MIME::Base64 qw(encode_base64 decode_base64);
 use Socket qw(AF_INET AF_INET6 inet_pton);
 use Cwd qw(realpath);
 use File::Basename qw(dirname);
-our @EXPORT_OK = qw(native_root frame take_frame password_to_wire password_from_wire valid_ip valid_host valid_port private_dir private_file socket_path LIMIT QUEUE_LIMIT shell_output shell_decode);
+our @EXPORT_OK = qw(native_root frame take_frame password_to_wire password_from_wire valid_ip valid_host valid_port private_dir private_file socket_path LIMIT QUEUE_LIMIT shell_output shell_decode
+    pubkey_normalize pubkey_fingerprint privkey_valid privkey_to_wire privkey_from_wire);
 use constant LIMIT => 8192;
 use constant QUEUE_LIMIT => 262144;
 my $json = JSON::PP->new->utf8->canonical->allow_nonref(0)->max_depth(5);
@@ -62,6 +63,74 @@ sub password_from_wire {
     die "DXSSH: invalid password field\n" unless defined($s) && !ref($s) && length($s)<=1368 && $s =~ /\A[A-Za-z0-9+\/]+={0,2}\z/;
     my $p = decode_base64($s);
     die "DXSSH: invalid password field\n" unless password_to_wire($p) eq $s;
+    return $p;
+}
+# SSH public keys (authorization and wire). Pure Perl: the node never loads libssh. A key is accepted only as the
+# single-line "TYPE BASE64 [comment]" form printed by OpenSSH and PuTTYgen; options, several lines, RFC 4716 and anything
+# whose blob is not exactly the declared type are refused, not repaired. The canonical form is "TYPE BASE64" re-encoded
+# from the blob, so two spellings of one key compare equal as strings. Allowed: ssh-ed25519, ecdsa-sha2-nistp256/384/521
+# and ssh-rsa of at least 3072 bits (RSA signatures use SHA-2 only; SHA-1 is not accepted by the gateway).
+use constant PUBKEY_MAX => 2048;
+my %ECC_POINT = ('nistp256'=>65, 'nistp384'=>97, 'nistp521'=>133);
+sub _blob_strings {
+    my ($blob)=@_; my @s; my $pos=0;
+    while ($pos < length($blob)) {
+        return unless $pos+4 <= length($blob);
+        my $n=unpack('N',substr($blob,$pos,4)); $pos+=4;
+        return unless $n <= length($blob)-$pos;
+        push @s,substr($blob,$pos,$n); $pos+=$n;
+    }
+    return @s;
+}
+sub pubkey_normalize {
+    my ($line)=@_;
+    return undef unless defined($line) && !ref($line) && length($line) && length($line)<=PUBKEY_MAX && $line !~ /[\0\r\n]/;
+    my ($type,$b64,$rest)=$line =~ /\A[ \t]*(ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|ssh-rsa)[ \t]+([A-Za-z0-9+\/]+={0,2})(?:[ \t]+(.*))?\z/s or return undef;
+    return undef if defined($rest) && $rest =~ /[\x00-\x08\x0b-\x1f\x7f]/;
+    my $blob=decode_base64($b64);
+    return undef unless length($blob) && length($blob)<=1536;
+    my @s=_blob_strings($blob) or return undef;
+    return undef unless $s[0] eq $type;
+    if ($type eq 'ssh-ed25519') {
+        return undef unless @s==2 && length($s[1])==32;
+    } elsif ($type =~ /\Aecdsa-sha2-(nistp(?:256|384|521))\z/) {
+        my $curve=$1;
+        return undef unless @s==3 && $s[1] eq $curve && length($s[2])==$ECC_POINT{$curve} && substr($s[2],0,1) eq "\x04";
+    } else {
+        return undef unless @s==3;
+        my $n=$s[2]; $n =~ s/\A\0+//;
+        return undef unless length($n) && unpack('C',substr($n,0,1))>0;
+        my $bits=(length($n)-1)*8 + length(sprintf('%b',unpack('C',substr($n,0,1))));
+        return undef unless $bits>=3072 && $bits<=16384;
+    }
+    my $canon=encode_base64($blob,'');
+    return "$type $canon";
+}
+sub pubkey_fingerprint {
+    my ($key)=@_;
+    my $k=pubkey_normalize($key) or return undef;
+    my (undef,$b64)=split / /,$k,2;
+    require Digest::SHA;
+    my $fp=MIME::Base64::encode_base64(Digest::SHA::sha256(decode_base64($b64)),'');
+    $fp =~ s/=+\z//;
+    return "SHA256:$fp";
+}
+# Private key (OpenSSH PEM text exported by libssh). Only the shape is checked here; libssh imports it. Never logged.
+sub privkey_valid {
+    my ($p)=@_;
+    return 0 unless defined($p) && !ref($p) && length($p)>=100 && length($p)<=3072;
+    return $p =~ /\A-----BEGIN OPENSSH PRIVATE KEY-----\n[A-Za-z0-9+\/=\n]+-----END OPENSSH PRIVATE KEY-----\n?\z/ ? 1 : 0;
+}
+sub privkey_to_wire {
+    my ($p)=@_;
+    die "DXSSH: invalid private key\n" unless privkey_valid($p) && utf8::downgrade($p,1);
+    return encode_base64($p,'');
+}
+sub privkey_from_wire {
+    my ($s)=@_;
+    die "DXSSH: invalid private key field\n" unless defined($s) && !ref($s) && length($s)<=4200 && $s =~ /\A[A-Za-z0-9+\/]+={0,2}\z/;
+    my $p=decode_base64($s);
+    die "DXSSH: invalid private key field\n" unless privkey_valid($p) && encode_base64($p,'') eq $s;
     return $p;
 }
 sub valid_ip {

@@ -123,8 +123,10 @@ server, the sysop can obtain the fingerprint using:
 
    ssh-keygen -lf /spider/local_data/ssh/ssh_host_ed25519_key.pub
 
-SSH requires a DXSpider password; SSH public keys are used for server
-identity, not password-free user authentication. No operating-system
+SSH accepts either the DXSpider password or, if the user has registered
+one, the SSH public key of that exact callsign (see "Public-key
+authentication" at the end of this file). The server's own host key
+identifies the server to clients. No operating-system
 shell, exec, SFTP or forwarding is provided. Normal cluster commands,
 including bye, quit and exit, work as usual. Telnet remains available.
 
@@ -185,7 +187,14 @@ In /spider/connect/<remote-node>, using the normal filename convention:
    connect ssh remote.example.net 7322
    'login:' 'LOCAL-NODE-CALL'
    'password:' 'REMOTE-DXUSER-PASSWORD'
-   client REMOTE-NODE-CALL ssh
+
+To authenticate with this node's own SSH key pair instead of a password,
+replace the 'password:' line by "auth key" (see "Public-key authentication"):
+
+   timeout 30
+   connect ssh remote.example.net 7322
+   'login:' 'LOCAL-NODE-CALL'
+   auth key
 
 Replace all placeholders with the actual node callsigns, host and remote
 DXUser password. The login identifies the LOCAL node to the REMOTE node.
@@ -208,3 +217,132 @@ DXSpider. Existing Telnet ports remain unchanged. Preserve host keys for
 future use. Review the debug log for DXSSH messages and connection logs
 for transport=ssh or transport=telnet. Failure of an SSH dependency or
 listener should leave Telnet available; report unexpected behaviour.
+
+
+PUBLIC-KEY AUTHENTICATION
+==============================================================================
+Besides the DXSpider password, SSH accepts public-key authentication for users
+and for node links. Telnet and AX.25 are not affected: they keep using the
+password exactly as before. Nothing changes for an account that has no key.
+
+How it works
+  * Each callsign (exact string: EA3CV and EA3CV-2 are different accounts and
+    never share or inherit a key) can register ONE SSH public key, stored in
+    its DXUser record (the existing users database; no new file or table).
+  * An SSH login with a key is checked against the registered key and then
+    goes through the same admission as a password login: lockout, bumpexisting,
+    privileges, allowmultiple (not applied to SSH), TML and node/user type.
+    A key is a credential, not an exemption.
+  * The authentication methods are independent. A client that offers a wrong
+    key is rejected; DXSpider never falls back to the password for it (the
+    client may try the password afterwards, if it is configured to). The
+    same limit of three authentication attempts per connection applies.
+  * A user whose key was used is treated as having proved the credential:
+    commands that need a verified login (set/sshkey, set/password...) are
+    available, exactly as after a password login.
+  * Accepted keys: ssh-ed25519, ecdsa-sha2-nistp256/384/521 and ssh-rsa of at
+    least 3072 bits. One line "TYPE BASE64 [comment]" without options. The
+    comment is not stored.
+
+Commands
+  set/sshkey [CALL] KEY    register (or replace) the public key
+  unset/sshkey [CALL]      remove it
+  show/sshkey [CALL]       show type and fingerprint (SHA256:...), not the key
+  ssh/keygen               create the node's own key pair (sysop, priv 9)
+  ssh/keygen replace       replace it explicitly
+  ssh/showkey              show the node's public key and fingerprint
+  stat/user CALL           priv 9 only: line "SSH Public Key:" under Password
+Users manage their own key; a sysop (priv 9, verified login, never from a
+script, remote command or AX.25) may manage the key of another exact callsign.
+An account without password or key cannot register its first key by itself:
+the sysop does it. The same key may be registered for several callsigns.
+Nothing is ever printed or logged about a private key.
+
+For the sysop: enabling it
+  1. Nothing to install: a node with DXSSH enabled creates its own ED25519
+     key pair on first start if it has none (never replacing an existing one;
+     an inconsistent pair is reported and left alone). ssh/showkey shows the
+     public part; ssh/keygen replace creates a new pair at once: the peers
+     that trust the old one must then be given the new public key.
+  2. Give the public key of the node to the remote sysop, who registers it for
+     the callsign of this node: on the remote node, as sysop,
+        set/sshkey LOCAL-NODE-CALL ssh-ed25519 AAAA...
+     (the remote DXUser of the LOCAL node must exist, as for any link).
+  3. In the connect script use "auth key" instead of the password line
+     (see above). "auth password" is a synonym of the usual password pair. A
+     script has one method or the other; there is no fallback between them.
+  4. Backups: the user database export (export_users, no argument, the
+     user_json backup used for restores) keeps the user keys AND the node's
+     key pair, so a restore returns the same identity and the peers need no
+     change. An export to a named file never contains the node's key pair.
+     Treat the backup as a secret, as it already is for passwords.
+  5. Host keys (identity of this server towards clients) are separate from
+     the node's authentication key pair; do not mix them.
+  The private key is stored in the same DXUser record as the node's own call
+  and is only used to authenticate outgoing links; it is never shown.
+
+For users: registering a key
+  Linux and macOS (OpenSSH):
+     ssh-keygen -t ed25519
+     cat ~/.ssh/id_ed25519.pub        # copy this one line
+     ssh -p 7322 CALLSIGN@HOST        # log in with the password, then:
+     set/sshkey ssh-ed25519 AAAA... you@host
+     (next time: ssh -p 7322 CALLSIGN@HOST uses the key)
+  To make sure only the key is tried:
+     ssh -o PreferredAuthentications=publickey -i ~/.ssh/id_ed25519 -p 7322 CALLSIGN@HOST
+  If you have many keys in an agent, use -o IdentitiesOnly=yes -i FILE so
+  that only the intended key is offered (keys that are merely offered and
+  not registered for the callsign are not login attempts).
+  Windows:
+     * Windows 10/11 include OpenSSH: ssh-keygen and ssh work as above in
+       PowerShell (keys under %USERPROFILE%\.ssh).
+     * PuTTY: run PuTTYgen, generate an Ed25519 (or RSA 3072+) key, copy the
+       text under "Public key for pasting into OpenSSH authorized_keys file"
+       (this is the line to give to set/sshkey), save the private key (.ppk),
+       and in PuTTY select it in Connection > SSH > Auth > Credentials;
+       Pageant can hold it. Use "Connection > Data > Auto-login username"
+       with your callsign.
+  Terminal and logging programs: connect with ssh -T (no terminal) or with a
+  terminal as you prefer; both work with keys. Keep the private key
+  passphrase-protected.
+
+For developers of radio, logging and cluster applications
+  * Use a normal SSH library (libssh, libssh2, Paramiko, asyncssh, JSch, ...)
+    and the callsign as user name; no DXSpider-specific protocol exists.
+  * Authenticate with "publickey" using the key registered for that exact
+    callsign. Do not offer several keys: each failed signature counts as an
+    attempt (3 per connection). Do not retry in a loop.
+  * Offering a key you merely hold (the query step of the protocol) is free:
+    it is not a login attempt. Only the signed request counts.
+  * The session is a text session like the password one; request a PTY only
+    if your program needs it (ssh -T style works).
+  * Store private keys with the operating system's secret store.
+
+Compatibility and libssh
+  The gateway uses libssh through FFI (libssh-4). The public-key calls used
+  are: ssh_message_auth_pubkey, ssh_message_auth_publickey_state,
+  ssh_message_auth_reply_pk_ok_simple, ssh_userauth_publickey and the
+  ssh_pki_* helpers. Public-key authentication was exercised with real
+  OpenSSH clients and two real nodes against libssh 0.11.5 (Debian 13) and
+  against libssh 0.10.6 (Debian 12 package libssh-4 0.10.6-0+deb12u2, not
+  installed system-wide: unpacked and loaded through LD_LIBRARY_PATH in an
+  isolated laboratory). Other libssh releases were not tested.
+  RSA keys: ssh-rsa of 3072 bits or more is accepted for authentication,
+  but a 3072-bit key line (about 570 characters) exceeds the native command
+  line limit of DXSpider (512 characters, DXCommandmode maxcmdlth), so
+  set/sshkey cannot register it. Use ed25519 or ECDSA keys, which fit.
+  Note: the number in a file name such as libssh.so.4.10.5 is the library's
+  ABI version, not the libssh release; check the release with
+  "dpkg -s libssh-4 | grep Version".
+
+Troubleshooting
+  * "Permission denied (publickey)": the key is not registered for that exact
+    callsign (try: show/sshkey CALL as sysop), or the server received a
+    different key from your agent (use -i FILE -o IdentitiesOnly=yes).
+  * The node key is reported as inconsistent in the debug log: the stored
+    public and private halves do not match; nothing was replaced. Use
+    ssh/keygen replace after checking the backup.
+  * Remote link "key_denied": the remote node does not have this node's public
+    key registered for the local node call.
+  * The native repeated-login policy (TML) limits fast repeated logins of the
+    same callsign; it is not modified and applies to keys as well.
