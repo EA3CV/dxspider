@@ -87,6 +87,7 @@ die $@ if $@;
 
 $expr = join ' ', @ARGV if @ARGV;
 
+my $found = 0;	# set when any query produced output; used for the exit status
 for (;;) {
 	if ($expr) {
 		$myexpr = $expr;
@@ -103,10 +104,11 @@ for (;;) {
 	my @out = map {"$_\n"} handle($self, $myexpr);
 	shift @out;   # remove return code
 	print @out;
+	$found = 1 if @out > 0;
 	last if $expr;
 }
 
-exit @out > 0 ? 0 : 1;
+exit($found ? 0 : 1);
 
 sub help
 {

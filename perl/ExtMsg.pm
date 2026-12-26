@@ -170,8 +170,9 @@ sub dequeue
 		$conn->{linesin} += @lines;
 		$Msg::total_lines_in += @lines;
 		while (defined ($msg = shift @lines)) {
-			dbg("connect $conn->{cnum}: $msg") if $conn->{state} ne 'C' && isdbg('connect');
-		
+			# the line typed while the node waits for the password is never traced
+			dbg("connect $conn->{cnum}: " . ($conn->{state} eq 'WP' ? '[REDACTED password]' : $msg)) if $conn->{state} ne 'C' && isdbg('connect');
+
 			$msg =~ s/\xff\xfa.*\xff\xf0|\xff[\xf0-\xfe].//g; # remove telnet options
 #			$msg =~ s/[\x00-\x08\x0a-\x19\x1b-\x1f\x80-\x9f]/./g;         # immutable CSI sequence + control characters
 			
@@ -447,7 +448,8 @@ sub _dochat
 			}
 			if ($line =~ /\Q$expect/i) {
 				if (length $send) {
-					dbg("connect $conn->{cnum}: got: \"$expect\" sending: \"$send\"") if isdbg('connect');
+					# what a connect script answers to a password prompt is never traced
+					dbg("connect $conn->{cnum}: got: \"$expect\" sending: \"" . ($expect =~ /pass|word|pwd|secret|phrase/i ? '[REDACTED password]' : $send) . "\"") if isdbg('connect');
                     # Record the exact identity transmitted by the outbound
                     # connect script, only at the moment it is actually sent.
                     # This is not the remote node name and is never inferred.

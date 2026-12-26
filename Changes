@@ -31,6 +31,18 @@
    the same colon column. Authentication and storage are unchanged. The
    password is plain text: use SSH or DXWeb behind HTTPS, not Telnet, to
    read it.
+9. crontab: month names (jan-dec) and weekday names (sun-sat), alone,
+   in ranges and with steps, are accepted in the month and weekday
+   fields, and 7 is accepted as Sunday (stored as 0).
+10. showdx: the exit status is 0 when any query produced output and 1
+    only when none did (it depended on the last query alone).
+11. Sun::Calculate_LatLonAlt no longer loops for ever with non-numeric
+    (NaN) input: the iteration is capped at 100 steps. Normal results are
+    unchanged.
+12. connect scripts and the Telnet login: the line typed while the node
+    waits for a password, and what a script sends in reply to a password
+    prompt, are shown as [REDACTED password] in the debug log (category
+    connect).
 24Dec26======================================================================
 1. Fixes for show/connect and stat/user. show/connect: size
    every column from the header and all rows so that headers, IPv4/IPv6

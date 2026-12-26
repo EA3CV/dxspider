@@ -855,12 +855,13 @@ sub Calculate_LatLonAlt
 	my $xkmper=6378.135;
 	my $lat=atan2($z,$range);
 	my ($phi,$c);
+	my $iterations = 0;	# the iteration converges in a few steps; the cap stops non-numeric (NaN) input from looping for ever
 	do
 	{
 		$phi=$lat;
 		$c=1/sqrt(1-$e2*sin($phi)**2);
 		$lat=atan2($z+$xkmper*$c*$e2*sin($phi),$range);
-	} until abs($lat-$phi) < 1e-10;
+	} until abs($lat-$phi) < 1e-10 || ++$iterations >= 100;
 	my $alt=$range/cos($lat)-$xkmper*$c;
 	return ($lat,$lon,$alt,$theta); # radians and kilometers
 	

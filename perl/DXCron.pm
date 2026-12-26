@@ -131,7 +131,14 @@ sub parse
 	my $val = shift;
 	my $low = shift;
 	my $high = shift;
+	my @names = @_;		# month or weekday names, numbered from $low
 	my @req;
+
+	# Weekdays also accept 7 as Sunday (the stored value remains 0).
+	my $sunday7 = $sort eq 'wday';
+	$high = 7 if $sunday7;
+	my %name;
+	@name{@names} = ($low .. $low + $#names) if @names;
 
 	# A bare wildcard has the original unrestricted representation.
 	if ($val eq '*') {
@@ -143,6 +150,9 @@ sub parse
 	# scheduler continues to use the same lists of allowed values.
 	for my $part (split /,/, $val, -1) {
 		my ($first, $last, $step);
+		# names (jan, mon ...) are replaced by their numbers before the numeric forms are parsed
+		$part =~ s/\A([A-Za-z]{3})(?=\z|-|\/)/exists $name{lc $1} ? $name{lc $1} : $1/e;
+		$part =~ s/(?<=-)([A-Za-z]{3})(?=\z|\/)/exists $name{lc $1} ? $name{lc $1} : $1/e;
 		if ($part =~ /\A\*\/([0-9]+)\z/) {
 			($first, $last, $step) = ($low, $high, $1);
 		} elsif ($part =~ /\A([0-9]+)-([0-9]+)(?:\/([0-9]+))?\z/) {
@@ -160,6 +170,10 @@ sub parse
 		}
 	}
 	return ", $sort empty value" unless @req;
+	if ($sunday7) {
+		my %seen;
+		@req = grep { !$seen{$_}++ } map { $_ == 7 ? 0 : $_ } @req;
+	}
 	$ref->{$sort} = \@req;
 	return '';
 }
