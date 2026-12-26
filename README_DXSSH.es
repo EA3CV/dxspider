@@ -16,6 +16,29 @@ No cambiar el usuario, grupo ni propietarios de la instalacion existente.
 Diagrama (red con nodos y usuarios SSH y Telnet, build 971 o posterior):
 docs/dxssh/DXSpider_SSH_Telnet_ES.png
 
+Guías de usuario (PDF, redactadas para la build 977 y válidas también en la
+978; acceso con contraseña o clave pública con el cliente OpenSSH, y PuTTY en
+Windows), una por sistema e idioma:
+  docs/dxssh/SSH_User_Guide_Windows.es.pdf   docs/dxssh/SSH_User_Guide_Windows.en.pdf
+  docs/dxssh/SSH_User_Guide_macOS.es.pdf     docs/dxssh/SSH_User_Guide_macOS.en.pdf
+  docs/dxssh/SSH_User_Guide_Linux.es.pdf     docs/dxssh/SSH_User_Guide_Linux.en.pdf
+Están dirigidas al usuario final; el registro de una clave y la parte del
+sysop se describen más abajo en este fichero. El procedimiento con PuTTY no
+se ha probado con un cliente PuTTY real.
+
+Otras guías (texto, build 978), en español e inglés (.es.txt / .en.txt):
+  docs/dxssh/SSH_Sysop_Guide.es.txt        el sysop: qué conserva el nodo (clave
+                                           de servidor, known_hosts, par del
+                                           nodo, claves de usuario), cómo
+                                           comprobarlo, mensajes del log,
+                                           create_sysop y update_sysop
+  docs/dxssh/SSH_Recovery_Guide.es.txt     reinstalación, traslado a otra
+                                           máquina, copia, restauración y
+                                           verificación
+  docs/dxssh/SSH_Integration_Spec.es.txt   para autores de programas de log,
+                                           concurso y terminal (Windows, macOS,
+                                           Linux)
+
 Permisos de directorios. DXSSH guarda sus claves de servidor y sockets en
 local_data/ssh (modo 0700, usuario del servicio) y comprueba todos los
 directorios superiores. Solo root y el usuario del servicio pueden ser sus
@@ -116,6 +139,12 @@ SSH automaticamente. En el primer arranque correcto crea
 /spider/local_data/ssh, el par persistente de claves ED25519 de identidad
 del servidor y known_hosts. No crea usuarios de Linux. Mantener el
 directorio privado y no compartir nunca la clave privada.
+Desde la build 978 el par de claves del servidor y known_hosts se guardan
+también en el registro DXUser del indicativo propio del nodo (campos
+ssh_host_pubkey, ssh_host_privkey, ssh_known_hosts), de modo que una copia de
+la base, una restauración o un traslado a otra máquina conservan la misma
+identidad SSH. Los ficheros siguen siendo la copia operativa; una clave
+existente nunca se sustituye por la otra copia (véase SSH_Sysop_Guide.es.txt).
 
 Para probar un acceso de usuario, usar el indicativo y la contrasena
 existentes en DXSpider:
@@ -260,9 +289,9 @@ Ordenes
   set/sshkey [INDICATIVO] CLAVE   registra (o sustituye) la clave publica
   unset/sshkey [INDICATIVO]       la elimina
   show/sshkey [INDICATIVO]        muestra tipo y huella (SHA256:...), no la clave
-  ssh/keygen                      crea el par propio del nodo (sysop, priv 9)
-  ssh/keygen replace              lo sustituye de forma expresa
-  ssh/showkey                     muestra la clave publica y huella del nodo
+  set/sshnodekey                  crea el par propio del nodo (sysop, priv 9)
+  set/sshnodekey replace          lo sustituye de forma expresa
+  show/sshnodekey                 muestra la clave publica y huella del nodo
   stat/user INDICATIVO            solo priv 9: linea "SSH Public Key:" bajo Password
 Cada usuario gestiona su clave; un sysop (priv 9, entrada verificada, nunca
 desde un guion, orden remota o AX.25) puede gestionar la de otro indicativo
@@ -273,8 +302,8 @@ varios indicativos. Nunca se muestra ni se registra nada de una clave privada.
 Para el sysop
   1. Nada que instalar: un nodo con DXSSH habilitado crea su propio par ED25519
      en el primer arranque si no lo tiene (nunca sustituye uno existente; un
-     par inconsistente se avisa y se deja). ssh/showkey muestra la parte
-     publica; ssh/keygen replace crea un par nuevo de inmediato: los nodos
+     par inconsistente se avisa y se deja). show/sshnodekey muestra la parte
+     publica; set/sshnodekey replace crea un par nuevo de inmediato: los nodos
      que confiaban en el anterior deben recibir la clave publica nueva.
   2. Entregar la clave publica del nodo al sysop remoto, que la registra para
      el indicativo de este nodo; en el nodo remoto, como sysop:
@@ -284,13 +313,16 @@ Para el sysop
      contrasena (ver arriba). "auth password" es sinonimo del par habitual.
      Un script usa un metodo u otro; no hay retroceso entre ellos.
   4. Copias de seguridad: la exportacion de usuarios sin argumento (el
-     user_json que se usa para restaurar) conserva las claves de usuario Y el
-     par de claves del nodo, de modo que una restauracion devuelve la misma
-     identidad y los vecinos no deben cambiar nada. Una exportacion a un
-     fichero con nombre nunca contiene el par del nodo. Tratar la copia como
-     secreta, como ya ocurre con las contrasenas.
+     user_json que se usa para restaurar) conserva las claves de usuario, el
+     par de claves del nodo Y, desde la build 978, el par de claves del
+     servidor y known_hosts, de modo que una restauracion devuelve la misma
+     identidad y los vecinos y clientes no deben cambiar nada. Una exportacion
+     a un fichero con nombre nunca contiene las claves SSH del nodo ni
+     known_hosts. Tratar la copia como secreta, como ya ocurre con las
+     contrasenas. Véase docs/dxssh/SSH_Recovery_Guide.es.txt.
   5. Las claves del servidor (identidad de este nodo ante los clientes) son
-     distintas del par de autenticacion del nodo; no mezclarlas.
+     distintas del par de autenticacion del nodo; no mezclarlas. Ambos pares
+     se guardan en el registro del indicativo propio del nodo.
   La clave privada se guarda en el mismo registro DXUser del indicativo del
   propio nodo y solo se usa para autenticar enlaces salientes; nunca se muestra.
 
@@ -352,7 +384,7 @@ Resolucion de problemas
     indicativo exacto (como sysop: show/sshkey INDICATIVO) o el agente envio
     otra clave (usar -i FICHERO -o IdentitiesOnly=yes).
   * El par del nodo figura como inconsistente en el debug: la parte publica y
-    la privada guardadas no coinciden; no se sustituyo nada. Usar ssh/keygen
+    la privada guardadas no coinciden; no se sustituyo nada. Usar set/sshnodekey
     replace tras revisar la copia de seguridad.
   * Enlace "key_denied": el nodo remoto no tiene registrada la clave publica de
     este nodo para el indicativo del nodo local.

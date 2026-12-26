@@ -2411,7 +2411,7 @@ l'indicatif seul ne suffit pas. Un sysop (privilège 9) peut définir la clé de
 n'importe quel indicatif exact ; les autres, seulement la leur. Un indicatif
 sans mot de passe ni clé reçoit sa première clé du sysop.
 
-Voir aussi UNSET/SSHKEY, SHOW/SSHKEY, SSH/KEYGEN et README_DXSSH.
+Voir aussi UNSET/SSHKEY, SHOW/SSHKEY, SET/SSHNODEKEY et README_DXSSH.
 
 === 0^UNSET/SSHKEY [<indicatif>]^Supprime une clé publique SSH
 Supprime la clé publique SSH de votre indicatif ou, pour le sysop, d'un autre
@@ -2423,16 +2423,16 @@ Affiche le type et l'empreinte SHA256 de la clé enregistrée pour votre
 indicatif ou, pour le sysop, un autre indicatif exact. STAT/USER affiche la
 clé complète.
 
-=== 9^SSH/KEYGEN [replace]^Crée la paire de clés SSH d'authentification du noeud
+=== 9^SET/SSHNODEKEY [replace]^Crée la paire de clés SSH d'authentification du noeud
 Le noeud utilise cette paire pour se connecter aux autres noeuds avec "auth
 key" dans le script de connexion. Elle est créée automatiquement quand DXSSH
-est activé et qu'aucune n'existe. SSH/KEYGEN la crée s'il n'y en a pas ; une
-paire existante (même endommagée) n'est remplacée que par SSH/KEYGEN REPLACE,
+est activé et qu'aucune n'existe. SET/SSHNODEKEY la crée s'il n'y en a pas ; une
+paire existante (même endommagée) n'est remplacée que par SET/SSHNODEKEY REPLACE,
 après quoi chaque noeud voisin doit recevoir la nouvelle clé publique (voir
-SSH/SHOWKEY). La clé privée est conservée dans l'enregistrement du noeud et
+SHOW/SSHNODEKEY). La clé privée est conservée dans l'enregistrement du noeud et
 n'est jamais affichée.
 
-=== 9^SSH/SHOWKEY^Affiche la clé publique SSH du noeud
+=== 9^SHOW/SSHNODEKEY^Affiche la clé publique SSH du noeud
 Affiche la clé publique et l'empreinte de la paire d'authentification du noeud,
 à enregistrer chez chaque voisin avec SET/SSHKEY <indicatif de ce noeud> <clé>.
 

@@ -7,6 +7,7 @@ use Errno qw(EINTR ECHILD);
 use Cwd qw(realpath);
 use File::Temp qw(tempdir);
 use IPC::Open2 qw(open2);
+use IO::Handle;
 use DXSSH::Wire ();
 use DXDebug;
 use DXSSH::Wire qw(native_root private_dir private_file valid_ip valid_port);
@@ -31,12 +32,134 @@ sub _prepare_directory {
     my ($s)=@_; my $dir=$s->{dir};
     unless (lstat($dir)) { mkdir($dir,0700) or die "DXSSH: cannot create SSH directory\n"; }
     private_dir($dir);
+    # The host key files and known_hosts are reconciled with the user record before the gateway reads them.
+    eval { $s->_sync_host_pair; 1 } or dbg("DXSSH host key synchronisation failed");
     my $known="$dir/known_hosts";
+    eval { $s->_sync_known_hosts(1); 1 } or dbg("DXSSH known_hosts synchronisation failed");
     unless (lstat($known)) {
         sysopen(my $fh,$known,O_WRONLY|O_CREAT|O_EXCL,0600) or die "DXSSH: cannot create known_hosts\n";
         close($fh) or die "DXSSH: cannot close known_hosts\n";
     }
     private_file($known);
+}
+# ---- The SSH listener's host key pair and known_hosts. The operative copy stays in local_data/ssh (libssh reads the files);
+# a mirror lives in the DXUser record of $main::mycall (ssh_host_pubkey / ssh_host_privkey / ssh_known_hosts), so a database
+# backup (user_json), a restored database or a migrated installation carries the node's SSH identity. Rules:
+#  - an existing file or record is NEVER replaced by the other copy: a difference is reported and left as it is (files win at run time);
+#  - missing files are rebuilt from the record (atomic link, mode 0600); a missing record is built from the files (migration);
+#  - known_hosts: the file is operative and the record follows it; an EMPTY file at start-up is rebuilt from a non-empty record.
+use constant { KH_MAX=>65536, KEY_MAX=>4096 };
+# (status, text): 'absent', 'unsafe' or 'ok'
+sub _read_private {
+    my ($p,$max)=@_;
+    my @s=lstat($p); return ('absent') unless @s;
+    return ('unsafe') unless -f _ && !-l _ && $s[4]==$> && ($s[2]&0077)==0 && $s[7]<=$max;
+    open(my $fh,'<:raw',$p) or return ('unsafe');
+    local $/; my $t=<$fh>; close $fh;
+    return (defined($t) && length($t)==$s[7]) ? ('ok',$t) : ('unsafe');
+}
+# New private file with the exact content, published without replacing anything ($replace_empty: may replace an EMPTY file).
+my $tmpn=0;
+sub _publish_private {
+    my ($s,$path,$text,$replace_empty)=@_;
+    my $tmp="$s->{dir}/.tmp-$$-".(++$tmpn);
+    sysopen(my $fh,$tmp,O_WRONLY|O_CREAT|O_EXCL,0600) or return 0;
+    my $ok=print {$fh} $text; $ok&&=$fh->flush; $ok&&=$fh->sync; $ok=close($fh) && $ok;
+    if ($ok) {
+        if ($replace_empty) {
+            my @s=lstat($path);
+            $ok=(@s && -f _ && !-l _ && $s[7]==0 && rename($tmp,$path)) ? 1 : 0;
+        } else { $ok=link($tmp,$path) ? 1 : 0; }
+    }
+    unlink $tmp;
+    return $ok;
+}
+sub _derive_pub {
+    my ($s,$priv)=@_;
+    my $out=$s->_helper('--auth-check',$priv); return undef unless defined $out;
+    $out=~s/\n\z//; my $pub=DXSSH::Wire::pubkey_normalize($out);
+    return (defined($pub) && $pub =~ /\Assh-ed25519 /) ? $pub : undef;
+}
+# Returns 'ok' (copies agree), 'migrated', 'restored', 'new' (nothing yet: the gateway generates the key at its first start),
+# 'conflict' / 'unsafe' / 'error' (reported; nothing was replaced).
+sub _sync_host_pair {
+    my ($s)=@_; my $key="$s->{dir}/ssh_host_ed25519_key"; my $pubf="$key.pub";
+    my ($dpub,$dpriv)=DXUser::ssh_host_data();
+    my ($ks,$kt)=_read_private($key,KEY_MAX); my ($ps,$pt)=_read_private($pubf,1024);
+    my $state;
+    if ($ks eq 'unsafe' || $ps eq 'unsafe') { $state='unsafe'; dbg("DXSSH host key files are unsafe; nothing was changed"); }
+    elsif (defined($dpub)!=defined($dpriv)) { $state='conflict'; dbg("DXSSH host key record is incomplete; nothing was replaced"); }
+    elsif ($ks eq 'ok') {
+        my $derived=DXSSH::Wire::privkey_valid($kt) ? $s->_derive_pub($kt) : undef;
+        my $fpub=undef;
+        if (defined $derived) { if ($ps eq 'ok') { (my $l=$pt)=~s/\n\z//; $fpub=DXSSH::Wire::pubkey_normalize($l); } else { $fpub=$derived; } }
+        if (!defined($derived) || !defined($fpub) || $derived ne $fpub) {
+            $state=defined($derived) ? 'conflict' : 'error';
+            dbg("DXSSH host key files are not a valid consistent pair; nothing was changed");
+        } elsif ($ps eq 'absent' && !$s->_publish_private($pubf,"$derived\n")) {
+            # the gateway refuses to start without the public file: it is derived from the private key (never the other way round)
+            $state='error'; dbg("DXSSH host public key file could not be rebuilt");
+        } elsif (!defined $dpriv) {
+            DXUser::set_ssh_host_keys($derived,$kt);
+            my ($rp,$rk)=DXUser::ssh_host_data();
+            $state=(defined($rp) && $rp eq $derived && defined($rk) && $rk eq $kt) ? 'migrated' : 'error';
+            dbg("DXSSH host key pair ".($state eq 'migrated' ? 'stored in the user record' : 'could not be stored in the user record'));
+        } else {
+            my $sp=DXSSH::Wire::pubkey_normalize($dpub);
+            $state=($dpriv eq $kt && defined($sp) && $sp eq $derived) ? 'ok' : 'conflict';
+            dbg("DXSSH host key files and user record differ; the files stay in use and nothing was replaced") if $state eq 'conflict';
+        }
+    }
+    elsif ($ps eq 'ok') { $state='conflict'; dbg("DXSSH host public key file without private key; nothing was changed"); }
+    elsif (defined $dpriv) {
+        my $derived=DXSSH::Wire::privkey_valid($dpriv) ? $s->_derive_pub($dpriv) : undef;
+        my $sp=DXSSH::Wire::pubkey_normalize($dpub);
+        if (!defined($derived) || !defined($sp) || $derived ne $sp) { $state='conflict'; dbg("DXSSH host key record is not a valid consistent pair; files not rebuilt"); }
+        elsif (!$s->_publish_private("$key.pub","$sp\n")) { $state='error'; dbg("DXSSH host key files could not be rebuilt"); }
+        elsif (!$s->_publish_private($key,$dpriv)) { unlink "$key.pub"; $state='error'; dbg("DXSSH host key files could not be rebuilt"); }
+        else { $state='restored'; dbg("DXSSH host key files rebuilt from the user record"); }
+    }
+    else { $state='new'; }
+    $s->{host_state}=$state;
+    return $state;
+}
+sub _sync_known_hosts {
+    my ($s,$at_start)=@_; my $f="$s->{dir}/known_hosts";
+    my (undef,undef,$dkh)=DXUser::ssh_host_data();
+    my @st=lstat($f);
+    if (!@st) {
+        my $text=defined($dkh) ? $dkh : '';
+        $s->_publish_private($f,$text) or die "DXSSH: cannot create known_hosts\n";
+        dbg("DXSSH known_hosts rebuilt from the user record") if length $text;
+        @st=lstat($f); $s->{kh_sig}=join(':',@st[1,7,9]);
+        return;
+    }
+    my ($stat,$t)=_read_private($f,KH_MAX);
+    if ($stat ne 'ok') { dbg("DXSSH known_hosts is not mirrored (unsafe or too large)") unless $s->{kh_warned}++; return; }
+    if ($at_start && !length($t) && defined($dkh) && length($dkh)) {
+        if ($s->_publish_private($f,$dkh,1)) { dbg("DXSSH empty known_hosts rebuilt from the user record"); @st=lstat($f); $s->{kh_sig}=join(':',@st[1,7,9]); }
+        else { dbg("DXSSH known_hosts could not be rebuilt from the user record"); }
+        return;
+    }
+    my $sig=join(':',@st[1,7,9]);
+    return if defined($s->{kh_sig}) && $s->{kh_sig} eq $sig;
+    if ($t !~ /\A[\x09\x0a\x20-\x7e]*\z/) { dbg("DXSSH known_hosts is not mirrored (not plain text)") unless $s->{kh_warned}++; $s->{kh_sig}=$sig; return; }
+    if (defined($dkh) ? $t ne $dkh : length($t)) {
+        my ($saved)=DXUser::set_ssh_known_hosts($t);
+        unless ($saved) { dbg("DXSSH known_hosts could not be stored in the user record") unless $s->{kh_failed}++; return; }
+        $s->{kh_failed}=0;
+    }
+    $s->{kh_sig}=$sig;
+}
+# From the node's main loop: keep the record in step with the files (cheap: one stat unless the file changed).
+sub _mirror {
+    my ($s)=@_;
+    return if time < ($s->{mnext}//0); $s->{mnext}=time+10;
+    eval {
+        my $hs=$s->{host_state}//'';
+        $s->_sync_host_pair if $hs eq '' || $hs eq 'new' || $hs eq 'error';
+        $s->_sync_known_hosts(0); 1;
+    } or dbg("DXSSH mirror of the SSH files failed");
 }
 # ---- The node's own authentication key pair (outbound "auth key" links). Kept in the DXUser record of $main::mycall
 # (fields ssh_node_pubkey / ssh_node_privkey, one record update), separate from the gateway's host key file.
@@ -70,7 +193,7 @@ sub _store_new_pair {
     my ($rp,$rk)=DXUser::ssh_node_keys();
     return ($saved && defined($rp) && $rp eq $pub && defined($rk) && $rk eq $priv) ? 'ok' : 'error';
 }
-# Once per node process (and after ssh/keygen). Never replaces an existing pair, whatever its state.
+# Once per node process (and after set/sshnodekey). Never replaces an existing pair, whatever its state.
 sub prepare_node_key {
     my ($s)=@_;
     return $DXSSH::Spider::node_key_state if $s->{node_key_checked};
@@ -86,16 +209,16 @@ sub prepare_node_key {
         my $derived=defined($out) ? DXSSH::Wire::pubkey_normalize($out) : undef;
         my $stored=DXSSH::Wire::pubkey_normalize($pub);
         $state=(defined($derived) && defined($stored) && $derived eq $stored && $derived =~ /\Assh-ed25519 / && DXSSH::Wire::privkey_valid($priv)) ? 'ok' : 'inconsistent';
-        dbg("DXSSH node key pair is inconsistent; it was NOT replaced (use ssh/keygen replace)") if $state eq 'inconsistent';
+        dbg("DXSSH node key pair is inconsistent; it was NOT replaced (use set/sshnodekey replace)") if $state eq 'inconsistent';
     } else {
         $state='inconsistent';
-        dbg("DXSSH node key pair is incomplete; it was NOT replaced (use ssh/keygen replace)");
+        dbg("DXSSH node key pair is incomplete; it was NOT replaced (use set/sshnodekey replace)");
     }
     $DXSSH::Spider::node_key_state=$state;
     $s->{node_key_checked}=1 unless $state eq 'error';   # a failed write is retried at the next gateway start
     return $state;
 }
-# ssh/keygen: create the pair when there is none, or (with $replace) replace whatever is there. Returns 'ok', 'exists' or 'error'.
+# set/sshnodekey: create the pair when there is none, or (with $replace) replace whatever is there. Returns 'ok', 'exists' or 'error'.
 sub node_key_new {
     my ($s,$replace)=@_;
     my ($pub,$priv)=DXUser::ssh_node_keys();
@@ -109,6 +232,7 @@ sub node_key_new {
 sub tick {
     my ($s)=@_;
     $s->_drain;
+    $s->_mirror if $s->{pid} && !$s->{stopping};
     return if $s->{pid} || $s->{stopping} || time < $s->{next};
     $s->{next}=time+15;
     eval { $s->_spawn; 1 } or do { dbg("DXSSH startup failed: $@"); $s->_cleanup; };
@@ -161,5 +285,7 @@ sub stop {
         if($s->{pid}) {kill 'KILL',$pid; while (waitpid($pid,0)==-1 && $! == EINTR) {} delete $s->{pid};}
     }
     $s->_drain; $s->_cleanup;
+    # last known_hosts entry written by the gateway before it ended
+    eval { $s->_sync_known_hosts(0); 1 } or dbg("DXSSH mirror of known_hosts failed") if defined $s->{kh_sig};
 }
 1;

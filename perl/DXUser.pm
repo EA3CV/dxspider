@@ -804,14 +804,40 @@ sub change_password
 #   ssh_pubkey        the one authorized public key of this exact callsign ("TYPE BASE64", see DXSSH::Wire::pubkey_normalize)
 #   ssh_node_pubkey   the node's own outbound-authentication public key   (record $main::mycall only)
 #   ssh_node_privkey  the matching private key                              (record $main::mycall only; never printed)
+#   ssh_host_pubkey   the SSH listener's host public key (one line)          (record $main::mycall only)
+#   ssh_host_privkey  the matching private host key (OpenSSH format)         (record $main::mycall only; never printed)
+#   ssh_known_hosts   the gateway's known_hosts file (trust on first use)    (record $main::mycall only)
+# The host key pair and known_hosts are mirrored from/to local_data/ssh by DXSSH::Manager, which keeps the files as the
+# operative copy (libssh reads them) and rebuilds them from the record when they are missing.
 sub ssh_pubkey { return $_[0]->{ssh_pubkey}; }
 
 sub _without_ssh_node
 {
 	my $rec = shift;
 	my %c = %$rec;
-	delete @c{qw(ssh_node_pubkey ssh_node_privkey)};
+	delete @c{qw(ssh_node_pubkey ssh_node_privkey ssh_host_pubkey ssh_host_privkey ssh_known_hosts)};
 	return bless \%c, ref($rec) || __PACKAGE__;
+}
+
+# Does this record carry key material that a named export must not contain?
+sub _has_ssh_secret
+{
+	my $rec = shift;
+	return (ref($rec) && (exists $rec->{ssh_node_privkey} || exists $rec->{ssh_host_privkey} || exists $rec->{ssh_host_pubkey} || exists $rec->{ssh_known_hosts})) ? 1 : 0;
+}
+
+# update_sysop / create_sysop: when a record is rebuilt for the SAME callsign, its credentials (passwd, passphrase) and its
+# SSH fields are carried over to the new record (in memory; the caller stores it). Nothing is ever carried to a different
+# callsign, whatever the relation between them. Returns the number of fields carried.
+sub carry_credentials
+{
+	my ($old, $new) = @_;
+	return 0 unless ref($old) && ref($new) && defined($old->{call}) && defined($new->{call}) && $old->{call} eq $new->{call};
+	my $n = 0;
+	for my $k (qw(passwd passphrase ssh_pubkey ssh_node_pubkey ssh_node_privkey ssh_host_pubkey ssh_host_privkey ssh_known_hosts)) {
+		if (defined $old->{$k}) { $new->{$k} = $old->{$k}; ++$n; }
+	}
+	return $n;
 }
 
 # Atomically set ($set: name=>value) and/or delete ($del: [names]) top-level fields of ONE persistent record.
@@ -825,7 +851,7 @@ sub change_fields
 	$del ||= [];
 	return (0, 0) if ref($set) ne 'HASH' || ref($del) ne 'ARRAY';
 	for my $k (keys %$set, @$del) {
-		return (0, 0) unless $k =~ /\A(?:ssh_pubkey|ssh_node_pubkey|ssh_node_privkey)\z/;
+		return (0, 0) unless $k =~ /\A(?:ssh_pubkey|ssh_node_pubkey|ssh_node_privkey|ssh_host_pubkey|ssh_host_privkey|ssh_known_hosts)\z/;
 	}
 	for my $v (values %$set) { return (0, 0) if !defined($v) || ref($v) || $v =~ /[\0]/; }
 
@@ -931,6 +957,35 @@ sub set_ssh_node_keys
 	return $u->change_fields({ssh_node_pubkey => $pub, ssh_node_privkey => $priv}) if defined $pub && defined $priv;
 	return (0, 0) if defined $pub || defined $priv;
 	return $u->change_fields({}, ['ssh_node_pubkey', 'ssh_node_privkey']);
+}
+
+# The SSH listener's host key pair and known_hosts live in the same record as the node's own pair. Read-only accessors:
+# (host public line, host private key text, known_hosts text); an absent field is undef.
+sub ssh_host_data
+{
+	my $u = defined($main::mycall) && length($main::mycall) ? get_current($main::mycall) : undef;
+	return unless $u;
+	return ($u->{ssh_host_pubkey}, $u->{ssh_host_privkey}, $u->{ssh_known_hosts});
+}
+
+# Host pair: both fields in ONE record update (never one without the other). Never called to replace an existing pair.
+sub set_ssh_host_keys
+{
+	my ($pub, $priv) = @_;
+	return (0, 0) unless defined($main::mycall) && length($main::mycall) && defined($pub) && defined($priv);
+	my $u = get_current($main::mycall) or return (0, 0);
+	return (0, 0) unless ($u->{call} // '') eq $main::mycall;
+	return $u->change_fields({ssh_host_pubkey => $pub, ssh_host_privkey => $priv});
+}
+
+# known_hosts text (may be empty: an emptied file is a state worth mirroring).
+sub set_ssh_known_hosts
+{
+	my ($text) = @_;
+	return (0, 0) unless defined($main::mycall) && length($main::mycall) && defined($text) && !ref($text);
+	my $u = get_current($main::mycall) or return (0, 0);
+	return (0, 0) unless ($u->{call} // '') eq $main::mycall;
+	return $u->change_fields({ssh_known_hosts => $text});
 }
 
 # iterate through the complete users file
@@ -1843,7 +1898,7 @@ sub export
 			# only store users that are reasonably active or have useful information
 			# The canonical user_json keeps the node's own SSH key pair (it is the backup/restore source, like the passwords);
 			# an export to an explicitly named file never carries the private key.
-			my $out = ($name eq 'user_json' || !exists $ref->{ssh_node_privkey}) ? $ref : _without_ssh_node($ref);
+			my $out = ($name eq 'user_json' || !_has_ssh_secret($ref)) ? $ref : _without_ssh_node($ref);
 			print $fh "$key\t" . Encode::encode("UTF-8", encode($out)) . "\n";
 			++$count;
 		}
@@ -1948,7 +2003,7 @@ sub export
 			while (my $row = $final->fetchrow_arrayref) {
 				my ($call, $data) = @$row;
 				next if $omit_export{$call};
-				if ($name ne 'user_json' && index($data, 'ssh_node_privkey') >= 0) {
+				if ($name ne 'user_json' && $data =~ /ssh_(?:node_privkey|host_privkey|host_pubkey|known_hosts)/) {
 					my $rec = eval { decode($data) };
 					my $clean = $rec ? encode(_without_ssh_node($rec)) : undef;
 					unless (defined $clean) {

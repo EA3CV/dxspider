@@ -22,6 +22,53 @@
    unchanged and strict, a pair that really differs or is incomplete is
    still reported and never replaced, and no key is regenerated or
    rewritten.
+3. Documentation: add the SSH user guides (PDF) for Windows, macOS and
+   Linux, each in English and Spanish, in docs/dxssh/ next to the existing
+   diagram. They describe password and public-key login with the OpenSSH
+   client and, on Windows, PuTTY (not yet tested with a real PuTTY client),
+   and were checked against the build 978. README_DXSSH.en and
+   README_DXSSH.es refer to them.
+4. DXSSH: the SSH identity of the node is now kept in the user database.
+   The host key pair and known_hosts of the SSH listener, which lived only
+   in local_data/ssh, are also stored in the DXUser record of the node's own
+   callsign (ssh_host_pubkey, ssh_host_privkey, ssh_known_hosts, next to the
+   node's authentication key pair), so a database backup (user_json), a
+   restore, a reinstallation or a move to another machine keeps the same
+   host key and no user or peer sees a changed server identity.
+   local_data/ssh remains the operative copy, as libssh reads the files.
+   Each time the gateway starts: existing files fill an empty record (an
+   automatic migration of a 977 node; the files are not touched); missing
+   files are rebuilt from a complete record (mode 0600, published
+   atomically); an existing key is never replaced by the other copy, and a
+   difference between files and record is reported and the files stay in
+   use. known_hosts follows the file: new entries reach the record within
+   10 seconds and when the node stops; an empty file at start is rebuilt
+   from a non-empty record. If the database cannot be written the failure
+   is reported once and retried; sessions are not affected. A named export
+   (export_users NAME) never contains these fields or the node's private
+   key; user_json (the backup) does, and is as secret as the passwords.
+   No new table, command, module or dependency; the fields are in the same
+   JSON record for DB_File, SQLite and MySQL.
+5. create_sysop.pl and update_sysop.pl: when the record of the same
+   callsign is rebuilt, its passwords (passwd, passphrase), its SSH public
+   key and the SSH fields of the node are carried over to the new record
+   instead of being lost (DXUser::carry_credentials). Nothing is
+   transferred to a different callsign (a change of mycall or myalias), the
+   data taken from DXVars and the rest of the rebuilt record are as before,
+   and the questions of create_sysop.pl are unchanged.
+6. Documentation: add the sysop guide, the reinstallation, migration and
+   recovery guide (data to keep, backup, restore and verification) and the
+   integration specification for authors of logging, contest and terminal
+   programs, each in English and Spanish, in docs/dxssh/
+   (SSH_Sysop_Guide, SSH_Recovery_Guide and SSH_Integration_Spec, .en.txt
+   and .es.txt). README_DXSSH.en and README_DXSSH.es refer to them and
+   describe the new persistence of the host key and known_hosts.
+7. DXSSH: rename ssh/showkey to show/sshnodekey and set/sshkey is
+   unchanged. Rename ssh/keygen [replace] to set/sshnodekey [replace],
+   following the standard DXSpider command naming convention. The old
+   command names are no longer available. Functionality, privileges and
+   restrictions remain unchanged. Update command help in en, es, de and
+   fr, and all related SSH documentation.
 25Dec26======================================================================
 1. DXSSH: private_dir() no longer requires the group of a directory
    owned by the service user to be a group of the service process.

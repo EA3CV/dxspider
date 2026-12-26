@@ -1,0 +1,230 @@
+DXSpider SSH — reinstalación, migración, copia de seguridad y recuperación (build 978)
+==============================================================================
+Objetivo: tras cualquiera de las operaciones siguientes el nodo presenta la
+MISMA clave de servidor SSH (usuarios y enlaces no ven ningún aviso), conserva
+su par de autenticación, las claves registradas por sus usuarios y su lista de
+servidores de confianza, y no se regenera nada por accidente. Lea
+SSH_Sysop_Guide.es.txt (sección 2) para saber cómo mantiene el nodo en
+sincronía los ficheros y el registro de la base de datos.
+
+1. Datos que hay que conservar (inventario)
+------------------------------------------------------------------------------
+  dónde                                  qué                       secreto
+  base de usuarios (DB_File users.v3j,   registros: contraseñas,  SÍ
+   SQLite local_data/dxusers.db, MySQL)  frases, claves de usuario
+                                         (ssh_pubkey) y, en el
+                                         registro de $mycall: ssh_node_*,
+                                         ssh_host_*, ssh_known_hosts
+  local_data/user_json                   exportación de toda la    SÍ
+                                         base (la copia de seguridad)
+  local_data/ssh/ssh_host_ed25519_key    clave privada de servidor SÍ
+  local_data/ssh/ssh_host_ed25519_key.pub clave pública de servidor no
+  local_data/ssh/known_hosts             servidores remotos de     no
+                                         confianza
+  local/DXVars.pm, local/Listeners.pm    indicativos, escuchas     no
+  connect/*                              scripts de conexión       SÍ
+                                         (pueden llevar contraseñas)
+Los directorios local_data/ssh/run-* y los temporales (.tmp-*) no son datos y
+se recrean. Desde la build 978 los tres elementos SSH de local_data/ssh están
+también dentro del registro de $mycall en la base de datos, de modo que basta
+una buena copia de la base; conservar además los ficheros es inofensivo (y
+recomendable hasta que haya verificado una restauración).
+
+2. Dónde puede perderse información
+------------------------------------------------------------------------------
+  operación                             riesgo                        build 978
+  instalación nueva                     ninguno (nada que conservar)  el nodo crea la clave
+  reinstalar sobre el mismo directorio  local_data intacto            nada que hacer
+  reinstalar en un directorio nuevo     local_data/ssh y base se      copiarlos o restaurar la
+                                        quedan atrás                  base (3.)
+  actualizar de 977 a 978               clave de servidor solo en     migrada al primer
+                                        ficheros                      arranque
+  mover a otra máquina                  ficheros sin copiar           restaurar la base (3.)
+  base restaurada de copia antigua      registro sin la clave de      se migra desde los ficheros;
+                                        servidor o con otra           el conflicto se avisa
+  SQLite reconstruida desde user_json   user_json debe ser de la     restaurada, véase 3.
+                                        build 978 para llevar la      (el user_json de la 977 no)
+                                        clave de servidor;
+                                        DB_File/MySQL: sin restauración
+                                        automática desde user_json
+  pérdida de local_data/ssh             clave de servidor perdida     reconstruida desde el
+                                        (977)                         registro
+  update_sysop.pl / create_sysop.pl     contraseñas y claves          conservadas (978)
+                                        perdidas (977)
+  exportación con nombre                nunca lleva la identidad SSH  use user_json
+   (export_users NOMBRE)
+  cambio DB_File/SQLite/MySQL           no probado aquí (véase 6.)    mismo registro JSON
+IMPORTANTE: una copia hecha con la build 977 o anterior (user_json) no contiene
+la clave de servidor. Tras actualizar a la 978 arranque el nodo una vez (migra
+los ficheros al registro) y haga una copia NUEVA (4.) antes de confiar solo en
+la base. Conserve hasta entonces los ficheros de clave de la instalación antigua.
+
+3. Procedimientos
+------------------------------------------------------------------------------
+3.1 Actualizar un nodo 977 a la 978
+  1. Haga antes una copia (sección 4). Pare el nodo normalmente.
+  2. Instale los ficheros nuevos como de costumbre. No toque local_data.
+  3. Arranque el nodo. En pocos segundos el log muestra «host key pair stored
+     in the user record». Los ficheros de clave y su huella no cambian.
+  4. Verifique (sección 5) y haga una copia nueva (sección 4).
+
+3.2 Mover o reinstalar en otra máquina (mismo indicativo)
+  1. En el nodo antiguo: párelo, haga la copia (sección 4) y llévela a la
+     máquina nueva por un canal privado (lleva secretos).
+  2. Instale DXSpider en la máquina nueva, con los mismos indicativos en
+     local/DXVars.pm y el mismo tipo de base de usuarios.
+  3. Restaure la base (3.3). NO arranque el nodo antes, o creará una base nueva
+     y una clave de servidor nueva.
+  4. Arranque el nodo. El log muestra «host key files rebuilt from the user
+     record»; local_data/ssh contiene ya la clave original. Verifique
+     (sección 5).
+  5. Los clientes de usuarios y enlaces ven la misma huella; la dirección IP o
+     el nombre pueden ser otros y OpenSSH preguntará por la dirección nueva
+     (eso no es un cambio de clave).
+  Alternativa sin la base: copie todo el directorio local_data/ssh (conservando
+  los modos privados: directorio 0700, ficheros 0600, mismo propietario que el
+  usuario de DXSpider) y la base de usuarios; el nodo guarda los ficheros en el
+  registro al arrancar.
+
+3.3 Restaurar la base de usuarios
+  SQLite, desde user_json (lo hace el propio nodo cuando falta la base): pare
+  el nodo; aparte dxusers.db (y -wal, -shm, -journal); ponga la copia user_json
+  en local_data/ (modo 0600); arranque el nodo. Reconstruye la base desde
+  user_json (solo cuando no existe users.v3j) y los ficheros de clave de
+  servidor se reconstruyen desde el registro como en 3.2.
+  DB_File (users.v3j) y MySQL: el nodo NO puede reconstruir por sí mismo estas
+  bases desde user_json (solo SQLite tiene esa vía automática; DXSpider no da
+  una orden de importación para las otras). Restaure la copia de users.v3j
+  hecha con el nodo parado, o el volcado de MySQL; el registro forma parte de
+  ambos. user_json sigue siendo una copia lógica legible y completa para estos
+  motores.
+  Tras cualquier restauración compruebe la sección 5. Si la base restaurada
+  tiene una clave de servidor más antigua que los ficheros que conservó, el
+  nodo avisa de un conflicto y sigue usando los ficheros: véase
+  SSH_Sysop_Guide.es.txt, sección 5.
+
+3.4 Recuperarse de la pérdida de local_data/ssh solamente
+  Con el nodo parado no quite nada; arránquelo: el directorio, los ficheros de
+  clave y known_hosts se reconstruyen desde el registro (modos 0700/0600).
+
+3.5 Recuperarse de la pérdida de la base solamente
+  Restáurela (3.3) desde user_json o desde una copia. Si no existe ninguna pero
+  sí los ficheros de local_data/ssh, cree los registros de sysop con
+  create_sysop.pl (nodo parado), restaure lo que pueda y arranque el nodo: los
+  ficheros de clave de servidor se guardan en el registro nuevo. Los usuarios
+  deben registrar de nuevo sus claves.
+
+3.6 Cambio de indicativo (mycall) o alias (myalias)
+  update_sysop.pl crea registros para los indicativos nuevos y no borra los
+  antiguos; las credenciales NO se trasladan entre indicativos distintos. El par
+  de autenticación del nodo es nuevo (entregue su clave pública a los enlaces);
+  los ficheros de clave de servidor de la máquina se mantienen y se guardan en
+  el registro nuevo.
+
+3.7 Volver de la build 978 a la build 977 (probado en laboratorio)
+  La build 977 ignora los tres campos del registro del nodo pero no los quita.
+  Probado (libssh 0.11.5 y 0.10.6): los ficheros de clave de local_data/ssh, la
+  huella, los accesos por clave, las contraseñas Telnet y el registro quedan
+  como estaban; no se genera ninguna clave. Hay dos diferencias con la 978:
+  a. Una exportación CON NOMBRE hecha por la build 977 (export_users NOMBRE) NO
+     quita ssh_host_privkey, ssh_host_pubkey ni ssh_known_hosts (solo conoce
+     los campos de autenticación del nodo). No use una exportación con nombre
+     tras volver, o quite antes los campos. Con el nodo PARADO y aún en la
+     build 978, aplique el procedimiento de SSH_Sysop_Guide.es.txt, sección 5,
+     que quita los tres campos; después instale la 977 y arranque. Probado: la
+     exportación con nombre de la 977 ya no los contiene. Los ficheros siguen
+     en uso.
+  b. update_sysop.pl de la build 977 reconstruye los registros y descarta
+     contraseñas y claves (como siempre hizo); los ficheros de clave no se
+     tocan. Si debe ejecutarlo, tendrá que volver a fijar las contraseñas; al
+     volver a la 978 la clave de servidor y known_hosts se guardan de nuevo
+     desde los ficheros (probado).
+  El user_json canónico conserva los campos en ambos casos (es la copia).
+  Las generaciones antiguas de user_json (.o .. .ooooo, .keep, .backstop)
+  hechas por la 978 también contienen la clave privada de servidor: protéjalas
+  como user_json (sección 4).
+
+4. Copia de seguridad
+------------------------------------------------------------------------------
+  0. Permisos - RECOMENDACIONES para el sysop; la build 978 no cambia ningún
+     permiso y mantiene el comportamiento histórico de DXSpider. La base
+     (dxusers.db y su -journal/-wal/-shm, o users.v3j) y cada generación de
+     user_json (user_json, .o a .ooooo, .keep, .backstop) contienen
+     contraseñas y claves privadas, y desde la 978 también la clave privada de
+     servidor. Lo que hace el nodo:
+       - SQLite crea dxusers.db con su modo por defecto 0644 menos la umask (el
+         nodo trabaja con umask 002) y el diario lo hereda; una base
+         reconstruida desde user_json se crea igual;
+       - DB_File crea users.v3j como 0666 menos la umask (0664);
+       - una exportación user_json nueva quita el acceso a «otros»
+         (normalmente 0660); las generaciones antiguas conservan el modo que
+         tenían al crearse;
+       - local_data/ssh sigue en 0700 con sus ficheros 0600, y el nodo rechaza
+         cualquier otro modo (0660 no se acepta allí).
+     Compruébelo con
+       ls -l /spider/local_data/dxusers.db* /spider/local_data/user_json*
+     y valore quitar usted mismo el acceso a «otros» (por ejemplo chmod o-rwx
+     sobre esos ficheros), o restringir local_data, cuando su propietario y su
+     grupo sean de confianza; conserve el acceso de grupo si su instalación lo
+     necesita. Haga lo mismo con el directorio donde guarda las copias. Una
+     base reconstruida debe volver a comprobarse. Los directorios superiores
+     (/spider, local_data) suelen ser 0755: entonces el modo de los ficheros es
+     la única barrera para la base.
+  0b. Copias hechas con el nodo en marcha o tras una caída: un nodo terminado
+     con KILL puede dejar local_data/ssh/run-XXXXXXXX/ con in.sock y out.sock
+     (una parada normal los quita). Las herramientas que rechazan ficheros
+     especiales, como la copia y restauración del DXSpider Manager, se
+     detendrán en ellos: retire ese directorio con el nodo parado antes de la
+     copia.
+  1. En la consola como sysop: export_users            (sin argumento)
+     Escribe local_data/user_json (toda la base, con contraseñas y claves:
+     SECRETO). La exportación deja el fichero legible por el grupo
+     (normalmente 0660): restrinja el acceso, chmod 600 /spider/local_data/user_json.
+  2. Cópielo, junto con local_data/ssh (tar o cp -p), a un almacenamiento
+     privado:
+       cd /spider && tar -cpf SSH-BACKUP-FECHA.tar local_data/user_json local_data/ssh
+       chmod 600 SSH-BACKUP-FECHA.tar
+  3. No use una exportación con nombre (export_users NOMBRE) como copia de la
+     identidad SSH: omite a propósito las claves privadas.
+  4. DB_File: copie también local_data/users.v3j con el nodo PARADO (la copia
+     de un DB_File en marcha puede quedar inconsistente); MySQL: haga un
+     volcado. SQLite puede restaurarse solo con user_json.
+  5. Conserve varias generaciones y pruebe una restauración de vez en cuando
+     (sección 5).
+
+5. Verificación
+------------------------------------------------------------------------------
+  a. Los ficheros son privados:
+       ls -ld /spider/local_data/ssh ; ls -l /spider/local_data/ssh
+     directorio drwx------ (0700), ficheros de clave -rw------- (0600).
+  b. La huella es la esperada (compárela con la que anotó antes de la
+     operación; los usuarios también pueden compararla):
+       ssh-keygen -lf /spider/local_data/ssh/ssh_host_ed25519_key.pub
+       ssh-keyscan -p 7322 HOST 2>/dev/null | ssh-keygen -lf -
+  c. El registro tiene la misma clave pública (SSH_Sysop_Guide.es.txt,
+     sección 4).
+  d. Un cliente que fijó la huella antigua conecta sin avisos.
+  e. La clave de autenticación del nodo (show/sshnodekey) muestra la misma huella
+     que antes de la operación y un enlace saliente «auth key» funciona.
+  f. Un usuario con clave registrada entra con ella (show/sshkey INDICATIVO la
+     muestra).
+  g. El log, tras el arranque, no tiene líneas «differ», «could not be» ni
+     «not a valid».
+  h. Los accesos Telnet siguen funcionando con sus contraseñas.
+
+6. No cubierto o no probado
+------------------------------------------------------------------------------
+  * MySQL: no había servidor MySQL en el laboratorio. Los campos nuevos usan el
+    mismo registro JSON y el mismo UPDATE parametrizado que los campos de clave
+    de la build 975; es una revisión de código, no una prueba ejecutada.
+  * La aplicación externa DXSpider Manager no se ha examinado ni modificado. Si
+    copia, exporta o recrea registros de usuario debe conservar los campos de la
+    sección 1; compruébelo antes de apoyarse en ella para las copias.
+    Su guion se descarga de fuera del árbol de DXSpider, así que no ha podido
+    revisarse. Según las guías de actualización: la actualización sustituye el
+    código con git y conserva local_data (ignorado por git), y las guías piden
+    export_users antes; un user_json hecho ANTES de actualizar un nodo 977 no
+    tiene la clave de servidor (haga uno nuevo tras el primer arranque de la
+    978), y la migración ocurre en ese primer arranque, sin acción del gestor.
+  * No se considera el formato de la base de usuarios de otras variantes de
+    DXSpider.

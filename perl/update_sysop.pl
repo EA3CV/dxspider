@@ -64,9 +64,11 @@ sub _dxcss_refresh_existing
 sub create_it
 {
     my $ref;
+    my ($old_node, $old_alias);
     my $dxcss = _dxcss_member_node();
 
     if ($ref = DXUser::get(uc $mycall)) {
+        $old_node = $ref;       # the rebuilt record keeps its credentials and SSH identity (DXUser::carry_credentials)
         if ($dxcss) {
             # DXCSS: do not delete an existing cluster-member DXUser record.
             _dxcss_refresh_existing($ref, 0);
@@ -93,11 +95,13 @@ sub create_it
         $self->{lastin} = time;
         $self->{dxok} = 1;
         $self->{annok} = 1;
+        DXUser::carry_credentials($old_node, $self) if $old_node;
         $self->close() or die "Cannot write DXUser $self->{call}\n";
         dbg "new call $mycall added";
     }
 
     if ($ref = DXUser::get(uc $myalias)) {
+        $old_alias = $ref;
         if ($dxcss) {
             # DXCSS: preserve the existing SYSOP alias record as well.
             _dxcss_refresh_existing($ref, 1);
@@ -125,6 +129,7 @@ sub create_it
         $self->{annok} = 1;
         $self->{lang} = 'en';
         $self->{group} = [qw(local #9000)];
+        DXUser::carry_credentials($old_alias, $self) if $old_alias;
         $self->close() or die "Cannot write DXUser $self->{call}\n";
         dbg "new call $myalias added";
     }

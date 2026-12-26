@@ -1,0 +1,147 @@
+DXSpider SSH — integration specification for client applications (build 978)
+==============================================================================
+Audience: authors of logging, contest, cluster-client and terminal programs
+for Windows, macOS and Linux that connect to a DXSpider node over SSH. This
+is a description of what the node does, taken from the code of the build; it
+is not a promise for other builds. Items marked "not tested" were not
+exercised. Companion documents: README_DXSSH.en (sysop side) and the user
+guides (PDF) for people.
+
+1. Model in one paragraph
+------------------------------------------------------------------------------
+DXSpider speaks plain SSH-2 on a TCP port chosen by the sysop (7322 is the
+example in the documents). The user name is the callsign. After authentication
+the session is the same text console as Telnet on the same node: the commands,
+the output and the prompt are those of DXSpider. There is no DXSpider-specific
+SSH extension: a normal SSH client library is all that is needed.
+
+2. Transport and server identity
+------------------------------------------------------------------------------
+  * Protocol SSH-2. Key exchange, ciphers and MACs are those of the libssh
+    installed on the node (0.10.6 and 0.11.5 were exercised); DXSpider does not
+    restrict or extend them.
+  * The server offers ONE host key, of type ssh-ed25519. The client library
+    must support ssh-ed25519 host keys.
+  * Verify the host key. Show its fingerprint to the user at first contact
+    (SHA256:..., as ssh-keygen -l prints it), store it and refuse a later
+    change unless the user confirms. The sysop publishes the fingerprint
+    (ssh-keygen -lf /spider/local_data/ssh/ssh_host_ed25519_key.pub).
+  * The host key survives reinstalls, restores and moves of a correctly
+    maintained node (build 978); a change means a new identity: never accept it
+    silently. Do not disable host key checking, not even for tests.
+  * Pin by host AND port (OpenSSH writes "[host]:port"). A different name or
+    address of the same node is a different entry for most libraries.
+
+3. Authentication
+------------------------------------------------------------------------------
+  * Methods offered: "password" and "publickey". "keyboard-interactive" and
+    "none" are NOT offered: a library that insists on keyboard-interactive for
+    passwords must be configured to use the "password" method.
+  * User name: the callsign exactly as the user is known to the node
+    (EA3CV and EA3CV-2 are different accounts). Case is not significant for
+    the node; the SSID is. Send it uppercase.
+  * Password: the user's DXSpider password, 1 to 1024 bytes, no NUL, CR or
+    LF. A callsign without password cannot log in with a password; a node may
+    admit it with a key.
+  * Public key: ssh-ed25519, ecdsa-sha2-nistp256/384/521 or ssh-rsa (3072 bits
+    or more) for the callsign. The key must have been registered for that
+    exact callsign (the user does it once, with set/sshkey after logging in
+    with the password, or the sysop does it). One key per callsign. The
+    registered key line must fit the 512-character command limit, so ed25519
+    or ECDSA keys are the practical choice; RSA 3072 does not fit.
+  * Limit: three authentication attempts per connection; the third failure
+    closes the connection.
+    Offering a key (the signature-less query of the protocol) is free; a key
+    that the client signs and the node rejects counts. Do not offer a list of
+    keys; use the one the user configured. Do not retry in a loop.
+  * After a successful key login the user has the same rights as after the
+    password (privilege, set/password and set/sshkey need a verified login).
+  * Handshake and authentication must finish within 30 seconds (default).
+  * A refused login closes the connection; the reason is not detailed to the
+    client (it is in the node's log).
+  * Never store the password in clear text on disk: use the operating system
+    secret store (Windows Credential Manager, macOS Keychain, Secret
+    Service/KWallet) or, better, a key protected by a passphrase and an agent.
+
+4. Session
+------------------------------------------------------------------------------
+  * Channels: one "session" channel with a "shell" request. A "pty-req" before
+    the shell is optional. Not provided (refused): exec, subsystem (SFTP),
+    port forwarding, agent forwarding, X11, a second session channel.
+  * Without a PTY the session is a raw text stream (like Telnet without
+    options): send commands one per line, terminated by LF or CRLF, receive
+    the output. With a PTY the node applies simple line editing (backspace,
+    Ctrl-C) and echo for user sessions; a program does not need it.
+  * There is no password prompt inside the session and no Telnet negotiation:
+    the SSH authentication is the login. The node then sends its welcome text
+    and the prompt of the user (configurable by the user: do not hard-code it).
+  * Practical start: read until output is quiet (or until the prompt you
+    expect), send "set/page 0" if you do not want paging, then your commands.
+    End with "bye" (also quit, exit); the node closes the channel and the
+    connection. A client may simply close the connection.
+  * Lines longer than 512 characters are not accepted by the command
+    interpreter. More than 256 KiB of output queued for one session in a burst
+    makes the node disconnect it ("output queue limit exceeded"); keep reading.
+  * An SSH session always runs under exactly the callsign that logged in; it
+    never receives CALL-1, CALL-2 (allowmultiple is not applied). If the same
+    callsign already has a session, "bumpexisting" decides: the new session
+    replaces the old one, or it is refused. A logger and a terminal must use
+    different callsigns/SSIDs, each with its own key.
+  * The node limits fast repeated logins of the same callsign from the same
+    address (native policy "nextlogin"/TML): do not reconnect in a tight loop;
+    wait and back off (for example 30 seconds, then longer).
+  * DXSSH sets no idle timeout on established sessions. Use SSH keepalive
+    (ServerAliveInterval-like) in your library if a NAT drops quiet sessions.
+
+5. Recommended behaviour of a program
+------------------------------------------------------------------------------
+  1. Configuration per node: host, port, callsign, authentication (key file +
+     passphrase from the secret store, or password from the secret store),
+     pinned host key fingerprint.
+  2. Connect, check the host key against the pin, authenticate with ONE
+     method. Try the key first when configured; fall back to the password only
+     if the user chose so.
+  3. Treat the session as a stream: a reader task consuming everything, a
+     writer sending commands; do not wait for fixed prompts. Contest and logging
+     programs normally need only a few commands (set/..., show/dx, spots) and
+     a long-lived read.
+  4. On disconnect, reconnect with back-off; after authentication failures stop
+     and tell the user: repeated failures are counted and may lock the account
+     by the sysop's policy.
+  5. Record in your log which build/node you connect to, but never the
+     password or the private key.
+  6. Windows: OpenSSH client (ssh.exe) or a library; PuTTY/plink also work with
+     the "password" and "publickey" methods (a real PuTTY client was NOT tested
+     by us). macOS and Linux: OpenSSH or any library.
+
+6. Libraries (what is known)
+------------------------------------------------------------------------------
+Tested by the project: OpenSSH clients (Debian 12/13) against libssh 0.10.6
+and 0.11.5 on the node: password and public key logins, shell session without
+and with PTY, node-to-node links. NOT tested: Paramiko, asyncssh, JSch/Apache
+MINA, libssh2, SSH.NET, golang.org/x/crypto/ssh, PuTTY/plink. For each
+library check: ssh-ed25519 host keys, the "password" method (not only
+keyboard-interactive), signing with your key type, and the behaviour on a
+host-key change.
+
+7. Registering the key (user side)
+------------------------------------------------------------------------------
+  1. ssh-keygen -t ed25519 -C "EA3CV-logger"   (passphrase recommended)
+  2. Log in once with the password and send:
+       set/sshkey ssh-ed25519 AAAA... comment
+     (one line, "TYPE BASE64 [comment]"; the comment is not stored)
+  3. show/sshkey shows type and fingerprint; unset/sshkey removes it.
+  A callsign without password and without key cannot register by itself: ask
+  the sysop (who can use set/sshkey CALL KEY).
+
+8. Errors seen by a program
+------------------------------------------------------------------------------
+  Permission denied / auth failed        wrong password, key not registered for
+                                         that callsign, or locked account
+  host key changed / mismatch            the node's identity changed: stop and
+                                         ask the sysop; never auto-accept
+  connection closed during login         setup timeout, 3 failed attempts, or
+                                         the node policy (lockout, nextlogin)
+  connection reset during a session      output burst > 256 KiB queued, node
+                                         restart, or sysop disconnect
+  no route / refused                     SSH listener not enabled on that port

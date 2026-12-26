@@ -50,6 +50,7 @@ sub have_record
 sub create_node
 {
 	# Write the completed replacement directly; do not delete the old row first.
+	my $old = DXUser::get(uc $mycall);	# a replaced record keeps its credentials and SSH identity
 	my $self = DXUser->alloc(uc $mycall);
 	$self->{alias} = uc $myalias;
 	$self->{name} = $myname;
@@ -67,11 +68,13 @@ sub create_node
 	$self->{annok} = 1;
 
 	# write it away
+	DXUser::carry_credentials($old, $self) if $old;
 	$self->close() or die "Cannot write DXUser $self->{call}\n";
 }
 
 sub create_alias
 {
+	my $old = DXUser::get(uc $myalias);
 	my $self = DXUser->alloc(uc $myalias);
 	$self->{name} = $myname;
 	$self->{qth} = $myqth;
@@ -88,8 +91,9 @@ sub create_alias
 	$self->{annok} = 1;
 	$self->{lang} = 'en';
 	$self->{group} = [qw(local #9000)];
-  
+
 	# write it away
+	DXUser::carry_credentials($old, $self) if $old;
 	$self->close() or die "Cannot write DXUser $self->{call}\n";
 
 }

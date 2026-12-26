@@ -1,0 +1,154 @@
+DXSpider SSH — especificación de integración para aplicaciones cliente (build 978)
+==============================================================================
+Destinatarios: autores de programas de log, concurso, clientes de cluster y
+terminales para Windows, macOS y Linux que se conectan a un nodo DXSpider por
+SSH. Describe lo que hace el nodo según el código de la build; no es una
+promesa para otras builds. Lo marcado «no probado» no se ejercitó. Documentos
+relacionados: README_DXSSH.es (parte del sysop) y las guías de usuario (PDF)
+para las personas.
+
+1. El modelo en un párrafo
+------------------------------------------------------------------------------
+DXSpider habla SSH-2 corriente en un puerto TCP que elige el sysop (7322 es el
+ejemplo de los documentos). El nombre de usuario es el indicativo. Tras la
+autenticación la sesión es la misma consola de texto que Telnet en el mismo
+nodo: las órdenes, la salida y el prompt son los de DXSpider. No existe ninguna
+extensión SSH propia de DXSpider: basta una biblioteca SSH normal.
+
+2. Transporte e identidad del servidor
+------------------------------------------------------------------------------
+  * Protocolo SSH-2. El intercambio de claves, los cifrados y los MAC son los
+    de la libssh instalada en el nodo (se ejercitaron la 0.10.6 y la 0.11.5);
+    DXSpider no los restringe ni los amplía.
+  * El servidor ofrece UNA clave de servidor, de tipo ssh-ed25519. La
+    biblioteca cliente debe admitir claves de servidor ssh-ed25519.
+  * Verifique la clave de servidor. Muestre su huella al usuario en el primer
+    contacto (SHA256:..., como la imprime ssh-keygen -l), guárdela y rechace un
+    cambio posterior salvo que el usuario lo confirme. El sysop publica la huella
+    (ssh-keygen -lf /spider/local_data/ssh/ssh_host_ed25519_key.pub).
+  * La clave de servidor sobrevive a reinstalaciones, restauraciones y
+    traslados de un nodo bien mantenido (build 978); un cambio significa una
+    identidad nueva: nunca lo acepte en silencio. No desactive la verificación
+    de la clave de servidor, ni siquiera en pruebas.
+  * Fije por host Y puerto (OpenSSH escribe «[host]:puerto»). Otro nombre u otra
+    dirección del mismo nodo es una entrada distinta en la mayoría de las
+    bibliotecas.
+
+3. Autenticación
+------------------------------------------------------------------------------
+  * Métodos ofrecidos: «password» y «publickey». NO se ofrecen
+    «keyboard-interactive» ni «none»: una biblioteca que insista en
+    keyboard-interactive para las contraseñas debe configurarse con el método
+    «password».
+  * Usuario: el indicativo tal como lo conoce el nodo (EA3CV y EA3CV-2 son
+    cuentas distintas). El nodo no distingue mayúsculas; el SSID sí cuenta.
+    Envíelo en mayúsculas.
+  * Contraseña: la contraseña DXSpider del usuario, de 1 a 1024 bytes, sin NUL,
+    CR ni LF. Un indicativo sin contraseña no puede entrar con contraseña; el
+    nodo puede admitirlo con una clave.
+  * Clave pública: ssh-ed25519, ecdsa-sha2-nistp256/384/521 o ssh-rsa (3072 bits
+    o más) del indicativo. La clave debe estar registrada para ese indicativo
+    exacto (el usuario lo hace una vez con set/sshkey tras entrar con la
+    contraseña, o lo hace el sysop). Una clave por indicativo. La línea de la
+    clave registrada debe caber en el límite de 512 caracteres de las órdenes,
+    así que lo práctico son claves ed25519 o ECDSA; RSA 3072 no cabe.
+  * Límite: tres intentos de autenticación por conexión; el tercer fallo cierra
+    la conexión. Ofrecer una clave (la consulta sin firma del protocolo) es
+    gratis; una clave que el cliente firma y el nodo rechaza cuenta. No ofrezca
+    una lista de claves: use la que configuró el usuario. No reintente en bucle.
+  * Tras un acceso correcto con clave el usuario tiene los mismos derechos que
+    tras la contraseña (el privilegio; set/password y set/sshkey exigen un
+    acceso verificado).
+  * El saludo y la autenticación deben terminar en 30 segundos (valor por
+    defecto).
+  * Un acceso rechazado cierra la conexión; el motivo no se detalla al cliente
+    (consta en el log del nodo).
+  * No guarde nunca la contraseña en claro en disco: use el almacén de secretos
+    del sistema (Administrador de credenciales de Windows, Llavero de macOS,
+    Secret Service/KWallet) o, mejor, una clave protegida con frase y un agente.
+
+4. Sesión
+------------------------------------------------------------------------------
+  * Canales: un canal «session» con una petición «shell». Un «pty-req» antes del
+    shell es opcional. No se ofrecen (se rechazan): exec, subsystem (SFTP),
+    redirección de puertos, redirección del agente, X11, un segundo canal de
+    sesión.
+  * Sin PTY la sesión es un flujo de texto sin tratar (como Telnet sin
+    opciones): envíe las órdenes una por línea, terminadas en LF o CRLF, y reciba
+    la salida. Con PTY el nodo aplica edición sencilla de línea (retroceso,
+    Ctrl-C) y eco en las sesiones de usuario; un programa no lo necesita.
+  * No hay petición de contraseña dentro de la sesión ni negociación Telnet: la
+    autenticación SSH es el acceso. El nodo envía entonces su texto de bienvenida
+    y el prompt del usuario (configurable por el usuario: no lo escriba fijo en
+    el programa).
+  * Arranque práctico: lea hasta que la salida se calme (o hasta el prompt que
+    espere), envíe «set/page 0» si no quiere paginación y luego sus órdenes.
+    Termine con «bye» (también quit, exit); el nodo cierra el canal y la
+    conexión. Un cliente también puede cerrar la conexión sin más.
+  * El intérprete no acepta líneas de más de 512 caracteres. Si se acumulan más
+    de 256 KiB de salida para una sesión en una ráfaga, el nodo la desconecta
+    («output queue limit exceeded»); siga leyendo.
+  * Una sesión SSH funciona siempre con exactamente el indicativo que entró;
+    nunca recibe CALL-1, CALL-2 (allowmultiple no se aplica). Si ese indicativo
+    ya tiene una sesión decide «bumpexisting»: la sesión nueva sustituye a la
+    antigua o es rechazada. Un programa de log y un terminal deben usar
+    indicativos/SSID distintos, cada uno con su clave.
+  * El nodo limita las entradas rápidas repetidas del mismo indicativo desde la
+    misma dirección (política nativa «nextlogin»/TML): no reconecte en un bucle
+    cerrado; espere y aumente la espera (por ejemplo 30 segundos y luego más).
+  * DXSSH no pone tiempo de inactividad a las sesiones establecidas. Use el
+    keepalive SSH de su biblioteca (tipo ServerAliveInterval) si un NAT corta
+    las sesiones silenciosas.
+
+5. Comportamiento recomendado de un programa
+------------------------------------------------------------------------------
+  1. Configuración por nodo: host, puerto, indicativo, autenticación (fichero de
+     clave + frase desde el almacén de secretos, o contraseña desde el almacén
+     de secretos), huella de la clave de servidor fijada.
+  2. Conecte, compruebe la clave de servidor contra la huella fijada y
+     autentíquese con UN método. Pruebe primero la clave si está configurada;
+     recurra a la contraseña solo si el usuario lo eligió.
+  3. Trate la sesión como un flujo: una tarea lectora que consuma todo y una
+     escritora que envíe órdenes; no espere prompts fijos. Los programas de
+     concurso y de log suelen necesitar pocas órdenes (set/..., show/dx, spots)
+     y una lectura larga.
+  4. Si se desconecta, reconecte con espera creciente; tras fallos de
+     autenticación pare y avise al usuario: los fallos repetidos se cuentan y
+     pueden bloquear la cuenta según la política del sysop.
+  5. Anote en su log a qué build/nodo se conecta, pero nunca la contraseña ni la
+     clave privada.
+  6. Windows: cliente OpenSSH (ssh.exe) o una biblioteca; PuTTY/plink también
+     sirven con los métodos «password» y «publickey» (un PuTTY real NO lo hemos
+     probado). macOS y Linux: OpenSSH o cualquier biblioteca.
+
+6. Bibliotecas (lo que se sabe)
+------------------------------------------------------------------------------
+Probado por el proyecto: clientes OpenSSH (Debian 12/13) contra libssh 0.10.6 y
+0.11.5 en el nodo: accesos con contraseña y con clave pública, sesión shell sin
+PTY y con PTY, enlaces nodo a nodo. NO probado: Paramiko, asyncssh, JSch/Apache
+MINA, libssh2, SSH.NET, golang.org/x/crypto/ssh, PuTTY/plink. En cada
+biblioteca compruebe: claves de servidor ssh-ed25519, el método «password» (no
+solo keyboard-interactive), la firma con su tipo de clave y el comportamiento
+ante un cambio de clave de servidor.
+
+7. Registrar la clave (lado del usuario)
+------------------------------------------------------------------------------
+  1. ssh-keygen -t ed25519 -C "EA3CV-logger"   (se recomienda frase de paso)
+  2. Entre una vez con la contraseña y envíe:
+       set/sshkey ssh-ed25519 AAAA... comentario
+     (una línea, «TIPO BASE64 [comentario]»; el comentario no se guarda)
+  3. show/sshkey muestra el tipo y la huella; unset/sshkey la quita.
+  Un indicativo sin contraseña y sin clave no puede registrarse por sí mismo:
+  pídaselo al sysop (que puede usar set/sshkey INDICATIVO CLAVE).
+
+8. Errores que ve un programa
+------------------------------------------------------------------------------
+  Permission denied / fallo de auth      contraseña errónea, clave no registrada
+                                         para ese indicativo o cuenta bloqueada
+  clave de servidor cambiada / no        la identidad del nodo cambió: pare y
+  coincide                               pregunte al sysop; nunca la acepte sola
+  conexión cerrada durante el acceso     tiempo de saludo, 3 intentos fallidos o
+                                         política del nodo (lockout, nextlogin)
+  conexión reiniciada durante la sesión  ráfaga de salida > 256 KiB en cola,
+                                         reinicio del nodo o desconexión del sysop
+  sin ruta / rechazada                   escucha SSH no activada en ese puerto

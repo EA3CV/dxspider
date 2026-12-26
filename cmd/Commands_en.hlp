@@ -2668,7 +2668,7 @@ alone is not enough. A sysop (privilege 9) can set the key of any exact
 callsign; everybody else only their own. A callsign that has neither a
 password nor a key gets its first key from the sysop.
 
-See also UNSET/SSHKEY, SHOW/SSHKEY, SSH/KEYGEN and README_DXSSH.
+See also UNSET/SSHKEY, SHOW/SSHKEY, SET/SSHNODEKEY and README_DXSSH.
 
 === 0^UNSET/SSHKEY [<callsign>]^Remove an SSH public key
 Removes the SSH public key of your own callsign, or (sysop) of another exact
@@ -2679,15 +2679,15 @@ open are not closed (use DISCONNECT).
 Shows the type and SHA256 fingerprint of the key registered for your own
 callsign or (sysop) another exact callsign. STAT/USER shows the whole key.
 
-=== 9^SSH/KEYGEN [replace]^Create the node's own SSH authentication key pair
+=== 9^SET/SSHNODEKEY [replace]^Create the node's own SSH authentication key pair
 The node uses this pair to log in to other nodes with "auth key" in the
 connect script. The pair is created automatically when DXSSH is enabled and
-none exists. SSH/KEYGEN creates it when there is none; an existing pair
-(even a damaged one) is only replaced with SSH/KEYGEN REPLACE, after which
-each peer must be given the new public key (see SSH/SHOWKEY). The private
+none exists. SET/SSHNODEKEY creates it when there is none; an existing pair
+(even a damaged one) is only replaced with SET/SSHNODEKEY REPLACE, after which
+each peer must be given the new public key (see SHOW/SSHNODEKEY). The private
 key is stored in the node's own user record and is never displayed.
 
-=== 9^SSH/SHOWKEY^Show the node's own SSH public key
+=== 9^SHOW/SSHNODEKEY^Show the node's own SSH public key
 Shows the public key and fingerprint of the node's authentication pair, to
 be registered at each peer with SET/SSHKEY <this node callsign> <key>.
 

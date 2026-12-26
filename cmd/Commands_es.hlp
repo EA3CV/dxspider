@@ -2429,7 +2429,7 @@ solo no basta. Un sysop (privilegio 9) puede definir la clave de cualquier
 indicativo exacto; los demás, solo la suya. Un indicativo que no tiene ni
 password ni clave recibe su primera clave del sysop.
 
-Ver también UNSET/SSHKEY, SHOW/SSHKEY, SSH/KEYGEN y README_DXSSH.
+Ver también UNSET/SSHKEY, SHOW/SSHKEY, SET/SSHNODEKEY y README_DXSSH.
 
 === 0^UNSET/SSHKEY [<indicativo>]^Elimina una clave pública SSH
 Elimina la clave pública SSH de tu indicativo o, el sysop, la de otro
@@ -2440,15 +2440,15 @@ ya abiertas no se cierran (usa DISCONNECT).
 Muestra el tipo y la huella SHA256 de la clave registrada para tu indicativo
 o, el sysop, para otro indicativo exacto. STAT/USER muestra la clave completa.
 
-=== 9^SSH/KEYGEN [replace]^Crea la pareja de claves SSH de autenticación del nodo
+=== 9^SET/SSHNODEKEY [replace]^Crea la pareja de claves SSH de autenticación del nodo
 El nodo usa esta pareja para entrar en otros nodos con "auth key" en el guion
 de conexión. Se crea automáticamente al habilitar DXSSH si no existe.
-SSH/KEYGEN la crea si no hay ninguna; una pareja existente (incluso dañada)
-solo se sustituye con SSH/KEYGEN REPLACE, y después cada nodo par debe recibir
-la nueva clave pública (ver SSH/SHOWKEY). La clave privada se guarda en el
+SET/SSHNODEKEY la crea si no hay ninguna; una pareja existente (incluso dañada)
+solo se sustituye con SET/SSHNODEKEY REPLACE, y después cada nodo par debe recibir
+la nueva clave pública (ver SHOW/SSHNODEKEY). La clave privada se guarda en el
 registro del propio nodo y nunca se muestra.
 
-=== 9^SSH/SHOWKEY^Muestra la clave pública SSH del propio nodo
+=== 9^SHOW/SSHNODEKEY^Muestra la clave pública SSH del propio nodo
 Muestra la clave pública y la huella de la pareja de autenticación del nodo,
 para registrarla en cada nodo par con SET/SSHKEY <indicativo de este nodo> <clave>.
 

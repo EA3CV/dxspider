@@ -1,0 +1,178 @@
+DXSpider SSH — guide for the sysop (build 978)
+==============================================================================
+Scope: how a node with the DXSSH transport keeps its SSH identity, what has to
+be preserved, how to check it and what to do when something is reported. It
+complements README_DXSSH.en (installation and configuration) and does not
+repeat it. Companion documents: SSH_Recovery_Guide.en.txt (reinstall,
+migration, backup and recovery) and SSH_Integration_Spec.en.txt (for authors
+of client applications). The user guides (PDF) are for the end user.
+
+1. What is new in build 978
+------------------------------------------------------------------------------
+Until build 977 the SSH identity of the server (host key pair) and the list of
+trusted remote servers (known_hosts) lived ONLY as files in local_data/ssh. A
+database backup did not contain them, so a reinstalled or moved node generated
+a NEW host key and every user and every peer saw the "REMOTE HOST
+IDENTIFICATION HAS CHANGED" warning.
+
+From build 978 the same data is also kept in the DXUser record of the node's
+own callsign ($mycall), next to the node's authentication key pair that
+already lived there:
+
+  field              content                                  secret
+  ssh_host_pubkey    host public key, one line                no
+  ssh_host_privkey   host private key (OpenSSH format)        YES
+  ssh_known_hosts    text of the known_hosts file             no
+  ssh_node_pubkey    node's key for outgoing "auth key" links no  (build 975)
+  ssh_node_privkey   matching private key                     YES  (build 975)
+  ssh_pubkey         (any user record) the user's own key     no   (build 974)
+
+No new table, file, command or dependency is involved: they are ordinary
+fields of the same JSON record, so DB_File (users.v3j), SQLite and MySQL need
+no schema change. Fields that are not in the table of user fields are never
+shown by stat/user, set/uservar or any listing. local_data/ssh stays the
+operative copy because libssh reads the files; the record is the copy that
+travels with the database.
+
+2. How the two copies are kept in step
+------------------------------------------------------------------------------
+The node reconciles files and record every time the SSH gateway is started
+(node start, or a restart of the gateway after it ended) and, while the
+gateway runs, looks at the files every 10 seconds (one stat call unless the
+file changed). The rules never replace anything that exists:
+
+  files present, record empty       the record is filled from the files
+                                    (automatic migration of a 977 node; the
+                                    files are not touched)
+  files missing, record complete    the files are rebuilt from the record
+                                    (mode 0600, published atomically, never
+                                    over an existing file)
+  only key.pub missing              rebuilt from the private key
+  both present and equal            nothing to do
+  both present and different        CONFLICT: the files stay in use, the
+                                    record is not changed, the log says so
+  record incomplete or corrupt      reported; files are not rebuilt from it
+  files unsafe (not 0600, link,     reported; nothing is changed
+  other owner) or not a valid pair
+  neither exists                    the gateway generates the key at its
+                                    first start; the next check (<= 10 s)
+                                    stores it in the record
+
+known_hosts: the FILE is the operative copy and the record follows it. A new
+entry saved by an outgoing link (trust on first use) or an entry you remove by
+hand reaches the record within 10 seconds; the last state is also stored when
+the node stops. A known_hosts that is missing, or EMPTY at start-up, is rebuilt
+from a non-empty record (so an empty file never wipes the record by accident).
+To clear every entry deliberately, empty the file while the node is running.
+Only plain text up to 64 KiB is mirrored; anything else is reported and left.
+Consequences to know:
+  * If you edit known_hosts with the node STOPPED, a file that still has lines
+    wins (the record follows it). A file you delete or empty while the node is
+    stopped is rebuilt from the record at the next start, so an entry you
+    meant to remove comes back; remove entries with the node running, or also
+    clear the record (section 5).
+  * A known_hosts above 64 KiB, with other than plain ASCII text (for example
+    CRLF line ends) or not 0600 is not mirrored (logged once). The file keeps
+    working, but the record keeps its last mirrored state and a later rebuild
+    would restore that older content.
+  * The copy is made every 10 s and at a normal stop: a node killed (KILL) less
+    than 10 s after a change keeps that change only in the file.
+
+If the database cannot be written, the file keeps working, the failure is
+logged once (not every 10 s) and the copy is retried automatically when the
+database is writable again. SSH sessions are not affected.
+
+3. Messages in the debug log
+------------------------------------------------------------------------------
+(The log never contains key material; "DXSSH" lines come from the node.)
+  host key pair stored in the user record          migration done
+  host key files rebuilt from the user record      files were lost, restored
+  known_hosts rebuilt from the user record         (also "empty known_hosts")
+  host key files and user record differ; the files stay in use and nothing
+    was replaced                                   conflict: see 5.
+  host key record is incomplete / not a valid consistent pair   record damaged
+  host key files are not a valid consistent pair   key/.pub do not match
+  host public key file without private key         key file missing
+  host key files are unsafe                        check owner and mode 0600
+  host key pair could not be stored in the user record   database not writable
+  host key files could not be rebuilt              directory not writable
+  known_hosts could not be stored in the user record     database not writable
+  known_hosts is not mirrored (unsafe, too large or not plain text)
+  mirror of the SSH files failed                   unexpected error; see log
+
+4. Checking the identity (read-only)
+------------------------------------------------------------------------------
+Fingerprint served by the node, compared with the files and the record:
+
+  ssh-keygen -lf /spider/local_data/ssh/ssh_host_ed25519_key.pub
+  ssh-keyscan -p 7322 HOST 2>/dev/null | ssh-keygen -lf -
+
+Public part stored in the record (as the DXSpider user, node running or not;
+it prints the public key only, never the private one):
+
+  cd /spider/perl && perl -I/spider/local -I. -e 'BEGIN{$main::root="/spider"}
+    use DXVars; use SysVar; use DXUser; DXUser::init(0);
+    my $u=DXUser::get($main::mycall);
+    print defined $u->{ssh_host_pubkey} ? $u->{ssh_host_pubkey} : "absent", "\n";
+    DXUser::finish();' | grep -v '^(\*)'
+
+The first two fields of the line must equal those of the .pub file. "absent"
+on a node that has already run build 978 for more than a few seconds means the
+migration did not happen: read the log.
+
+5. Conflict between files and record
+------------------------------------------------------------------------------
+The node refuses to decide which identity is the right one. Typical causes: a
+database restored from an older backup that holds another key, or a key file
+replaced by hand. Decide which identity you want to keep:
+  * keep the FILES: stop the node, remove the three fields from the record
+    (or restore a consistent database), start the node: the record is filled
+    again from the files. Removing the fields (node stopped, as the DXSpider
+    user; it uses the existing field-update routine and prints only a count):
+
+      cd /spider/perl && perl -I/spider/local -I. -e 'BEGIN{$main::root="/spider"}
+        use DXVars; use SysVar; use DXUser; DXUser::init(1);
+        my $u=DXUser::get($main::mycall);
+        my @r=$u->change_fields({}, [qw(ssh_host_pubkey ssh_host_privkey ssh_known_hosts)]);
+        print "saved=$r[0] changed=$r[1]\n"; DXUser::finish();' | grep -v '^(\*)'
+  * keep the RECORD: stop the node, move the two key files away (do not delete
+    them until the node works), start the node: they are rebuilt from the
+    record.
+Clients that pinned the old fingerprint must be told about any change.
+
+6. create_sysop.pl and update_sysop.pl
+------------------------------------------------------------------------------
+Both scripts rebuild the records of $mycall and $myalias from DXVars. Up to
+build 977 that discarded everything not in DXVars: the passwords (passwd,
+passphrase), the key of the user (ssh_pubkey) and the node's SSH fields.
+From 978, when a record of the SAME callsign is rebuilt, these are carried over
+to the new record: passwd, passphrase, ssh_pubkey, ssh_node_pubkey,
+ssh_node_privkey, ssh_host_pubkey, ssh_host_privkey and ssh_known_hosts. The
+data coming from DXVars (name, QTH, locator, e-mail...) is refreshed as before;
+the rest of the record (lockout, registered, connection list...) is rebuilt as
+it always was. create_sysop.pl still asks before replacing existing records
+and still destroys the whole database if you answer so to the first question.
+If you change $mycall or $myalias nothing is transferred to the new callsign
+and the old record is not deleted (as before): a new node callsign gets its
+own authentication key pair; the host key files belong to the machine and are
+stored in the new node record when the node starts. Give the new callsign its
+passwords and keys explicitly. update_sysop.pl must be run with the node
+stopped, as before.
+
+7. Security
+------------------------------------------------------------------------------
+  * The record of the node callsign now holds two private keys; a database
+    backup (user_json, the file written by export_users with no argument) is
+    as secret as it already was for passwords. The export leaves it
+    group-readable (typically 0660): chmod 600 it, keep it in private storage
+    and do not mail it or publish it.
+  * export_users NAME (a named export) never contains the private keys, the
+    host public key or known_hosts of the node; it is not a backup of the SSH
+    identity. The backup is user_json.
+  * The private key never appears in commands, listings or log lines.
+  * Do not copy the private host key to other nodes: each node has its own.
+
+8. Preserve, check and test
+------------------------------------------------------------------------------
+See SSH_Recovery_Guide.en.txt for the list of data to preserve, the backup,
+restore and verification procedures and the migration to another machine.

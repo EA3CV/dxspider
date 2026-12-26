@@ -1,0 +1,188 @@
+DXSpider SSH — guía para el sysop (build 978)
+==============================================================================
+Alcance: cómo un nodo con el transporte DXSSH conserva su identidad SSH, qué
+hay que preservar, cómo comprobarlo y qué hacer cuando el nodo avisa de algo.
+Complementa a README_DXSSH.es (instalación y configuración) y no lo repite.
+Documentos relacionados: SSH_Recovery_Guide.es.txt (reinstalación, migración,
+copia de seguridad y recuperación) y SSH_Integration_Spec.es.txt (para autores
+de aplicaciones cliente). Las guías de usuario (PDF) son para el usuario final.
+
+1. Novedad de la build 978
+------------------------------------------------------------------------------
+Hasta la build 977 la identidad SSH del servidor (par de claves de servidor) y
+la lista de servidores remotos de confianza (known_hosts) existían SOLO como
+ficheros en local_data/ssh. Una copia de la base de datos no los contenía:
+un nodo reinstalado o movido generaba una clave de servidor NUEVA y todos los
+usuarios y enlaces veían el aviso «REMOTE HOST IDENTIFICATION HAS CHANGED».
+
+Desde la build 978 los mismos datos se guardan también en el registro DXUser
+del indicativo propio del nodo ($mycall), junto al par de claves de
+autenticación del nodo, que ya estaba allí:
+
+  campo              contenido                                  secreto
+  ssh_host_pubkey    clave pública de servidor, una línea       no
+  ssh_host_privkey   clave privada de servidor (formato OpenSSH) SÍ
+  ssh_known_hosts    texto del fichero known_hosts              no
+  ssh_node_pubkey    clave del nodo para enlaces «auth key»     no  (build 975)
+  ssh_node_privkey   clave privada correspondiente              SÍ  (build 975)
+  ssh_pubkey         (registro de cualquier usuario) su clave   no  (build 974)
+
+No hay tabla, fichero, orden ni dependencia nuevos: son campos ordinarios del
+mismo registro JSON, de modo que DB_File (users.v3j), SQLite y MySQL no
+necesitan cambio de esquema. Los campos que no están en la tabla de campos de
+usuario no los muestran stat/user, set/uservar ni ningún listado.
+local_data/ssh sigue siendo la copia operativa porque libssh lee los ficheros;
+el registro es la copia que viaja con la base de datos.
+
+2. Cómo se mantienen sincronizadas las dos copias
+------------------------------------------------------------------------------
+El nodo concilia ficheros y registro cada vez que arranca la pasarela SSH
+(arranque del nodo, o reinicio de la pasarela tras terminar) y, mientras la
+pasarela funciona, mira los ficheros cada 10 segundos (una llamada stat salvo
+que el fichero cambie). Las reglas nunca sustituyen nada que exista:
+
+  ficheros presentes, registro vacío   el registro se rellena desde los
+                                       ficheros (migración automática de un
+                                       nodo 977; los ficheros no se tocan)
+  ficheros ausentes, registro completo los ficheros se reconstruyen desde el
+                                       registro (modo 0600, publicados de
+                                       forma atómica, nunca sobre un fichero
+                                       existente)
+  solo falta key.pub                   se rehace desde la clave privada
+  ambos presentes e iguales            nada que hacer
+  ambos presentes y distintos          CONFLICTO: siguen en uso los ficheros,
+                                       el registro no cambia y el log lo dice
+  registro incompleto o dañado         se avisa; no se reconstruyen ficheros
+  ficheros inseguros (no 0600, enlace, se avisa; no se cambia nada
+  otro propietario) o par no válido
+  no existe ninguno                    la pasarela genera la clave en su
+                                       primer arranque; la comprobación
+                                       siguiente (<= 10 s) la guarda en el
+                                       registro
+
+known_hosts: el FICHERO es la copia operativa y el registro lo sigue. Una
+entrada nueva guardada por un enlace saliente (confianza en el primer uso) o
+una entrada que usted borre a mano llega al registro en 10 segundos; el último
+estado se guarda también al parar el nodo. Un known_hosts ausente, o VACÍO al
+arrancar, se reconstruye desde un registro no vacío (así un fichero vacío no
+borra el registro por accidente). Para vaciar todas las entradas a propósito,
+vacíe el fichero con el nodo en marcha. Solo se copia texto plano de hasta
+64 KiB; lo demás se avisa y se deja como está.
+Consecuencias que conviene conocer:
+  * Si edita known_hosts con el nodo PARADO, un fichero que aún tenga líneas
+    manda (el registro lo sigue). Un fichero que borre o vacíe con el nodo
+    parado se reconstruye desde el registro en el arranque siguiente, así que
+    una entrada que quería quitar vuelve; quite las entradas con el nodo en
+    marcha, o limpie también el registro (sección 5).
+  * Un known_hosts de más de 64 KiB, con texto que no sea ASCII plano (por
+    ejemplo finales de línea CRLF) o que no tenga modo 0600 no se copia (se
+    registra una vez). El fichero sigue funcionando, pero el registro conserva
+    su último estado copiado y una reconstrucción posterior restauraría ese
+    contenido más antiguo.
+  * La copia se hace cada 10 s y en una parada normal: un nodo terminado con
+    KILL menos de 10 s después de un cambio conserva ese cambio solo en el
+    fichero.
+
+Si la base de datos no puede escribirse, el fichero sigue funcionando, el fallo
+se registra una sola vez (no cada 10 s) y la copia se reintenta sola cuando la
+base vuelve a ser escribible. Las sesiones SSH no se ven afectadas.
+
+3. Mensajes del log de depuración
+------------------------------------------------------------------------------
+(El log nunca contiene material de claves; las líneas «DXSSH» las emite el nodo.)
+  host key pair stored in the user record          migración hecha
+  host key files rebuilt from the user record      se perdieron los ficheros y
+                                                   se restauraron
+  known_hosts rebuilt from the user record         (también «empty known_hosts»)
+  host key files and user record differ; the files stay in use and nothing
+    was replaced                                   conflicto: véase 5.
+  host key record is incomplete / not a valid consistent pair   registro dañado
+  host key files are not a valid consistent pair   key y .pub no se corresponden
+  host public key file without private key         falta el fichero de clave
+  host key files are unsafe                        revise propietario y modo 0600
+  host key pair could not be stored in the user record   base no escribible
+  host key files could not be rebuilt              directorio no escribible
+  known_hosts could not be stored in the user record     base no escribible
+  known_hosts is not mirrored (unsafe, too large or not plain text)
+  mirror of the SSH files failed                   error inesperado; vea el log
+
+4. Comprobar la identidad (solo lectura)
+------------------------------------------------------------------------------
+Huella que sirve el nodo, comparada con los ficheros y con el registro:
+
+  ssh-keygen -lf /spider/local_data/ssh/ssh_host_ed25519_key.pub
+  ssh-keyscan -p 7322 HOST 2>/dev/null | ssh-keygen -lf -
+
+Parte pública guardada en el registro (como usuario de DXSpider, con el nodo en
+marcha o parado; imprime solo la clave pública, nunca la privada):
+
+  cd /spider/perl && perl -I/spider/local -I. -e 'BEGIN{$main::root="/spider"}
+    use DXVars; use SysVar; use DXUser; DXUser::init(0);
+    my $u=DXUser::get($main::mycall);
+    print defined $u->{ssh_host_pubkey} ? $u->{ssh_host_pubkey} : "absent", "\n";
+    DXUser::finish();' | grep -v '^(\*)'
+
+Los dos primeros campos de la línea deben ser iguales a los del fichero .pub.
+«absent» en un nodo que ya lleva más de unos segundos con la build 978 indica
+que la migración no se hizo: lea el log.
+
+5. Conflicto entre ficheros y registro
+------------------------------------------------------------------------------
+El nodo se niega a decidir cuál es la identidad correcta. Causas típicas: una
+base restaurada de una copia antigua con otra clave, o un fichero de clave
+sustituido a mano. Decida qué identidad quiere conservar:
+  * conservar los FICHEROS: pare el nodo, quite los tres campos del registro
+    (o restaure una base coherente) y arranque: el registro se rellena otra
+    vez desde los ficheros. Para quitar los campos (nodo parado, como usuario
+    de DXSpider; usa la rutina de actualización de campos existente e imprime
+    solo un recuento):
+
+      cd /spider/perl && perl -I/spider/local -I. -e 'BEGIN{$main::root="/spider"}
+        use DXVars; use SysVar; use DXUser; DXUser::init(1);
+        my $u=DXUser::get($main::mycall);
+        my @r=$u->change_fields({}, [qw(ssh_host_pubkey ssh_host_privkey ssh_known_hosts)]);
+        print "saved=$r[0] changed=$r[1]\n"; DXUser::finish();' | grep -v '^(\*)'
+
+  * conservar el REGISTRO: pare el nodo, aparte los dos ficheros de clave (no
+    los borre hasta que el nodo funcione) y arranque: se reconstruyen desde el
+    registro.
+Los clientes que fijaron la huella antigua deben ser avisados de cualquier cambio.
+
+6. create_sysop.pl y update_sysop.pl
+------------------------------------------------------------------------------
+Ambos scripts reconstruyen los registros de $mycall y $myalias a partir de
+DXVars. Hasta la build 977 eso descartaba todo lo que no está en DXVars: las
+contraseñas (passwd, passphrase), la clave del usuario (ssh_pubkey) y los campos
+SSH del nodo. Desde la 978, cuando se reconstruye un registro del MISMO
+indicativo, se trasladan al nuevo: passwd, passphrase, ssh_pubkey,
+ssh_node_pubkey, ssh_node_privkey, ssh_host_pubkey, ssh_host_privkey y
+ssh_known_hosts. Los datos que vienen de DXVars (nombre, QTH, locator,
+correo...) se refrescan como antes; el resto del registro (lockout, registered,
+lista de conexiones...) se reconstruye como siempre. create_sysop.pl sigue
+preguntando antes de sustituir registros existentes y sigue destruyendo toda la
+base si se responde así a la primera pregunta. Si cambia $mycall o $myalias no
+se traslada nada al indicativo nuevo y el registro antiguo no se borra (como
+antes): un indicativo de nodo nuevo recibe su propio par de autenticación; los
+ficheros de clave de servidor pertenecen a la máquina y se guardan en el
+registro nuevo al arrancar el nodo. Dé al indicativo nuevo sus contraseñas y
+claves de forma explícita. update_sysop.pl se ejecuta con el nodo parado, como
+siempre.
+
+7. Seguridad
+------------------------------------------------------------------------------
+  * El registro del indicativo del nodo guarda ahora dos claves privadas; una
+    copia de la base (user_json, el fichero que escribe export_users sin
+    argumento) es tan secreta como ya lo era por las contraseñas. La
+    exportación la deja legible por el grupo (normalmente 0660): póngale
+    chmod 600, guárdela en almacenamiento privado y no la envíe por correo ni
+    la publique.
+  * export_users NOMBRE (una exportación con nombre) nunca contiene las claves
+    privadas, la clave pública de servidor ni el known_hosts del nodo; no es una
+    copia de la identidad SSH. La copia es user_json.
+  * La clave privada no aparece nunca en órdenes, listados ni líneas de log.
+  * No copie la clave privada de servidor a otros nodos: cada nodo tiene la suya.
+
+8. Qué conservar, comprobar y probar
+------------------------------------------------------------------------------
+Véase SSH_Recovery_Guide.es.txt: lista de datos que conservar, procedimientos
+de copia, restauración y verificación y migración a otra máquina.

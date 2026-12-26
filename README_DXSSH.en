@@ -16,6 +16,26 @@ Do not change the existing DXSpider user, group or directory ownership.
 Diagram (a network with SSH and Telnet nodes and users, build 971 or later):
 docs/dxssh/DXSpider_SSH_Telnet_EN.png
 
+User guides (PDF, written for the build 977 and still valid in the 978;
+password or public-key login with the OpenSSH client, and PuTTY on Windows),
+one per system and language:
+  docs/dxssh/SSH_User_Guide_Windows.en.pdf   docs/dxssh/SSH_User_Guide_Windows.es.pdf
+  docs/dxssh/SSH_User_Guide_macOS.en.pdf     docs/dxssh/SSH_User_Guide_macOS.es.pdf
+  docs/dxssh/SSH_User_Guide_Linux.en.pdf     docs/dxssh/SSH_User_Guide_Linux.es.pdf
+They are for the end user; the registration of a key and the sysop side are
+described below in this file. The PuTTY procedure has not been tested with a
+real PuTTY client.
+
+Further guides (text, build 978), in English and Spanish (.en.txt / .es.txt):
+  docs/dxssh/SSH_Sysop_Guide.en.txt        the sysop: what the node keeps (host
+                                           key, known_hosts, node key pair, user
+                                           keys), how to check it, log messages,
+                                           create_sysop and update_sysop
+  docs/dxssh/SSH_Recovery_Guide.en.txt     reinstallation, move to another
+                                           machine, backup, restore, verification
+  docs/dxssh/SSH_Integration_Spec.en.txt   for authors of logging, contest and
+                                           terminal programs (Windows, macOS, Linux)
+
 Directory permissions. DXSSH keeps its host keys and sockets in
 local_data/ssh (mode 0700, service user) and checks every directory above
 it. Nobody but root and the service user may own them and none may be
@@ -112,6 +132,11 @@ DXSpider starts and stops the SSH gateway automatically. On first
 successful startup it creates /spider/local_data/ssh, its persistent
 ED25519 host key pair and known_hosts. It does not create Linux users.
 Keep the directory private and never share the private key.
+From build 978 the host key pair and known_hosts are also kept in the DXUser
+record of the node's own callsign (fields ssh_host_pubkey, ssh_host_privkey,
+ssh_known_hosts), so that a database backup, a restore or a move to another
+machine keeps the same SSH identity. The files stay the operative copy; an
+existing key is never replaced by the other copy (see SSH_Sysop_Guide.en.txt).
 
 To test a user connection, use the existing DXSpider callsign and password:
 
@@ -248,9 +273,9 @@ Commands
   set/sshkey [CALL] KEY    register (or replace) the public key
   unset/sshkey [CALL]      remove it
   show/sshkey [CALL]       show type and fingerprint (SHA256:...), not the key
-  ssh/keygen               create the node's own key pair (sysop, priv 9)
-  ssh/keygen replace       replace it explicitly
-  ssh/showkey              show the node's public key and fingerprint
+  set/sshnodekey           create the node's own key pair (sysop, priv 9)
+  set/sshnodekey replace   replace it explicitly
+  show/sshnodekey          show the node's public key and fingerprint
   stat/user CALL           priv 9 only: line "SSH Public Key:" under Password
 Users manage their own key; a sysop (priv 9, verified login, never from a
 script, remote command or AX.25) may manage the key of another exact callsign.
@@ -261,8 +286,8 @@ Nothing is ever printed or logged about a private key.
 For the sysop: enabling it
   1. Nothing to install: a node with DXSSH enabled creates its own ED25519
      key pair on first start if it has none (never replacing an existing one;
-     an inconsistent pair is reported and left alone). ssh/showkey shows the
-     public part; ssh/keygen replace creates a new pair at once: the peers
+     an inconsistent pair is reported and left alone). show/sshnodekey shows the
+     public part; set/sshnodekey replace creates a new pair at once: the peers
      that trust the old one must then be given the new public key.
   2. Give the public key of the node to the remote sysop, who registers it for
      the callsign of this node: on the remote node, as sysop,
@@ -273,11 +298,14 @@ For the sysop: enabling it
      script has one method or the other; there is no fallback between them.
   4. Backups: the user database export (export_users, no argument, the
      user_json backup used for restores) keeps the user keys AND the node's
-     key pair, so a restore returns the same identity and the peers need no
-     change. An export to a named file never contains the node's key pair.
-     Treat the backup as a secret, as it already is for passwords.
+     key pair AND, from build 978, the host key pair and known_hosts, so a
+     restore returns the same identity and the peers and clients need no
+     change. An export to a named file never contains the node's SSH keys or
+     known_hosts. Treat the backup as a secret, as it already is for passwords.
+     See docs/dxssh/SSH_Recovery_Guide.en.txt.
   5. Host keys (identity of this server towards clients) are separate from
-     the node's authentication key pair; do not mix them.
+     the node's authentication key pair; do not mix them. Both are stored in
+     the record of the node's own callsign.
   The private key is stored in the same DXUser record as the node's own call
   and is only used to authenticate outgoing links; it is never shown.
 
@@ -341,7 +369,7 @@ Troubleshooting
     different key from your agent (use -i FILE -o IdentitiesOnly=yes).
   * The node key is reported as inconsistent in the debug log: the stored
     public and private halves do not match; nothing was replaced. Use
-    ssh/keygen replace after checking the backup.
+    set/sshnodekey replace after checking the backup.
   * Remote link "key_denied": the remote node does not have this node's public
     key registered for the local node call.
   * The native repeated-login policy (TML) limits fast repeated logins of the
