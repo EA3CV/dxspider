@@ -13,6 +13,15 @@
    (still clears the passwords of the whole family). Update README_DXReg.en,
    README_DXReg.es, the acceptance e-mail templates and the help of
    accept/register in en, es, de and fr.
+2. DXSSH: the node's own authentication key pair was reported as
+   inconsistent at every start after the one which created it (ssh/showkey
+   warned and outgoing "auth key" links were refused), because the helper
+   prints the public key followed by a line terminator and the comparison
+   refused it. The single trailing line terminator of that output is now
+   removed before the comparison. The validation of public keys is
+   unchanged and strict, a pair that really differs or is incomplete is
+   still reported and never replaced, and no key is regenerated or
+   rewritten.
 25Dec26======================================================================
 1. DXSSH: private_dir() no longer requires the group of a directory
    owned by the service user to be a group of the service process.

@@ -81,6 +81,8 @@ sub prepare_node_key {
         dbg("DXSSH node key pair ".($state eq 'ok' ? 'generated' : 'generation failed'));
     } elsif (defined($pub) && defined($priv)) {
         my $out=$s->_helper('--auth-check',$priv);
+        # the helper prints the key as one line: drop that single line terminator only; pubkey_normalize stays strict (any other CR or LF is refused)
+        $out=~s/\n\z// if defined $out;
         my $derived=defined($out) ? DXSSH::Wire::pubkey_normalize($out) : undef;
         my $stored=DXSSH::Wire::pubkey_normalize($pub);
         $state=(defined($derived) && defined($stored) && $derived eq $stored && $derived =~ /\Assh-ed25519 / && DXSSH::Wire::privkey_valid($priv)) ? 'ok' : 'inconsistent';
