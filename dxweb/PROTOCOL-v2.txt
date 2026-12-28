@@ -426,6 +426,12 @@ Feed data is sent using the existing IntMsg framing letter followed by the
 assigned #WEB-n call and |. For negotiated WebCluster/dxweb channels, the
 payload after | is JSON.
 
+IntMsg escapes every line in both directions: '%', control characters and bytes
+above 0x7e are sent as %XX (two upper-case hexadecimal digits) and %XX is decoded
+once by the receiver, after the line has been framed. dxweb and dxweb-admin apply
+the same rule to the lines they send and receive. The JSON is ASCII (\uXXXX
+escapes), so in practice only '%' is escaped.
+
 Mapping:
 
   Letter   Feed            JSON type

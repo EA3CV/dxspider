@@ -7,6 +7,23 @@ promesa para otras builds. Lo marcado «no probado» no se ejercitó. Documentos
 relacionados: README_DXSSH.es (parte del sysop) y las guías de usuario (PDF)
 para las personas.
 
+0. Dos identidades distintas, en este orden
+------------------------------------------------------------------------------
+Una conexión SSH comprueba dos identidades, con contraseña y con clave pública:
+  1. Identidad del servidor: el servidor presenta su clave pública de servidor y
+     demuestra con una firma que posee la privada. El cliente la verifica con su
+     almacén de confianza (known_hosts o equivalente), antes de enviar ninguna
+     credencial. Es común a ambos métodos de autenticación.
+  2. Identidad del cliente: contraseña DXSpider, o clave pública con la firma de
+     su privada (la pública debe estar autorizada por el sysop con set/sshkey
+     para el indicativo exacto).
+  3. Admisión DXSpider: sus controles nativos, como en Telnet.
+Que el cliente confíe en el servidor NO significa que el servidor haya
+autorizado al cliente. Son dos parejas de claves distintas con privadas
+distintas; la aplicación solo necesita la suya (la del cliente) si usa clave.
+set/sshkey (sección 7) y show/sshnodekey son órdenes de DXSpider, del usuario y
+del sysop; no forman parte del protocolo SSH.
+
 1. El modelo en un párrafo
 ------------------------------------------------------------------------------
 DXSpider habla SSH-2 corriente en un puerto TCP que elige el sysop (7322 es el
@@ -152,3 +169,31 @@ ante un cambio de clave de servidor.
   conexión reiniciada durante la sesión  ráfaga de salida > 256 KiB en cola,
                                          reinicio del nodo o desconexión del sysop
   sin ruta / rechazada                   escucha SSH no activada en ese puerto
+
+9. Aclaraciones para integradores
+------------------------------------------------------------------------------
+  * La verificación de la identidad del servidor SSH y la autenticación del
+    usuario DXSpider son cosas distintas: la primera precede a la segunda en una
+    conexión nueva y es común a ambos métodos.
+  * La clave de servidor y su firma las gestiona la biblioteca SSH. Verifique la
+    huella con el almacén de confianza del cliente; no la sustituya por la que
+    muestra show/sshnodekey (esa es la clave de autenticación del nodo, no la de
+    servidor). known_hosts no es una lista de usuarios autorizados.
+  * La identidad de acceso es el indicativo completo de DXSpider, SSID incluido;
+    la credencial corresponde a ese indicativo exacto. La aplicación no necesita
+    una cuenta Linux en el nodo remoto.
+  * Contraseña: método «password» con la contraseña del registro DXSpider. Clave:
+    método «publickey» con la privada del cliente local (la biblioteca firma). La
+    pública debe haber sido autorizada antes por el sysop o por el propio usuario
+    con set/sshkey. Nunca envíe la privada ni use la privada de servidor del
+    nodo remoto como credencial.
+  * Una clave recibida durante la negociación no es una autorización automática.
+    No dé por establecida una sesión DXSpider solo porque terminó el intercambio
+    de claves: compruebe el resultado de la autenticación y la apertura de la
+    sesión (canal «session» y petición «shell») y espere el texto del nodo.
+  * Se mantienen la compatibilidad con Telnet y el resto del protocolo DXCluster.
+    La sintaxis «auth key» de los scripts de enlace es de DXSpider (nodo a nodo);
+    no es una orden del protocolo SSH para clientes externos.
+  * El nodo no ofrece métodos, límites, algoritmos ni interfaces distintos de
+    los descritos arriba, y el cliente no debe pasar de la clave a la contraseña
+    sin que el usuario lo haya elegido (sección 5).

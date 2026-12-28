@@ -33,6 +33,7 @@ use Route;
 use Route::Node;
 use Script;
 use DXCIDR;
+use Socket ();
 
 use strict;
 use DXHealth;
@@ -312,11 +313,14 @@ sub handle_11
 
 	my $rug = Route::User::get($pc->[6]);
 	if ($pcno == 61) {
-		unless ($pc->[8] && is_ipaddr($pc->[8])) {
-			LogDbg('err', "PCPROT: ROUTE $self->{call} NO IP ADDRESS in '$line'!");
-			return;
+		# A missing or malformed IP is doubtful information: traced in the existing debug, and the PC61 is still
+		# accepted, used and relayed (decision of 28-12-2026).
+		my $ip61 = defined $pc->[8] ? $pc->[8] : '';
+		unless ($ip61 && is_ipaddr($ip61)) {
+			dbg("PCPROT: PC61 anomaly: " . (length $ip61 ? "IP '$ip61' is not an IP address" : "no IP") . "; origin=$pc->[7] peer=$self->{call} (accepted)")
+				if isdbg('chanerr') || isdbg('routelow');
 		}
-		if ($pc61_extract_route) {
+		if ($pc61_extract_route && $ip61 && is_ipaddr($ip61)) {
 			$self->populate_routing_table($pc->[7], $pc->[6], $pc->[8]);
 		}
 	}
@@ -412,6 +416,8 @@ sub handle_11
 	}
 
 	# we check IP addresses for PC61 - this will also dedupe PC11 promotions
+	# A not public IP is doubtful information: it is only traced in the existing debug and the PC61 is still
+	# accepted, used and relayed (decision of 28-12-2026). Only the badip list rejects a PC61 (below).
 	if ($pcno >= 61 && @$pc > 8 && $pc->[8]) {
 		my $ip = $pc->[8];
 		$ip =~ s/,/:/g;
@@ -419,12 +425,8 @@ sub handle_11
 
 		if (is_ipaddr($ip)) {
 
-			# PC61 may only advertise a public Internet address.
-			if (!is_public_ip($ip)) {
-				DXHealth::operator_event('pc61_drop', 'non_public_ip', $self->{call}, $pc->[7], 'PC61');
-				dbg($line) if isdbg('nologchan');
-				dbg("PCPROT: PC61 $ip is not a public Internet address, dropped");
-				return;		# a waiting PC11 is kept: this PC61 is not usable
+			if (!is_public_ip($ip) && (isdbg('chanerr') || isdbg('routelow'))) {
+				dbg("PCPROT: PC61 anomaly: IP '$ip' is not a public address; origin=$pc->[7] peer=$self->{call} (accepted)");
 			}
 
 			# from here on this PC61 decides what happens to the spot
@@ -450,12 +452,18 @@ sub handle_11
 			}
 		} else {
 			dbg($line) if isdbg('nologchan');
-			dbg("PCPROT: PC61 $ip is not an IP address, dropped");
+			dbg("PCPROT: PC61 $ip is not an IP address (accepted)");
 			# this PC61 carries on, so it replaces the waiting PC11 as before
 			if (defined $replaces && delete $pc11_saved{$replaces}) {
 				++$pc11_to_61;
 				++$pc11_rx;
 			}
+		}
+	} elsif ($pcno >= 61) {
+		# no IP at all: accepted like a PC61 with a doubtful IP, so it also replaces the waiting PC11
+		if (defined $replaces && delete $pc11_saved{$replaces}) {
+			++$pc11_to_61;
+			++$pc11_rx;
 		}
 	}
 
@@ -1927,6 +1935,7 @@ sub handle_85
 sub _decode_pc92_call
 {
 	my $icall = shift;
+	my $acd_sort = shift;
 	my @part = split /:/, $icall;
 	my ($flag, $call) = unpack "A A*", $part[0];
 	unless (defined $flag && $flag ge '0' && $flag le '7') {
@@ -1940,6 +1949,14 @@ sub _decode_pc92_call
 	my $is_node = $flag & 4;
 	my $is_extnode = $flag & 2;
 	my $here = $flag & 1;
+	if (defined $acd_sort && $acd_sort =~ /\A[ACD]\z/) {
+		my (undef, @meta) = split /:/, $icall, -1;
+		my ($error, $version, $build, $raw_ip, $raw_build) = _pc92_acd_metadata(@meta);
+		return () if $error;
+		_pc92_build_trace($raw_build, $build, $call);
+		my ($ip, $status) = _pc92_acd_local_ip($acd_sort, $raw_ip);
+		return ($call, $is_node, $is_extnode, $here, $version, $build, $ip, $status);
+	}
 	my $version = $part[1] || 0;
 	my $build = $part[2] || 0;
 	my $ip = $part[3] || '';
@@ -1969,6 +1986,9 @@ sub _decode_pc92_call
 	$build =~ s/^0\.//;
 	$build =~ s/\D//g;
 	$build = 0 unless $build && $build =~ /^[0-9]+$/;
+	my $raw_build = $build;
+	$build = _pc92_build_local($build);
+	_pc92_build_trace($raw_build, $build, $call);
 	if ($ip) {
 		$ip =~ s/,/:/g;
 		$ip =~ s/^::ffff://i;
@@ -1995,37 +2015,75 @@ sub _encode_pc92_call
 		$flag |= 4;
 		my $dxchan = DXChannel::get($call);
 		$flag |= 2 if $call ne $main::mycall && $dxchan && !$dxchan->{do_pc9x};
-		if (($ext & 1) && $ref->version) {
-			my $version = $ref->version || 1.0;
-			$version =  $version * 100 + 5300 if $version < 50;
-			$extra .= ":" . $version;
+		# VERSION (and, for the origin only, its own BUILD) as 1-4 digit numbers.
+		# ext bit 4 is the K layout, which keeps an empty VERSION position
+		# when only BUILD is known (5CALL::940); A/C/D never have inner holes.
+		if ($ext & 1) {
+			my ($vcode, $bcode);
+			my $v = $ref->version;
+			if ($v) {
+				$v = int($v * 100 + 5300 + 0.5) if $v < 50;
+				$vcode = $v if $v =~ /\A[1-9][0-9]{0,3}\z/;
+			}
+			if ($call eq $main::mycall && $main::me) {
+				my $b = $main::me->{build};
+				$bcode = $b + 0 if defined $b && $b =~ /\A(?:0|[1-9][0-9]{0,3})\z/ && ($b > 0 || (defined $main::gitversion && $main::gitversion =~ /\A[0-9a-fA-F]+(?:\[[A-Za-z]\])?\z/));
+				# BUILD 0 is a real value (exactly on the Git tag) only when Git described the tree; otherwise 0 is "unknown"	# longer builds are not representable: omitted, never altered
+			}
+			if (defined $vcode) {
+				$extra .= ":$vcode";
+				$extra .= ":$bcode" if defined $bcode;
+			} elsif (defined $bcode && ($ext & 4)) {
+				$extra .= "::$bcode";
+			}
 		}
 	}
 	if ($ext & 2) {
-		my $ip = $ref->ip;
-		if ($call eq $main::mycall) {
-			# The origin has one authoritative public identity, even if a
-			# route cache or the channel is temporarily inconsistent.
-			require DXPublicIP;
-			$ip = DXPublicIP::public_address();
-		} elsif ($ip) {
-			my $chan = DXChannel::get($call);
-			if ($chan && $chan->is_user && $chan->hostname) {
-				require DXPublicIP;
-				# Only the actual local transport can justify replacing a
-				# previous public alias. A real public client is not an alias.
-				my $real = $chan->hostname;
-				my $normalized = DXPublicIP::normalize($real);
-				$ip = $normalized if $normalized ne $real;
-			}
-		}
-		if ($ip && ($call ne $main::mycall || is_public_ip($ip))) {
-			$ip =~ s/:/,/g;
-			$extra .= ':' . $ip;
-		}
+		my $ip = _pc92_gen_ip($ref, $call);
+		$extra .= ':' . $ip if defined $ip && length $ip;
 	}
 
 	return "$flag$call$extra";
+}
+
+# The IP attribute of a locally generated PC92 object (specification v0.18, 9.3.1), in its wire form, or
+# undef when none can be determined. Only addresses known to be public, the public egress of the node for
+# clients that share it, or the exceptional RADIO literal are ever returned; nothing is invented.
+sub _pc92_gen_ip
+{
+	my ($ref, $call) = @_;
+	require DXPublicIP;
+	my $ip;
+	if ($call eq $main::mycall) {
+		# The origin has one authoritative public identity, even if a
+		# route cache or the channel is temporarily inconsistent.
+		my $pub = DXPublicIP::public_address();
+		if (length $pub) { $ip = $pub }
+		elsif (DXPublicIP::radio_only()) { $ip = 'RADIO' }
+		else { DXPublicIP::diagnose_missing('the origin node') }
+	} else {
+		my $chan = DXChannel::get($call);
+		if ($chan && $chan->is_user && !$ref->isa('Route::Node')) {
+			# A locally connected user: loopback, LAN or alias connections share the egress of
+			# the node; a user with a public address of its own keeps it. Users reaching us over
+			# AX.25 have no IP of their own: they are RADIO only when this node is.
+			my $real = $chan->hostname;
+			$ip = DXPublicIP::client_address($real);
+			$ip = 'RADIO' if !defined $ip && DXPublicIP::radio_only();
+		} else {
+			$ip = DXPublicIP::canonical_public($ref->ip);
+			if (!defined $ip && $chan && !$chan->is_user && $chan->hostname) {
+				# a neighbour node is only described by the public address of its real peer
+				my $h = $chan->hostname;
+				my $cp = DXPublicIP::canonical_public($h);
+				my $ca = DXPublicIP::client_address($h);
+				$ip = $cp if defined $cp && defined $ca && $ca eq $cp;	# not the shared egress of an alias
+			}
+		}
+	}
+	return undef unless defined $ip;
+	$ip =~ s/:/,/g unless $ip eq 'RADIO';
+	return $ip;
 }
 
 my %things_add;
@@ -2293,6 +2351,29 @@ sub last_pc9x_id
 	return $_last_pc9x_id;
 }
 
+# ID of a PC9x packet (spec v0.18, 8.2): <second>[.<ordinal>]. The second is 0-86399 without
+# insignificant zeros. The ordinal is 1-999: it is generated with two digits for 1-99 (.01-.99) and
+# with three for 100-999 (.100-.999), and it is received with one to three digits, where .1, .01
+# and .001 are the same ordinal. A ".0" ordinal is not valid: the first announcement of a second
+# carries no ordinal.
+sub _pc9x_id_valid
+{
+	my $id = shift;
+	return defined $id && !ref($id) && $id =~ /\A(?:0|[1-9][0-9]{0,4})(?:\.(?!0+\z)[0-9]{1,3})?\z/ && $id < 86400 ? 1 : 0;
+}
+
+# The canonical numeric value of a valid ID: second + ordinal/1000, so that equal ordinals compare
+# equal whatever their spelling (.1 = .01 = .001) and different ones never collide (.1 is the
+# ordinal 1, not a tenth, and differs from .10 and .100). Anything not valid is returned unchanged,
+# as the code that does not validate its ID (PC91, PC93) has always handled it.
+sub _pc9x_id_value
+{
+	my $id = shift;
+	return $id unless _pc9x_id_valid($id);
+	return $id + 0 unless $id =~ /\A([0-9]+)\.([0-9]+)\z/;
+	return $1 + ($2 + 0) / 1000;
+}
+
 sub gen_pc9x_t
 {
 	if (!$_last_time || $_last_time != $main::systime) {
@@ -2301,7 +2382,7 @@ sub gen_pc9x_t
 		return $_last_pc9x_id = $_last_time - $main::systime_daystart;
 	} else {
 		$_last_occurs++;
-		return $_last_pc9x_id = sprintf "%d.%02d", $_last_time - $main::systime_daystart, $_last_occurs;
+		return $_last_pc9x_id = sprintf($_last_occurs > 99 ? "%d.%03d" : "%d.%02d", $_last_time - $main::systime_daystart, $_last_occurs);
 	}
 }
 
@@ -2452,7 +2533,8 @@ sub pc92_handle_first_slot
 			dbg("PCPROT: locally connected node $call from other another node $self->{call}, ignored") if isdbg('chanerr') || isdbg('routelow');
 			return;
 		}
-		if ($is_extnode) {
+		# FLAGS 6/7 on the K of ORIGIN itself describe ORIGIN: no reparenting.
+		if ($is_extnode && $call ne $parent->call) {
 			# reparent to external node (note that we must have received a 'C' or 'A' record
 			# from the true parent node for this external before we get one for the this node
 			unless ($parent = Route::Node::get($call)) {
@@ -2485,6 +2567,26 @@ sub pc92_handle_first_slot
 # This is intentionally separate from the mutating legacy decoder.
 # Read-only wire validation. Must run before check_pc9x_t and routing changes.
 # K has a separate optional IP field; A/C/D have CALL[:VERSION][:IP].
+# NODE of a PC92 K: FLAGS CALLSIGN[:[VERSION]][:[BUILD]] (spec v0.17 8.3).
+# FLAGS 4-7; CALLSIGN canonical and equal to ORIGIN (SSID included, FLAGS,
+# VERSION and BUILD excluded); VERSION and BUILD optional, 1-4 digits (BUILD
+# also the historical 0.nn/0.nnn form), empty positions allowed. No IP here.
+# Any failure discards the packet before the local state is touched.
+sub _pc92_k_node
+{
+    my ($node, $origin) = @_;
+    return 'invalid node' unless defined $node && length $node;
+    my ($head, @meta) = split /:/, $node, -1;
+    my ($flag, $call) = $head =~ /\A([0-9])(.+)\z/s or return 'invalid node';
+    return 'invalid node flags' unless $flag =~ /\A[4-7]\z/;
+    return 'invalid node' unless is_callsign($call) && normalise_call($call) eq $call && $call !~ /-0\z/;
+    return 'node origin mismatch' unless defined $origin && $call eq $origin;
+    return 'invalid node' if @meta > 2;
+    return 'invalid node' if @meta >= 1 && $meta[0] !~ /\A(?:[0-9]{1,4})?\z/;
+    return 'invalid node' if @meta == 2 && $meta[1] !~ /\A(?:[0-9]+|0\.[0-9]{2,3})?\z/;	# any digits: historical builds stay accepted
+    return '';
+}
+
 sub _pc92_k_preflight
 {
     my ($pc) = @_;
@@ -2492,15 +2594,13 @@ sub _pc92_k_preflight
     return 'invalid hops' unless defined $pc->[-1] && $pc->[-1] =~ /\AH[0-9]{1,2}\z/;
     return 'invalid origin' unless defined $pc->[1] && is_callsign($pc->[1])
         && normalise_call($pc->[1]) eq $pc->[1];
-    return 'invalid id' unless defined $pc->[2]
-        && $pc->[2] =~ /\A(?:0|[1-9][0-9]{0,4})(?:\.0[1-9]|\.[1-9][0-9])?\z/
-        && $pc->[2] < 86400;
-    my $node = $pc->[4];
-    # Use the same node-object syntax as PC92 A/C/D. Version, build and
-    # IP are optional; do not require VERSION:BUILD for a K node.
-    return 'invalid node' if _pc92_acd_wire_object($node, 1);
-    return 'invalid node count' unless defined $pc->[5] && $pc->[5] =~ /\A[0-9]+\z/;
-    return 'invalid user count' unless defined $pc->[6] && $pc->[6] =~ /\A[0-9]+\z/;
+    return 'invalid id' unless _pc9x_id_valid($pc->[2]);
+    # K has no LEGACY_NODE or RELAY: field 4 is the NODE of ORIGIN itself.
+    my $node_reason = _pc92_k_node($pc->[4], $pc->[1]);
+    return $node_reason if $node_reason;
+    # NODES and USERS: integers 0-9999 without insignificant zeros.
+    return 'invalid node count' unless defined $pc->[5] && $pc->[5] =~ /\A(?:0|[1-9][0-9]{0,3})\z/;
+    return 'invalid user count' unless defined $pc->[6] && $pc->[6] =~ /\A(?:0|[1-9][0-9]{0,3})\z/;
     # The separate K address is advisory: diagnose it only after admission.
     # Keep every other wire-format gate unchanged.
     return 'invalid field count' if @$pc > 10;
@@ -2540,7 +2640,7 @@ sub _pc92_acd_preflight
     return 'missing fields' unless $pc && ref($pc) eq 'ARRAY' && @$pc >= 6;
     my ($origin, $id, $sort, $relay) = @$pc[1,2,3,4];
     unless (defined $origin && length $origin && is_callsign($origin) && normalise_call($origin) eq $origin) { $$badref = $origin if $badref; return 'invalid origin'; }
-    unless (defined $id && $id =~ /\A(?:0|[1-9][0-9]{0,4})(?:\.0[1-9]|\.[1-9][0-9])?\z/ && $id < 86400) { $$badref = $id if $badref; return 'invalid id'; }
+    unless (_pc9x_id_valid($id)) { $$badref = $id if $badref; return 'invalid id'; }
     unless (defined $sort && $sort =~ /\A[ACD]\z/) { $$badref = $sort if $badref; return 'invalid type'; }
     unless (defined $relay) { $$badref = 'field[4]=undef' if $badref; return 'missing relay'; }
     unless (defined $pc->[-1] && $pc->[-1] =~ /\AH[0-9]{1,2}\z/) { $$badref = $pc->[-1] if $badref; return 'invalid hops'; }
@@ -2553,25 +2653,15 @@ sub _pc92_acd_preflight
     if (length $relay) {
         # v0.15: all A/C/D types may announce a classical node via RELAY.
         # Historic origin repetition is also admitted on reception only.
-        my $err = _pc92_acd_wire_object($relay, 1);
+        my $err = _pc92_acd_wire_object($relay, 1, $sort);
         if ($err) { $$badref = $relay if $badref; return "invalid relay: $err"; }
     }
     my %seen;
     for my $i (5 .. $#$pc - 1) {
         my $obj = $pc->[$i];
-        my $err = _pc92_acd_wire_object($obj, 0);
+        my $err = _pc92_acd_wire_object($obj, 0, $sort);
         if ($err) { $$badref = $obj if $badref; return "invalid object: $err"; }
         my ($flag, $call) = $obj =~ /\A([0-7])([^:]+)/;
-        # An explicit ORIGIN node IP must be globally reachable.  Reuse
-        # DXUtil::is_public_ip (also used by PC61); other OBJECT IPs may
-        # legitimately be private.  Missing IP is historical and accepted.
-        if (($flag & 4) && $call eq $origin) {
-            my (undef, @meta) = split /:/, $obj, -1;
-            my $ip = @meta && ($meta[-1] =~ /[.,]/) ? $meta[-1] : undef;
-            if (defined $ip && $ip =~ /[.,]/) {
-                unless (is_public_ip(_pc92_acd_ip($ip))) { $$badref = $obj if $badref; return 'non-public origin IP'; }
-            }
-        }
         my $key = (($flag & 4) ? 'N' : 'U') . ':' . $call;
         if ($seen{$key}++) { $$badref = $obj if $badref; return 'duplicate identity'; }
     }
@@ -2590,7 +2680,7 @@ sub _pc92_acd_transit_only
 
 sub _pc92_acd_wire_object
 {
-    my ($wire, $must_node) = @_;
+    my ($wire, $must_node, $acd_sort) = @_;
     return 'empty' unless defined $wire && length $wire;
     my ($flag, @meta) = split /:/, $wire, -1;
     my $call;
@@ -2605,6 +2695,12 @@ sub _pc92_acd_wire_object
     return 'callsign' unless length $call
         && ($badlisted_user || (is_callsign($call)
             && normalise_call($call) eq $call && $call !~ /-0\z/));
+    # A/C/D accept an unusable IP attribute without losing the identity.
+    # K retains its historical validation until its separate upgrade.
+    if (defined $acd_sort && $acd_sort =~ /\A[ACD]\z/) {
+        my ($error) = _pc92_acd_metadata(@meta);
+        return $error;
+    }
     # A final colon denotes an omitted optional field (e.g. CALL:5300:).
     # Ignore only that empty suffix; never suppress empty interior fields.
     pop @meta if @meta >= 2 && $meta[-1] eq '';
@@ -2632,9 +2728,132 @@ sub _pc92_acd_wire_object
     return '';
 }
 
+# Parse the existing A/C/D metadata layouts. A four-digit initial token
+# remains VERSION and a numeric second token remains BUILD for historical
+# compatibility. The remaining final token is advisory IP, not identity.
+# Only IP content is relaxed: empty interior fields, extra metadata and
+# invalid BUILD in the explicit three-subfield layout remain malformed.
+sub _pc92_acd_metadata
+{
+    my @meta = @_;
+    pop @meta if @meta && $meta[-1] eq '';
+    return ('metadata count') if @meta > 3;
+    for (@meta) {
+        return ('empty metadata') unless length $_;
+        return ('metadata') if /[^\x21-\x7e]/;
+    }
+    my ($version, $build, $ip, $raw_build) = (0, 0, undef, undef);
+    if (@meta && $meta[0] =~ /\A[0-9]{4}\z/) {
+        $version = 0 + shift @meta;
+        if (@meta && _pc92_acd_build($meta[0])) {
+            $build = shift @meta;
+            $build =~ s/^0\.//;
+            $raw_build = $build;
+            $build = _pc92_build_local($build);
+            $build += 0;
+        } elsif (@meta > 1) {
+            return ('build');
+        }
+    }
+    return ('metadata count') if @meta > 1;
+    $ip = shift @meta if @meta;
+    return ('', $version, $build, $ip, $raw_build);
+}
+
+# Keep the wire unmodified. Use the existing public-address policy locally.
+# RADIO/ax25 are not addresses; do not write either to Route or DXUser.
+sub _pc92_acd_local_ip
+{
+    my ($sort, $raw) = @_;
+    return ('', 'absent') unless defined $raw && length $raw;
+    return ('', 'unexpected_d') if $sort eq 'D';
+    return ('', 'radio') if $raw eq 'RADIO' || lc($raw) eq 'ax25';
+    my $ip = _pc92_acd_ip($raw);
+    # Check the original IPv6 syntax before unmapping. Blindly stripping
+    # ::ffff: could otherwise turn malformed input into a valid address.
+    if ($ip =~ /:/) {
+        $ip = lc $ip;			# upper and lower case are accepted; stored in lower case
+        my $packed = Socket::inet_pton(Socket::AF_INET6(), $ip);
+        return ('', 'invalid_or_nonpublic') unless defined $packed;
+        $ip = Socket::inet_ntop(Socket::AF_INET(), substr($packed, 12, 4))
+            if substr($packed, 0, 12) eq ("\0" x 10 . "\xff\xff");
+    }
+    return ('', 'invalid_or_nonpublic') unless is_public_ip($ip);
+    return ($ip, 'public');
+}
+
 # Accept the original integer build and the historical 0.nn / 0.nnn
 # build encodings. This is shared by PC92 A/C/D and K wire preflights.
 sub _pc92_acd_build { defined($_[0]) && $_[0] =~ /\A(?:[0-9]+|0\.[0-9]{2,3})\z/; }
+
+# A BUILD has at most four digits when generated. On reception a longer integer
+# keeps only its last four digits (12345 -> 2345, 10001 -> 1) for local use,
+# with a debug trace of both values; the received line is forwarded unchanged.
+# A zero result never replaces a known positive BUILD (callers test > 0).
+sub _pc92_build_local
+{
+    my ($raw) = @_;
+    return $raw unless defined $raw && $raw =~ /\A[0-9]{5,}\z/;
+    return 0 + substr($raw, -4);
+}
+
+sub _pc92_build_trace
+{
+    my ($raw, $res, $who) = @_;
+    dbg("PCPROT: PC92 BUILD $raw of $who normalised to $res (last four digits)")
+        if defined $raw && $raw =~ /\A[0-9]{5,}\z/ && (isdbg('chanerr') || isdbg('pc92'));
+}
+
+# The identification field of a PC92 K (spec v0.17 8.5, 8.6; reception only,
+# nothing is persisted). Returns a hash:
+#   legacy => 1                       historical BRANCH/COMMIT[s], no ':'
+#   family, version_id, os, arch      positional groups, '' when empty or absent
+#   git_branch, git_version           when VERSION_ID is a Git identification
+#   generic                           when VERSION_ID is a generic version
+#   error                             set (and the rest empty) when the text does
+#                                     not follow the grammar or its limits
+# Format FAMILY:VERSION_ID:OS:ARCH (spec v0.18, 8.5). The four subfields are optional and
+# positional: ':' separates them, '/' only separates the branch from the commit inside a Git
+# VERSION_ID. A later subfield keeps the ':' of the empty ones before it ("ARC:::ARM64" is an
+# ARCH alone, "ARC::ARM64" an OS alone). There is no list of families, OS or ARCH. The
+# historical form without ':' (BRANCH/COMMIT) is still accepted. The absence of Git data is
+# not an error. The former OS/ARCH spelling is not part of the format: its '/' is not a
+# valid OS character, so such an IDENTIFICATION is ignored with the usual trace.
+sub _pc92_k_ident
+{
+    my ($id) = @_;
+    my %r = (error => '', legacy => 0, family => '', version_id => '', os => '', arch => '');
+    return \%r unless defined $id && length $id;
+    unless ($id =~ /:/) {			# historical form, as before
+        if ($id =~ m{\A(.+)/([^/]+)\z}) { @r{qw(legacy git_branch git_version)} = (1, $1, $2) }
+        else { $r{legacy} = 1 }
+        return \%r;
+    }
+    return { %r, error => 'length' } if length $id > 74;
+    return { %r, error => 'characters' } if $id =~ /[^\x21-\x7e]/;
+    my @g = split /:/, $id, -1;
+    return { %r, error => 'groups' } if @g > 4;
+    return { %r, error => 'length' } if length($id) - length($g[0]) - 1 > 58;	# SOFTWARE_VERSION
+    my ($family, $vid, $os, $arch) = map { defined $_ ? $_ : '' } @g[0 .. 3];
+    return { %r, error => 'family' } unless $family =~ /\A[A-Za-z0-9]{0,15}\z/;
+    return { %r, error => 'os' } unless $os =~ /\A[A-Za-z0-9]{0,16}\z/;
+    return { %r, error => 'arch' } unless $arch =~ /\A[A-Za-z0-9]{0,16}\z/;
+    @r{qw(family version_id os arch)} = ($family, $vid, $os, $arch);
+    if (length $vid) {
+        return { %r, error => 'version_id' } if length $vid > 24;
+        if ($vid =~ m{[/\[]}) {			# Git: [BRANCH]["/"COMMIT]["["STATUS"]"]
+            my ($b, $c, $s) = $vid =~ m{\A([A-Za-z0-9]{0,12})(?:/([0-9A-Fa-f]{8}))?(?:\[([A-Za-z])\])?\z}
+                or return { %r, error => 'version_id' };
+            return { %r, error => 'version_id' } if $vid =~ m{/} && !defined $c;
+            $r{git_branch} = $b if length $b;
+            $r{git_version} = $c . (defined $s ? "[$s]" : '') if defined $c;	# a status alone carries no Git data
+        } else {				# generic (a lone branch is a generic version)
+            return { %r, error => 'version_id' } unless $vid =~ /\A[A-Za-z0-9._-]{1,24}\z/;
+            $r{generic} = $vid;
+        }
+    }
+    return \%r;
+}
 
 sub _pc92_acd_ip { my $ip = shift; $ip =~ tr/,/:/; return $ip; }
 
@@ -2642,8 +2861,8 @@ sub _pc92_acd_ip { my $ip = shift; $ip =~ tr/,/:/; return $ip; }
 # Same day-wrap/tolerance formula as check_pc9x_t.
 sub _pc92_acd_early_time_invalid
 {
-    my ($t) = @_;
-    return 1 unless defined $t && $t =~ /\A(?:0|[1-9][0-9]{0,4})(?:\.0[1-9]|\.[1-9][0-9])?\z/ && $t < 86400;
+    my ($t) = @_;			# the canonical numeric value of a valid ID (_pc9x_id_value)
+    return 1 unless defined $t && $t =~ /\A[0-9]+(?:\.[0-9]+)?\z/ && $t < 86400;
     my $now = $main::systime - $main::systime_daystart;
     my $diff = abs($now - $t);
     # An ID close to the end of yesterday is only admissible during the
@@ -2815,12 +3034,12 @@ sub _pc92_acd_user_checkpoint
     my %calls;
     for my $entry (@$pc[5 .. $#$pc - 1]) {
         next if _pc92_acd_transit_only($entry);
-        my ($call) = _decode_pc92_call($entry);
+        my ($call) = _decode_pc92_call($entry, $pc->[3]);
         # A local NODE OBJECT is transit information, never a DXUser update.
         $calls{$call} = 1 if $call && $call ne $main::mycall;
     }
     if (length($pc->[4] || '')) {
-        my ($relay) = _decode_pc92_call($pc->[4]);
+        my ($relay) = _decode_pc92_call($pc->[4], $pc->[3]);
         $calls{$relay} = 1 if $relay && $relay ne $pc->[1];
     }
     my %saved;
@@ -2985,13 +3204,19 @@ sub _pc92_acd_guarded
         if ($reason) {
             my %field = (
                 'invalid origin' => 1, 'invalid id' => 2,
-                'invalid node' => 4, 'invalid node count' => 5,
+                'invalid node' => 4, 'invalid node flags' => 4, 'node origin mismatch' => 4,
+                'invalid node count' => 5,
                 'invalid user count' => 6,
                 'invalid K metadata' => 8, 'invalid hops' => $#$pc,
             );
             my $bad = exists $field{$reason} ? $pc->[$field{$reason}] : undef;
             $bad = 'fields=' . scalar(@$pc) if $reason eq 'invalid field count';
             $bad = 'fields=' . scalar(@$pc) if $reason eq 'missing fields';
+            # The packet is dropped before any state change and never forwarded.
+            if ($reason =~ /\A(?:invalid node|invalid node flags|node origin mismatch|invalid origin)\z/ && (isdbg('chanerr') || isdbg('pc92'))) {
+                my $b = defined $bad ? $bad : '?'; $b =~ s/([^\x21-\x7e])/sprintf('\\x%02X', ord($1))/ge;
+                dbg("PCPROT: PC92K discarded: $reason; origin=" . (defined $pc->[1] ? $pc->[1] : '?') . " peer=$self->{call} field=$b");
+            }
             return _pc92_malformed_reject($self, $pc, $reason, $bad);
         }
         return _pc92_handle_92_original(@_);
@@ -3003,7 +3228,7 @@ sub _pc92_acd_guarded
     _pc92_cpu_gate_record('preflight', Time::HiRes::time() - $cpu_start) if $checkcpu;
     return _pc92_malformed_reject($self, $pc, $format_reason, $bad_object) if $format_reason;
     my $pcall = $pc->[1];
-    my $t = $pc->[2];
+    my $t = _pc9x_id_value($pc->[2]);
     # Every D admission gate reports its exact reason, independently of the
     # bounded post-commit audit counter. No routing or SQLite mutation here.
     if (_pc92_acd_early_duplicate($pcall, $t)) {
@@ -3016,7 +3241,7 @@ sub _pc92_acd_guarded
     }
     my $owner = $pcall;
     if (length($pc->[4] || '')) {
-        my ($call) = _decode_pc92_call($pc->[4]);
+        my ($call) = _decode_pc92_call($pc->[4], $pc->[3]);
         $owner = $call if $call;
     }
     if ($owner ne $pcall && !Route::Node::get($owner)
@@ -3044,11 +3269,13 @@ sub _pc92_acd_guarded
             _pc92_admission_trace($self, $pc, 'object_decode_failed');
             return;
         }
+        # A USER with the external-node bit (FLAGS 2/3) is ignored on its own,
+        # in the handler; the other OBJECTs of the packet are still processed.
+        next if !($flag & 4) && ($flag & 2);
         # A NODE reference to this receiver is legitimate. Keep rejecting
         # USER claims on the local callsign and all other identity conflicts.
         if (($call eq $main::mycall && !($flag & 4))
             || ($call eq $main::myalias && ($flag & 4))
-            || (!($flag & 4) && ($flag & 2))
             || (!($flag & 4) && _pc92_user_is_known_node($call, undef, $self, $pc->[3]))) {
             _pc92_admission_trace($self, $pc, 'object_conflict');
             return;
@@ -3329,7 +3556,7 @@ sub _pc92_handle_92_original
 	my (@radd, @rdel);
 
 	my $pcall = $pc->[1];
-	my $t = $pc->[2];
+	my $t = _pc9x_id_value($pc->[2]);
 	my $sort = $pc->[3];
 	my $hops = $pc->[-1];
 
@@ -3404,7 +3631,7 @@ sub _pc92_handle_92_original
 	if ($sort eq 'A' || $sort eq 'C' || $sort eq 'D') {
 		my $relay = $pc->[4];
 		if (length $relay) {
-			my ($relay_call) = _decode_pc92_call($relay);
+			my ($relay_call) = _decode_pc92_call($relay, $sort);
 			$pc92_owner_call = $relay_call;
 		}
 		# A/C can recover a missing RELAY through _add_thingy below, using
@@ -3425,9 +3652,9 @@ sub _pc92_handle_92_original
 			next if _pc92_acd_transit_only($pc->[$i]);
 			my ($flag, $call) = $pc->[$i] =~ /\A([0-7])([^:]+)/;
 			return unless defined $flag && defined $call;
+			next if !($flag & 4) && ($flag & 2);	# ignored on its own, see the decode loop below
 			if (($call eq $main::mycall && !($flag & 4)) ||
 			    ($call eq $main::myalias && ($flag & 4)) ||
-			    (!($flag & 4) && ($flag & 2)) ||
 			    (!($flag & 4) && _pc92_user_is_known_node($call, undef, $self, $sort))) {
 				dbg("PCPROT: PC92$sort rejected conflicting OBJECT $call") if isdbg('routelow');
 				return;
@@ -3438,6 +3665,7 @@ sub _pc92_handle_92_original
 	# Decode all locally applicable OBJECTs before check_pc9x_t mutates lastid.
 	# A genuine decode failure still rejects the entire message.
 	my @pc92_acd_decoded;
+	my @pc92_acd_ext_users;
 	my $pc92_acd_ignored = 0;
 	if ($sort eq 'A' || $sort eq 'C' || $sort eq 'D') {
 		for my $i (5 .. $#$pc - 1) {
@@ -3446,12 +3674,36 @@ sub _pc92_handle_92_original
 				++$pc92_acd_ignored;
 				next;
 			}
-			my @slot = _decode_pc92_call($pc->[$i]);
+			my @slot = _decode_pc92_call($pc->[$i], $sort);
 			unless (@slot && defined $slot[0] && length $slot[0]) {
 				dbg("PCPROT: PC92$sort undecodable OBJECT at index $i, rejected") if isdbg('chanerr') || isdbg('routelow');
 				return;
 			}
+			# A USER with the external-node bit (FLAGS 2/3) is ignored on its own:
+			# not added, not deleted. In a C it still counts as listed, so that
+			# the reconciliation does not remove a user already under ORIGIN.
+			if (!$slot[1] && $slot[2]) {
+				dbg("PCPROT: PC92$sort USER $slot[0] with external-node FLAGS ignored; parent=$pcall; peer=$self->{call}") if isdbg('chanerr') || isdbg('routelow') || isdbg('pc92');
+				++$pc92_acd_ignored;
+				push @pc92_acd_ext_users, $slot[0];
+				next;
+			}
 			push @pc92_acd_decoded, \@slot;
+		}
+		if (isdbg('pc92')) {
+			my (%ip_status, @examples);
+			my @slots = @pc92_acd_decoded;
+			push @slots, [_decode_pc92_call($pc->[4], $sort)] if length $pc->[4];
+			for my $slot (@slots) {
+				my $status = $slot->[7];
+				next unless defined $status;
+				next if $status eq 'public' || ($sort eq 'D' && $status eq 'absent');
+				++$ip_status{$status};
+				push @examples, "$slot->[0]:$status" if @examples < 4;
+			}
+			dbg("PC92_IP observed origin=$pcall peer=$self->{call} id=$t type=$sort "
+				. join(' ', map {"$_=$ip_status{$_}"} sort keys %ip_status)
+				. " examples=" . join(',', @examples)) if %ip_status;
 		}
 	}
 
@@ -3468,7 +3720,7 @@ sub _pc92_handle_92_original
 	$parent->via_pc92(1);
 	my @pc92_relay_added;
 	if (($sort eq 'A' || $sort eq 'C') && $pc92_owner_call ne $pcall) {
-		my @relay_slot = _decode_pc92_call($pc->[4]);
+		my @relay_slot = _decode_pc92_call($pc->[4], $sort);
 		# RELAY is an advertised child of ORIGIN, not an OBJECT of itself.
 		# Attach it using the same routing/DXUser path as a node OBJECT.
 		@pc92_relay_added = _add_thingy($parent, \@relay_slot, $self, $hops, $sort);
@@ -3500,7 +3752,7 @@ sub _pc92_handle_92_original
 				$flag = 1;		# we are directly connected
 			} else {
 				$ref = Route::get($target);
-				$dxchan = $ref->dxchan;
+				$dxchan = $ref->dxchan if $ref;	# unknown target: nothing to answer
 				$flag = 2;
 			}
 			if ($ref && $flag && $dxchan) {
@@ -3555,10 +3807,10 @@ sub _pc92_handle_92_original
 			my $user = check_add_user($parent->call, 'S');
 			my $oldsort = $user->sort // '';
 			my $ipaddr = @ent > 10 ? $ent[9] : '';
-			my ($gitbranch, $gitversion);
-			if (defined $pc->[8] && length $pc->[8] && $pc->[8] =~ m{^(.+)/([^/]+)$}) {
-				($gitbranch, $gitversion) = ($1, $2);
-			}
+			my $kident = _pc92_k_ident($pc->[8]);
+			# Git data only; an absence of it is not an error (D-K1: historical).
+			my ($gitbranch, $gitversion) = @$kident{qw(git_branch git_version)};
+			dbg("PCPROT: PC92K identification ignored ($kident->{error}); origin=$pcall peer=$self->{call}") if $kident->{error} && (isdbg('chanerr') || isdbg('pc92'));
 
 			dbg("PCPROT: PC92 K v: $version ov: $oldversion b: $build ob: $oldbuild pk: " . ($parent->K || '0') . " uk: " . ($user->K || 0)) if isdbg('pc92k');
 
@@ -3585,6 +3837,19 @@ sub _pc92_handle_92_original
 				# as live route metadata; do not persist it into DXUser.
 				$parent->gitbranch($gitbranch);
 				$parent->gitversion($gitversion);
+				# Extended identification (volatile, Route::Node only; nothing is
+				# persisted). An absent field, the historical BRANCH/COMMIT form or an
+				# incorrect IDENTIFICATION keep what was known; a valid extended
+				# IDENTIFICATION replaces all four, emptying the absent optionals
+				# (":" alone announces no extended metadata).
+				if (@$pc >= 10 && !$kident->{legacy} && !$kident->{error}) {
+					my %sw = (swfamily => $kident->{family}, swversion => $kident->{version_id},
+					          swos => $kident->{os}, swarch => $kident->{arch});
+					for my $f (sort keys %sw) {
+						my $v = length($sw{$f}) ? $sw{$f} : undef;
+						$parent->$f($v);
+					}
+				}
 
 				unless ($user->is_spider || $user->is_ccluster) {
 					$user->sort('S');
@@ -3626,8 +3891,20 @@ sub _pc92_handle_92_original
 				LogDbg('err', "PC92 K protocol error: origin=$pcall peer=$self->{call} id=$t missing IP field version=$version build=$build (metadata accepted)");
 			} elsif (@$pc >= 9) {
 				my $ip = $pc->[7];
-				if (defined($ip) && length($ip)
-				    && !(is_ipaddr($ip) || $ip =~ /\A(?:localhost|localhost\.localdomain)\z/i)) {
+				# The K address belongs to ORIGIN; IPv6 uses commas on the wire. RADIO is
+				# the radio-only marker, not an address. A public IP refreshes the known
+				# one; anything else never overwrites it.
+				my ($pub, $status) = _pc92_acd_local_ip('K', $ip);
+				if ($status eq 'public') {
+					my $old = $parent->ip;
+					unless (defined $old && $old eq $pub) {
+						$parent->ip($pub);
+						_pc92_acd_log("PC92K $call IP " . (defined $old && length $old ? "$old -> " : '') . "$pub") if isdbg('pc92');
+					}
+				} elsif ($status eq 'absent') {
+					# An empty IP position: the packet is still accepted, used and relayed (decision of 28-12-2026).
+					dbg("PCPROT: PC92 K anomaly: no public IP (empty IP field); origin=$pcall peer=$self->{call} id=$t version=$version build=$build (accepted)") if isdbg('chanerr') || isdbg('pc92');
+				} elsif ($status ne 'radio') {
 					my $safe = $ip;
 					$safe =~ s/([^\x21-\x7e])/sprintf('\\x%02X', ord($1))/ge;
 					LogDbg('err', "PC92 K invalid IP: origin=$pcall peer=$self->{call} id=$t ip=$safe version=$version build=$build (metadata accepted)");
@@ -3777,6 +4054,7 @@ sub _pc92_handle_92_original
 				$user->put if $changed;
 			}
 
+			push @users, @pc92_acd_ext_users;	# users ignored for their FLAGS count as listed: never deleted here
 			my ($dnodes, $dusers, $nnodes, $nusers) = $parent->calc_config_changes(\@nodes, \@users);
 			my %pc92c_new_node = map { $_ => 1 } @$nnodes;
 			my %pc92c_new_user = map { $_ => 1 } @$nusers;
@@ -3801,6 +4079,21 @@ sub _pc92_handle_92_original
 				if ($call) {
 					push @radd,_add_thingy($parent, $r, $self, $hops, 'C') if ($r->[1] ? $pc92c_new_node{$call} : $pc92c_new_user{$call});
 				}
+			}
+			# A new public IP for an object that already exists is a refresh:
+			# no object is recreated and no relation changes. An absent, invalid or
+			# non-public IP never overwrites a known one (the slot IP is already
+			# empty in those cases). The IP belongs to the described callsign.
+			foreach my $r (@nent) {
+				my ($call, $is_node, undef, undef, undef, undef, $ip) = @$r;
+				next unless $call && defined $ip && length $ip;
+				next if $is_node ? $pc92c_new_node{$call} : $pc92c_new_user{$call};
+				my $obj = $is_node ? Route::Node::get($call) : Route::User::get($call);
+				next unless $obj;
+				my $old = $obj->ip;
+				next if defined $old && $old eq $ip;
+				$obj->ip($ip);
+				_pc92_acd_log("PC92C $call IP " . (defined $old && length $old ? "$old -> " : '') . "$ip via $pcall") if isdbg('pc92');
 			}
 			# del users here
 			foreach my $r (@$dnodes) {
@@ -3928,7 +4221,7 @@ sub handle_93
 		return;
 	}
 
-	my $t = $pc->[2];
+	my $t = _pc9x_id_value($pc->[2]);
 	# Read-only sequence check also survives temporary Route::Node loss.
 	return if _pc92_acd_early_duplicate($pcall, $t);
 	my $parent = check_pc9x_t($pcall, $t, 93, 1) || return;
@@ -4074,7 +4367,15 @@ sub handle_default
 				dbg("PCPROT: invalid callsign string '$pc->[1]', ignored") if isdbg('chanerr') || isdbg('routelow');
 				return;
 			}
-			my $t = $pc->[2];
+			# PC91 (spot with the IP of the originating node at field 9): a missing or not public IP is traced in the existing
+			# debug and the packet is still accepted, used and relayed (decision of 28-12-2026; no rejection added).
+			if ($pcno == 91 && (isdbg('chanerr') || isdbg('routelow'))) {
+				my $ip = defined $pc->[9] ? $pc->[9] : '';
+				(my $ipn = $ip) =~ tr/,/:/;
+				dbg("PCPROT: PC91 anomaly: " . (length $ip ? "IP '$ip' is not a public address" : "no IP") . "; origin=$pcall peer=$self->{call} (accepted)")
+					if !length($ip) || !is_ipaddr($ipn) || !is_public_ip($ipn);
+			}
+			my $t = _pc9x_id_value($pc->[2]);
 			my $parent = check_pc9x_t($pcall, $t, $pcno, 1) || return;
 			$self->broadcast_route_pc9x($pcall, undef, $line, 0);
 		} else {

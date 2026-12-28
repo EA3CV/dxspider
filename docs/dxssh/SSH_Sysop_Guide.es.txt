@@ -7,6 +7,56 @@ Documentos relacionados: SSH_Recovery_Guide.es.txt (reinstalación, migración,
 copia de seguridad y recuperación) y SSH_Integration_Spec.es.txt (para autores
 de aplicaciones cliente). Las guías de usuario (PDF) son para el usuario final.
 
+0. Cómo funciona la autenticación SSH
+------------------------------------------------------------------------------
+SSH comprueba dos identidades distintas, en este orden, tanto con contraseña
+como con clave pública:
+  1. El cliente autentica al servidor. El servidor presenta su clave pública de
+     servidor y demuestra con una firma que posee la privada; el cliente la
+     comprueba con known_hosts o su mecanismo de confianza equivalente. En un
+     enlace saliente de DXSSH sin entrada anterior, TOFU aprende la clave:
+     verificar la huella por un canal independiente. Una clave cambiada no debe
+     aceptarse sin comprobarla.
+  2. El servidor autentica al cliente, por uno de dos métodos: la contraseña
+     DXSpider (set/password) o una clave pública con la firma de su privada
+     (pública autorizada con set/sshkey para el indicativo exacto).
+  3. DXSpider aplica sus controles nativos de admisión, como en Telnet; una
+     credencial válida no garantiza la admisión si falla otro control.
+                        Contraseña             Clave pública
+  Servidor (fase 1)     clave de servidor      clave de servidor
+  Cliente  (fase 2)     contraseña DXSpider    clave del cliente
+La fase 1 es común a ambos métodos: la pareja de servidor ya existía cuando
+DXSSH solo admitía contraseña; la autenticación por clave añadió la pareja
+propia del nodo para actuar como cliente. No son dos públicas de una misma
+pareja: cada una tiene su propia privada. Dos nodos con DXSSH tienen dos parejas
+por nodo, cuatro en total:
+  Clave pública   EA4URE-90                     EA2CW-4
+  Servidor        su ssh_host_ed25519_key.pub   su ssh_host_ed25519_key.pub
+  Cliente         su show/sshnodekey            su show/sshnodekey
+Ejemplo: EA4URE-90 inicia el enlace hacia EA2CW-4 (el sentido es el de inicio,
+no una restricción del flujo de spots):
+  EA4URE-90 (cliente)                          EA2CW-4 (servidor)
+            <------  1. pública de servidor de EA2CW-4 + firma
+  verifica su identidad
+            ------>  2. contraseña de EA4URE-90, o su pública + firma
+                        comprueba la credencial del registro de EA4URE-90
+                     3. admisión DXSpider
+Las públicas de servidor se presentan solas en la negociación: los sysops se
+facilitan la huella (o la pública verificada) para comprobarla con la confianza
+del cliente; la host key del vecino NO se registra con set/sshkey. Con auth key,
+el sysop que inicia el enlace consulta show/sshnodekey y envía esa pública y su
+huella al receptor, que ejecuta set/sshkey con el indicativo completo del
+origen. Si se invierte el sentido, se autoriza la pública del otro nodo en el
+nuevo receptor; no hacen falta dos conexiones simultáneas. Se reutiliza la
+misma pareja propia con todos los vecinos y nunca se envía la privada. Que el
+cliente confíe en el servidor NO significa que el servidor haya autorizado al
+cliente.
+Presentación de stat/user (sin cambios): «SSH Public Key» muestra ssh_pubkey, la
+pública autorizada en la base local para el indicativo exacto consultado,
+cualquiera que sea el sentido o el estado de la sesión; no muestra la clave
+propia de salida (ssh_node_pubkey) ni la de servidor (ssh_host_pubkey).
+show/sshnodekey muestra la pública propia del nodo.
+
 1. Novedad de la build 978
 ------------------------------------------------------------------------------
 Hasta la build 977 la identidad SSH del servidor (par de claves de servidor) y
@@ -26,6 +76,21 @@ autenticación del nodo, que ya estaba allí:
   ssh_node_pubkey    clave del nodo para enlaces «auth key»     no  (build 975)
   ssh_node_privkey   clave privada correspondiente              SÍ  (build 975)
   ssh_pubkey         (registro de cualquier usuario) su clave   no  (build 974)
+
+Dos identidades distintas, dos parejas Ed25519 que el nodo prepara solo al
+arrancar con una escucha SSH, si no existen (no hace falta ssh-keygen ni
+set/sshnodekey; se reutilizan las parejas válidas existentes):
+  * clave de SERVIDOR (ssh_host_*): identifica a este nodo ante quien se conecta
+    (usuarios y otros nodos). Los clientes comprueban su huella.
+  * clave de AUTENTICACIÓN del nodo (ssh_node_*): identifica a este nodo cuando
+    inicia un enlace «auth key»; el vecino la registra con set/sshkey. Es la
+    misma para todos los vecinos. Ninguna de las dos sustituye a la otra.
+En local_data/ssh están los ficheros operativos de servidor (clave privada y
+pública), known_hosts y los recursos temporales run-* y sockets (no son
+credenciales ni se copian como tales). La pareja de autenticación del nodo
+NO es un fichero: solo está en el registro. Las claves autorizadas de usuarios
+y vecinos (ssh_pubkey) están en el registro de cada indicativo completo, SSID
+incluido. No hay migración de esquema.
 
 No hay tabla, fichero, orden ni dependencia nuevos: son campos ordinarios del
 mismo registro JSON, de modo que DB_File (users.v3j), SQLite y MySQL no
@@ -59,6 +124,14 @@ que el fichero cambie). Las reglas nunca sustituyen nada que exista:
                                        primer arranque; la comprobación
                                        siguiente (<= 10 s) la guarda en el
                                        registro
+  registro incompleto o dañado y SIN   no hay nada que reconstruir: el
+  ficheros                             registro no se toca y la pasarela
+                                       genera un par nuevo en los ficheros
+                                       (huella nueva). Restaure una base
+                                       coherente ANTES de arrancar
+La pareja de AUTENTICACIÓN del nodo sigue la misma norma de no sustituir: si
+falta se genera al arrancar; si está incompleta o es inconsistente se avisa y
+se deja (set/sshnodekey replace es la única forma de cambiarla).
 
 known_hosts: el FICHERO es la copia operativa y el registro lo sigue. Una
 entrada nueva guardada por un enlace saliente (confianza en el primer uso) o
@@ -82,6 +155,13 @@ Consecuencias que conviene conocer:
   * La copia se hace cada 10 s y en una parada normal: un nodo terminado con
     KILL menos de 10 s después de un cambio conserva ese cambio solo en el
     fichero.
+
+known_hosts es CONFIANZA en la identidad de los servidores remotos, no
+autorización de usuarios ni de nodos: no sustituye a set/sshkey ni soluciona
+un key_denied. Si no queda ninguna copia (ni fichero ni registro) no se
+pierden autorizaciones, pero sí la confianza fijada: la primera conexión sin
+entrada vuelve a aprender la clave por TOFU; confirme las huellas por un canal
+independiente antes de conectar.
 
 Si la base de datos no puede escribirse, el fichero sigue funcionando, el fallo
 se registra una sola vez (no cada 10 s) y la copia se reintenta sola cuando la
@@ -125,6 +205,19 @@ marcha o parado; imprime solo la clave pública, nunca la privada):
 Los dos primeros campos de la línea deben ser iguales a los del fichero .pub.
 «absent» en un nodo que ya lleva más de unos segundos con la build 978 indica
 que la migración no se hizo: lea el log.
+
+Clave de autenticación del nodo (consola DXSpider, privilegio 9, entrada
+verificada): show/sshnodekey muestra la clave pública completa y su huella. Se
+envía entera (tipo y Base64) y con su huella al sysop de cada vecino, que la
+registra con set/sshkey INDICATIVO ssh-ed25519 BASE64 (INDICATIVO es el del
+nodo origen, SSID incluido) y la coteja con show/sshkey INDICATIVO.
+
+Tras un TOFU seguido de key_denied la identidad de servidor ya se aprendió y
+falló la autenticación: en el emisor, show/sshnodekey; en el receptor,
+show/sshkey INDICATIVO_DEL_EMISOR; compare huellas, indicativo completo y que el
+script usa «auth key». No borre known_hosts como remedio. Ante un cambio de
+clave de servidor, verifíquelo por un canal independiente y corrija solo la
+entrada de ese host y puerto (con el nodo parado, conservando las demás).
 
 5. Conflicto entre ficheros y registro
 ------------------------------------------------------------------------------

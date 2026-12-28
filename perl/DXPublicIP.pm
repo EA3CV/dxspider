@@ -350,4 +350,61 @@ sub init {
     Mojo::IOLoop->next_tick(sub { poll() });
 }
 
+# --- PC92 generation helpers (specification v0.18, section 9.3.1) ---------------------------------
+
+# The canonical public form of an address (lower case IPv6, IPv4-mapped unwrapped), or undef when it is
+# not a public unicast address. Nothing is ever invented: an unusable value gives undef.
+sub canonical_public { return _canonical_public($_[0]) }
+
+# The address an announcement of a locally connected client must carry, or undef when none can be
+# determined: a client reaching us from a loopback, a LAN or a configured alias shares the public egress
+# of the node (the discovered public address); a client with its own public address keeps it.
+sub client_address {
+    my ($real) = @_;
+    return undef unless defined $real && !ref($real) && length($real);
+    return length($published // '') ? $published : undef if _is_local_alias($real);
+    return _canonical_public($real);
+}
+
+# RADIO is the exceptional literal of a node without direct Internet connectivity and with positive evidence
+# of radio activity: no public address is known (discovered or explicit), at least one connected channel
+# is AX.25 (AGW or BPQ) and no connected channel has a peer with a public address (which proves an Internet
+# path). The mere availability of a radio service, or a failed discovery, is not evidence by itself.
+sub radio_only {
+    return 0 if length(public_address());
+    my ($radio, $net) = (0, 0);
+    my @chans = eval { require DXChannel; DXChannel::get_all() };
+    for my $c (@chans) {
+        next unless ref($c) && ref($c) ne 'HASH';
+        next if defined($main::mycall) && defined($c->{call}) && $c->{call} eq $main::mycall;
+        my $conn = $c->{conn};
+        if (ref($conn) && defined($conn->{csort}) && $conn->{csort} eq 'ax25') { $radio = 1; next }
+        my $h = $c->{hostname};
+        $net = 1 if defined $h && length $h && !_is_local_alias($h) && defined _canonical_public($h);
+    }
+    return ($radio && !$net) ? 1 : 0;
+}
+
+# Rate limited diagnostic (once an hour per item): a new-generation node that has never obtained a public
+# address and does not qualify for RADIO does not generate the PC92 packets that require it (A, C, K; spec
+# v0.18 9.3.1) and says so. Discovery retries continue every 60 s through poll(), and the first valid address
+# schedules those packets at once. A public address already known is kept when a later query fails.
+my %diag_last;
+sub diagnose_missing {
+    my ($what) = @_;
+    my $now = _now();
+    return if defined $diag_last{$what} && $now - $diag_last{$what} < 3600;
+    $diag_last{$what} = $now;
+    _log("PC92 generation: no public IP for $what and no RADIO evidence; the packet is not generated; discovery retries continue");
+}
+
+# True when the origin can state its own address in a generated PC92 A, C or K: a public address (discovered
+# or explicit, kept across failed queries) or the exceptional RADIO evidence. Never invents an address.
+sub origin_address_known {
+    my ($what) = @_;
+    return 1 if length(public_address()) || radio_only();
+    diagnose_missing($what);
+    return 0;
+}
+
 1;

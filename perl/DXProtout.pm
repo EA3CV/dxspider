@@ -311,6 +311,7 @@ sub pc41
 
 	my $sort = shift || '0';
 	my $info = shift || ' ';
+	$info =~ s/\^/~/g;			# remove ^, as the other generators do
 	my $hops = shift || get_hops(41);
 	return "PC41^$call^$sort^$info^$hops^~";
 }
@@ -403,9 +404,9 @@ sub _gen_pc92
 	my $ext = shift;
 	my $id = gen_pc9x_t();
 	# The common generator also serves other PC families. A/C/D must never
-	# emit an invalid .100+ suffix. Drop excess local announcements without
-	# delaying the real-time event loop; do not fabricate a future timestamp.
-	return undef if $sort =~ /\A[ACD]\z/ && $id =~ /\.(\d+)\z/ && $1 > 99;
+	# emit an invalid .1000+ suffix (the ordinal is 1-999, spec v0.18 8.2). Drop excess local
+	# announcements without delaying the real-time event loop; do not fabricate a future timestamp.
+	return undef if $sort =~ /\A[ACD]\z/ && $id =~ /\.(\d+)\z/ && $1 > 999;
 	my $s = "PC92^$main::mycall^$id^$sort";
 	# Reserve field 4 explicitly for A/C/D. The origin is in the header.
 	# Preserve ORIGIN as OBJECT1 in C; omit redundant ORIGIN in A/D.
@@ -427,7 +428,7 @@ sub gen_pc92_with_time
 	my $call = shift;
 	my $sort = shift;
 	my $t = shift;
-	return undef unless defined $t && $t =~ /\A(?:0|[1-9][0-9]{0,4})(?:\.0[1-9]|\.[1-9][0-9])?\z/ && $t < 86400;
+	return undef unless defined $t && $t =~ /\A(?:0|[1-9][0-9]{0,4})(?:\.(?!0+\z)[0-9]{1,3})?\z/ && $t < 86400;
 	my $ext = 1;
 	my $s = "PC92^$call^$t^$sort";
 	# Reserve field 4 explicitly for A/C/D. The origin is in the header.
@@ -445,6 +446,9 @@ sub gen_pc92_with_time
 # add a local one
 sub pc92a
 {
+	# A, C and K state the public address of the origin (spec v0.18 9.3.1): without one, and without
+	# RADIO evidence, the packet is not generated (diagnosed; discovery retries and schedules it).
+	return undef unless _pc92_origin_ip_known('PC92 A');
 	my $l = _gen_pc92('A', 2, @_);
 	return undef unless defined $l;
 	DXHealth::pc92_generated_line($l);
@@ -463,7 +467,9 @@ sub pc92d
 # send a config
 sub pc92c
 {
-	my $l = _gen_pc92('C', $pc92c_ipaddr_enable ? 2 : 1, @_);
+	# With $pc92c_ipaddr_enable = 0 (set explicitly) the C carries no address and does not need one.
+	return undef if $pc92c_ipaddr_enable && !_pc92_origin_ip_known('PC92 C');
+	my $l = _gen_pc92('C', $pc92c_ipaddr_enable ? 3 : 1, @_);	# the origin's NODE: VERSION:BUILD:IP
 	return undef unless defined $l;
 	DXHealth::pc92_generated_line($l);
 	return $l;
@@ -475,18 +481,81 @@ sub pc92k
 	my $nref = shift;
 	my $ipaddr = shift;
 
-	
+	return undef unless _pc92_origin_ip_known('PC92 K');
+	# PC92^ORIGIN^ID^K^NODE^NODES^USERS^IP^IDENTIFICATION^H99^ (specification v0.18, 8.2)
 	my $s = "PC92^$main::mycall^" . gen_pc9x_t() . "^K";
-	$s .= "^" . _encode_pc92_call($nref, 1) . ":$main::me->{build}";
-	$s .= "^" . scalar $nref->nodes;
-	$s .= "^" . scalar $nref->users;
-	# Field 7 is the public IP of the originating node, not its listener.
-	require DXPublicIP;
-	$s .= "^" . DXPublicIP::public_address();
-	$s .= "^$main::gitbranch/$main::gitversion";
+	# NODE = FLAGS CALLSIGN[:[VERSION][:BUILD]]: the origin's own version and build, with the K layout
+	# (ext bit 4) that keeps an empty VERSION position when only BUILD is known.
+	$s .= "^" . _encode_pc92_call($nref, 1 | 4);
+	# NODES and USERS are announced quantities, 0-9999 without leading zeros.
+	for my $n (scalar($nref->nodes), scalar($nref->users)) {
+		$n = 0 unless defined $n && $n =~ /\A[0-9]+\z/;
+		$s .= "^" . ($n > 9999 ? 9999 : $n + 0);
+	}
+	# Field 7 is the public IP of the originating node, not its listener; RADIO only with the
+	# evidence required by 9.3.1; otherwise empty (diagnosed in the debug log), never invented.
+	my $ip = _pc92_gen_ip($nref, $main::mycall);
+	$s .= "^" . (defined $ip ? $ip : '');
+	$s .= "^" . _pc92_identification();
 	my $l = $s . '^H99^';
 	DXHealth::pc92_generated_line($l);
 	return $l;
+}
+
+sub _pc92_origin_ip_known
+{
+	require DXPublicIP;
+	return DXPublicIP::origin_address_known($_[0]);
+}
+
+# IDENTIFICATION of the K packet (specification v0.18, 8.5): FAMILY:VERSION_ID:OS:ARCH, built only
+# from what this node really knows (its Git description or its version, and the platform it runs on).
+# The four subfields are optional and positional: trailing empty ones are left out, and a later one
+# keeps the ':' of the empty ones before it. A value that does not fit the grammar is omitted,
+# never altered or invented.
+sub _pc92_platform
+{
+	my ($pc92_os, $pc92_arch);
+	my %os = (linux => 'Linux', MSWin32 => 'Windows', freebsd => 'FreeBSD', darwin => 'Darwin');
+	my $o = $os{$^O} // $^O;
+	$o =~ s/[^A-Za-z0-9]//g;
+	$pc92_os = $o if length($o) && length($o) <= 16;
+	my $m = eval { require POSIX; (POSIX::uname())[4] };
+	$m = $ENV{PROCESSOR_ARCHITECTURE} if (!defined $m || !length $m) && $^O eq 'MSWin32';
+	if (defined $m && length $m) {
+		my %arch = (x86_64 => 'x64', amd64 => 'x64', aarch64 => 'ARM64', arm64 => 'ARM64', i386 => 'x86', i486 => 'x86',
+			i586 => 'x86', i686 => 'x86', x86 => 'x86', armv7l => 'ARMv7', armv7 => 'ARMv7', riscv64 => 'riscv64');
+		my $a = $arch{lc $m} // $m;
+		$a =~ s/[^A-Za-z0-9]//g;
+		$pc92_arch = $a if length($a) && length($a) <= 16;
+	}
+	return ($pc92_os, $pc92_arch);
+}
+
+sub _pc92_identification
+{
+	my ($pc92_os, $pc92_arch) = _pc92_platform();
+	my $vid = '';
+	my $branch = (defined $main::gitbranch && $main::gitbranch =~ /\A[A-Za-z0-9]{1,12}\z/ && $main::gitbranch ne 'none') ? $main::gitbranch : '';
+	my ($commit, $status) = ('', '');
+	if (defined $main::gitversion && $main::gitversion =~ /\A([0-9a-fA-F]+)(?:\[([A-Za-z])\])?\z/) {
+		# the format carries exactly eight hexadecimals: longer abbreviations are cut, shorter ones are omitted
+		($commit, $status) = (length($1) >= 8 ? substr($1, 0, 8) : '', defined $2 ? $2 : '');
+	}
+	if (length($commit) || length($status) || length($branch)) {
+		# a Git description known to this node: BRANCH[/COMMIT][[STATUS]]
+		$vid = $branch;
+		$vid .= "/$commit" if length $commit;
+		$vid .= "[$status]" if length $status;
+	} elsif (defined $main::version && $main::version =~ /\A[A-Za-z0-9._-]{1,24}\z/) {
+		$vid = $main::version;			# no Git data: the generic version
+	}
+	my $s = "DXSpider:$vid";
+	if (defined $pc92_os || defined $pc92_arch) {
+		$s .= ':' . ($pc92_os // '');
+		$s .= ':' . $pc92_arch if defined $pc92_arch;
+	}
+	return $s;
 }
 
 # send a 'find' message

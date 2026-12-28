@@ -7,6 +7,55 @@ repeat it. Companion documents: SSH_Recovery_Guide.en.txt (reinstall,
 migration, backup and recovery) and SSH_Integration_Spec.en.txt (for authors
 of client applications). The user guides (PDF) are for the end user.
 
+0. How SSH authentication works
+------------------------------------------------------------------------------
+SSH verifies two distinct identities, in this order, with a password and with
+a public key alike:
+  1. The client authenticates the server. The server presents its public host
+     key and proves possession of the private key by a signature; the client
+     verifies it through known_hosts or an equivalent trust mechanism. For an
+     outgoing DXSSH link with no previous entry, TOFU learns the key: verify
+     the fingerprint over an independent channel before trusting it. A changed
+     key must not be accepted without verification.
+  2. The server authenticates the client, by one of two methods: the DXSpider
+     password (set/password) or a public key plus a signature made with its
+     private key (public key authorized with set/sshkey for the exact callsign).
+  3. DXSpider applies its native admission checks, as with Telnet; a valid
+     credential does not guarantee admission if another check fails.
+                        Password               Public key
+  Server (phase 1)      server key             server key
+  Client (phase 2)      DXSpider password      client key
+Phase 1 is common to both methods: the server pair already existed when DXSSH
+only supported passwords; public-key authentication added the node's own pair
+for acting as a client. They are not two public keys of one pair: each has its
+own private key. Two nodes with DXSSH have two pairs per node, four in total:
+  Public key      EA4URE-90                     EA2CW-4
+  Server          its ssh_host_ed25519_key.pub  its ssh_host_ed25519_key.pub
+  Client          its show/sshnodekey           its show/sshnodekey
+Example: EA4URE-90 starts the link towards EA2CW-4 (the direction is the one in
+which the link is initiated, not a restriction on spot traffic):
+  EA4URE-90 (client)                           EA2CW-4 (server)
+            <------  1. EA2CW-4 server public key + signature
+  verifies its identity
+            ------>  2. EA4URE-90 password, or its public key + signature
+                        checks the credential in the EA4URE-90 record
+                     3. DXSpider admission
+Public host keys are presented automatically during the negotiation: sysops
+give each other the server fingerprint (or the verified public key) so it can be
+checked against the client's trust information; a peer's host key is NOT
+registered with set/sshkey. For auth key, the initiating sysop runs
+show/sshnodekey and sends that public key and its fingerprint to the receiver,
+who runs set/sshkey with the full callsign of the origin. If the direction is
+reversed, the other node's authentication public key is authorized on the new
+receiver; two simultaneous connections are not needed. The node's own pair is
+reused for every peer and the private key is never sent. Trusting the server
+does NOT mean the server has authorized the client.
+stat/user display (unchanged): "SSH Public Key" shows ssh_pubkey, the public key
+authorized in the local database for the exact callsign queried, whatever the
+direction or state of the session; it does not show the node's outgoing key
+(ssh_node_pubkey) or its host key (ssh_host_pubkey). show/sshnodekey shows the
+node's own public key.
+
 1. What is new in build 978
 ------------------------------------------------------------------------------
 Until build 977 the SSH identity of the server (host key pair) and the list of
@@ -26,6 +75,20 @@ already lived there:
   ssh_node_pubkey    node's key for outgoing "auth key" links no  (build 975)
   ssh_node_privkey   matching private key                     YES  (build 975)
   ssh_pubkey         (any user record) the user's own key     no   (build 974)
+
+Two different identities, two Ed25519 pairs that the node prepares by itself
+when it starts with an SSH listener, if they do not exist (no need for
+ssh-keygen or set/sshnodekey; valid existing pairs are reused):
+  * SERVER key (ssh_host_*): identifies this node to whoever connects (users
+    and other nodes). Clients check its fingerprint.
+  * node AUTHENTICATION key (ssh_node_*): identifies this node when it starts
+    an "auth key" link; the peer registers it with set/sshkey. It is the same
+    for all peers. Neither replaces the other.
+local_data/ssh holds the operative server files (private and public key),
+known_hosts and the temporary run-* resources and sockets (not credentials,
+not to be copied as such). The node authentication pair is NOT a file: it is
+only in the record. The authorised keys of users and peers (ssh_pubkey) are in
+the record of each full callsign, SSID included. There is no schema migration.
 
 No new table, file, command or dependency is involved: they are ordinary
 fields of the same JSON record, so DB_File (users.v3j), SQLite and MySQL need
@@ -57,6 +120,14 @@ file changed). The rules never replace anything that exists:
   neither exists                    the gateway generates the key at its
                                     first start; the next check (<= 10 s)
                                     stores it in the record
+  record incomplete or corrupt AND  nothing to rebuild: the record is not
+  no files                          touched and the gateway generates a NEW
+                                    pair in the files (new fingerprint).
+                                    Restore a consistent database BEFORE
+                                    starting
+The node AUTHENTICATION pair follows the same no-replace rule: if missing it is
+generated at start; if incomplete or inconsistent it is reported and left
+alone (set/sshnodekey replace is the only way to change it).
 
 known_hosts: the FILE is the operative copy and the record follows it. A new
 entry saved by an outgoing link (trust on first use) or an entry you remove by
@@ -77,6 +148,12 @@ Consequences to know:
     would restore that older content.
   * The copy is made every 10 s and at a normal stop: a node killed (KILL) less
     than 10 s after a change keeps that change only in the file.
+
+known_hosts is TRUST in the identity of remote servers, not authorisation of
+users or nodes: it does not replace set/sshkey nor fix a key_denied. If no copy
+is left (neither file nor record) no authorisations are lost, but the pinned
+trust is: the first connection without an entry learns the key again by TOFU;
+confirm the fingerprints through an independent channel before connecting.
 
 If the database cannot be written, the file keeps working, the failure is
 logged once (not every 10 s) and the copy is retried automatically when the
@@ -119,6 +196,19 @@ it prints the public key only, never the private one):
 The first two fields of the line must equal those of the .pub file. "absent"
 on a node that has already run build 978 for more than a few seconds means the
 migration did not happen: read the log.
+
+Node authentication key (DXSpider console, privilege 9, verified login):
+show/sshnodekey shows the complete public key and its fingerprint. Send it whole
+(type and Base64) with its fingerprint to the sysop of each peer, who registers
+it with set/sshkey CALL ssh-ed25519 BASE64 (CALL is the originating node's call,
+SSID included) and compares it with show/sshkey CALL.
+
+After TOFU followed by key_denied the server identity was learned and the
+authentication failed: on the sender, show/sshnodekey; on the receiver,
+show/sshkey SENDER_CALL; compare fingerprints, full callsign and that the script
+uses "auth key". Do not delete known_hosts as a remedy. On a server key change,
+verify it through an independent channel and correct only the entry for that
+host and port (node stopped, keeping the others).
 
 5. Conflict between files and record
 ------------------------------------------------------------------------------

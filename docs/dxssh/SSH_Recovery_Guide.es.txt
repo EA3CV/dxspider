@@ -7,6 +7,17 @@ servidores de confianza, y no se regenera nada por accidente. Lea
 SSH_Sysop_Guide.es.txt (sección 2) para saber cómo mantiene el nodo en
 sincronía los ficheros y el registro de la base de datos.
 
+Por qué hay dos parejas que conservar (resumen; detalle en README_DXSSH.es).
+SSH comprueba primero la identidad del servidor (clave de servidor, que el
+cliente verifica con known_hosts o su confianza equivalente) y después la del
+cliente (contraseña DXSpider o clave pública autorizada con set/sshkey para el
+indicativo exacto). La primera fase es común a ambos métodos: por eso la clave
+de servidor debe conservarse aunque todos entren con contraseña, y la pareja de
+autenticación del nodo (la que usa al iniciar un enlace «auth key») es otra
+distinta, nunca la de servidor. Perder la de servidor hace que clientes y
+vecinos vean un cambio de identidad; perder la de autenticación obliga a que
+cada vecino autorice la nueva con set/sshkey. known_hosts no autoriza clientes.
+
 1. Datos que hay que conservar (inventario)
 ------------------------------------------------------------------------------
   dónde                                  qué                       secreto
@@ -29,6 +40,12 @@ se recrean. Desde la build 978 los tres elementos SSH de local_data/ssh están
 también dentro del registro de $mycall en la base de datos, de modo que basta
 una buena copia de la base; conservar además los ficheros es inofensivo (y
 recomendable hasta que haya verificado una restauración).
+La pareja de autenticación del nodo (ssh_node_*) solo existe en el registro, no
+como fichero. La base recupera credenciales e identidad cuando se mantiene el
+mismo indicativo propio y las parejas son válidas; NO restaura los scripts de
+conexión (connect/), local/ ni los parámetros locales: consérvelos aparte.
+Al actualizar o reinstalar no elimine local_data/ssh de forma rutinaria y no
+copie los sockets activos (run-*) como si fueran credenciales.
 
 2. Dónde puede perderse información
 ------------------------------------------------------------------------------
@@ -105,7 +122,31 @@ la base. Conserve hasta entonces los ficheros de clave de la instalación antigu
 
 3.4 Recuperarse de la pérdida de local_data/ssh solamente
   Con el nodo parado no quite nada; arránquelo: el directorio, los ficheros de
-  clave y known_hosts se reconstruyen desde el registro (modos 0700/0600).
+  clave y known_hosts se reconstruyen desde el registro (modos 0700/0600). La
+  recuperación mantiene las huellas: no use set/sshnodekey replace si existe una
+  copia válida. Si el registro tuviera un conflicto con los ficheros, conserve
+  ambos originales y decida qué identidad preservar (SSH_Sysop_Guide.es.txt,
+  sección 5).
+
+3.4b Qué ocurre según lo que falte al arrancar (resumen)
+  ficheros sin campos del registro      se copian al registro (migración)
+  campos completos sin ficheros         los ficheros se reconstruyen
+  ambas copias iguales                  no cambia nada
+  ambas copias distintas                siguen los ficheros; se avisa; el
+                                        registro no se sustituye
+  material parcial o dañado             se avisa; no se sustituye lo existente
+  sin ficheros y registro incompleto    el registro no se toca, pero la pasarela
+   o dañado                             genera un par NUEVO en los ficheros:
+                                        restaure una base coherente antes de
+                                        arrancar
+  ni ficheros ni campos (primer         la pasarela genera la pareja de servidor
+   arranque)                            y el nodo la de autenticación; el
+                                        registro de usuarios no se reconstruye
+  known_hosts: sin fichero y con        se reconstruye; entradas borradas con el
+   registro                             nodo parado pueden reaparecer
+  known_hosts: sin ninguna copia        TOFU en la primera conexión sin entrada;
+                                        confirme las huellas por otro canal
+  known_hosts no autoriza usuarios ni nodos y no soluciona un key_denied.
 
 3.5 Recuperarse de la pérdida de la base solamente
   Restáurela (3.3) desde user_json o desde una copia. Si no existe ninguna pero
@@ -186,6 +227,9 @@ la base. Conserve hasta entonces los ficheros de clave de la instalación antigu
        chmod 600 SSH-BACKUP-FECHA.tar
   3. No use una exportación con nombre (export_users NOMBRE) como copia de la
      identidad SSH: omite a propósito las claves privadas.
+     Incluya también local/ y connect/ (la base no los restaura). Tras migrar a
+     la 978 haga una copia NUEVA: una copia anterior puede no contener la clave
+     de servidor ni known_hosts.
   4. DB_File: copie también local_data/users.v3j con el nodo PARADO (la copia
      de un DB_File en marcha puede quedar inconsistente); MySQL: haga un
      volcado. SQLite puede restaurarse solo con user_json.

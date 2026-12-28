@@ -969,7 +969,7 @@ sub setup_start
 		
 		# determine the real Git build number and branch
 		my $desc;
-		eval {$desc = `git --git-dir=$root/.git describe --long`};
+		eval {$desc = `git --git-dir=$root/.git describe --long --abbrev=8`};
 		if (!$@ && $desc) {
 			my ($v, $s, $b, $g) = $desc =~ /^([\d\.]+)(?:\.(\d+))?-(\d+)-g([0-9a-f]+)/;
 			$version = $v;

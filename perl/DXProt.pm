@@ -941,8 +941,12 @@ sub send_local_config
 		my $node = Route::Node::get($self->{call});
 #		$self->send_last_pc92_config($main::routeroot);
 #		$self->send(pc92a($main::routeroot, $node)) unless $main::routeroot->last_PC92C =~ /$self->{call}/;
-		$self->send(pc92a($main::routeroot, $node));
-		$self->send(pc92k($main::routeroot, $main::me->hostname));
+		# A and K are not generated while this node has no public address and no RADIO evidence
+		# (spec v0.18, 9.3.1): nothing is sent, and the first valid address schedules them.
+		my $a = pc92a($main::routeroot, $node);
+		$self->send($a) if defined $a && length $a;
+		my $k = pc92k($main::routeroot, $main::me->hostname);
+		$self->send($k) if defined $k && length $k;
 	} else {
 		# create a list of all the nodes that are not connected to this connection
 		# and are not themselves isolated, this to make sure that isolated nodes
@@ -1062,6 +1066,10 @@ sub broadcast_pc92_keepalive
 		return;
 	}
 	my $l = pc92k($nref, $ipaddr);
+	unless (defined $l && length $l) {		# no public address and no RADIO evidence: not generated
+		$self->update_pc92_keepalive;
+		return;
+	}
 	$nref->lastid(last_pc9x_id());
 	$main::me->broadcast_route_pc9x($main::mycall, undef, $l, 0);
 	$self->update_pc92_keepalive;

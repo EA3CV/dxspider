@@ -5,7 +5,7 @@
  *
  * Copyright (c) 2026 Dirk Koopman G1TLH
  */
-// DXSpider Web 4.0.17
+// DXSpider Web 4.0.18
 // Date: 2026-12-13
 'use strict';
 const $=id=>document.getElementById(id);

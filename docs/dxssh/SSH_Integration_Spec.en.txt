@@ -7,6 +7,24 @@ is not a promise for other builds. Items marked "not tested" were not
 exercised. Companion documents: README_DXSSH.en (sysop side) and the user
 guides (PDF) for people.
 
+0. Two distinct identities, in this order
+------------------------------------------------------------------------------
+An SSH connection verifies two identities, with a password and with a public key
+alike:
+  1. Server identity: the server presents its public host key and proves
+     possession of the private key by a signature. The client verifies it
+     against its trust store (known_hosts or equivalent) before sending any
+     credential. It is common to both authentication methods.
+  2. Client identity: the DXSpider password, or a public key plus a signature
+     made with its private key (the public key must have been authorized by the
+     sysop with set/sshkey for the exact callsign).
+  3. DXSpider admission: its native checks, as with Telnet.
+Trusting the server does NOT mean the server has authorized the client. They
+are two different key pairs with different private keys; the application only
+needs its own (the client's) when it uses a key. set/sshkey (section 7) and
+show/sshnodekey are DXSpider commands, for the user and the sysop; they are not
+part of the SSH protocol.
+
 1. Model in one paragraph
 ------------------------------------------------------------------------------
 DXSpider speaks plain SSH-2 on a TCP port chosen by the sysop (7322 is the
@@ -145,3 +163,31 @@ host-key change.
   connection reset during a session      output burst > 256 KiB queued, node
                                          restart, or sysop disconnect
   no route / refused                     SSH listener not enabled on that port
+
+9. Clarifications for integrators
+------------------------------------------------------------------------------
+  * Verifying the SSH server identity and authenticating the DXSpider user are
+    different things: the first precedes the second on a new connection and is
+    common to both methods.
+  * The host key and its signature are handled by the SSH library. Verify the
+    fingerprint against the client's trust store; do not substitute the one
+    shown by show/sshnodekey (that is the node's authentication key, not its
+    host key). known_hosts is not a list of authorized users.
+  * The login identity is the full DXSpider callsign, SSID included; the
+    credential belongs to that exact callsign. The application does not need a
+    Linux account on the remote node.
+  * Password: the "password" method with the password of the DXSpider record.
+    Key: the "publickey" method with the local client's private key (the
+    library signs). The public key must have been authorized beforehand by the
+    sysop or by the user with set/sshkey. Never send the private key or use the
+    remote node's private host key as a credential.
+  * A key received during negotiation is not an automatic authorization. Do not
+    report a DXSpider session as established merely because key exchange has
+    completed: check the authentication result and the session opening ("session"
+    channel and "shell" request) and wait for the node's text.
+  * Telnet compatibility and the rest of the DXCluster protocol are preserved.
+    The "auth key" syntax of link scripts is DXSpider-specific (node to node);
+    it is not an SSH protocol command for external clients.
+  * The node offers no methods, limits, algorithms or interfaces other than
+    those described above, and the client must not switch from key to password
+    unless the user chose so (section 5).

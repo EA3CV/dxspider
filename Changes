@@ -1,3 +1,164 @@
+28Dec26======================================================================
+1. DXWeb and DXWeb Admin: a percent sign in the text sent to or received from
+   the node is no longer altered. The node escapes %, control characters and
+   bytes above 0x7e as %XX on the #WEB channel and decodes %XX in what it
+   receives; DXWeb and DXWeb Admin did neither, so 73% reached the page as
+   73%25 and a % typed in a command could be decoded by the node (100%41
+   became 100A). They now do the same as the node, once in each direction.
+   The node and the protocol are unchanged. Updated DXWeb to 4.0.18 and
+   DXWeb Admin to 2.0.35.
+2. DXWeb: the registration request form tells the user, below the e-mail
+   field, to give a valid address they can read, because the answer to the
+   request and the password are sent to it. DXWeb stays at 4.0.18.
+3. A PC92 route find request (type F) for a callsign that is neither
+   connected nor in the routing table no longer raises an error. Nothing is
+   sent in that case, as before; the frames sent for any other target are
+   unchanged.
+4. A ^ in a user's name or QTH (set/name, set/qth) is replaced by ~ in the
+   PC41 frame sent to the neighbours, as the other PC generators already do.
+   Before, the frame had an extra field and the neighbours rejected it as
+   malformed, so the name or QTH was never propagated. The value kept in the
+   local user record is not changed and the frames of values without ^ are
+   the same as before.
+5. PC92 A/C/D: an unusable IP attribute (not public, malformed, UNKNOWN or
+   the RADIO marker) no longer makes the node drop a valid advertisement.
+   The identities and relations are kept, the bad address is neither stored
+   nor used instead of a valid address already known, and the packet is
+   forwarded exactly as it was received. The identity, flag, ID and
+   structure checks are unchanged, a PC92 D never delivers an IP address
+   and what the node sends is unchanged.
+6. PC92 K: the identification field is read completely, by position:
+   FAMILY:VERSION_ID:OS:ARCH, each part optional and positional (a later
+   part keeps the ":" of the empty ones before it: ARC:::ARM64 is an ARCH
+   without OS, ARC::ARM64 an OS without ARCH), with the length and character
+   limits of the specification. The git branch and version of a remote node
+   come from a git VERSION_ID (BRANCH/COMMIT[s]) or from the historical
+   BRANCH/COMMIT[s] form; no git data is not an error and an identification
+   that does not follow the grammar is ignored with a debug trace, keeping
+   the other metadata, the routing and the forwarding. The commit of the
+   extended form is optional and has exactly eight hexadecimal characters.
+7. PC92 A/C/D: a USER object with the external-node flags (2 or 3) is
+   ignored on its own, with a debug trace, and the other objects of the
+   packet are processed and forwarded. In a C such a user counts as listed
+   so the reconciliation does not remove it.
+8. PC92 A/C/D/K: a new public IP for a callsign already known replaces the
+   stored one, also when it arrives in a C or in a K, without recreating the
+   object or changing any relation. A missing, malformed or non-public IP,
+   RADIO or UNKNOWN never overwrites a known address. IPv6 is received with
+   commas, as it is sent, in upper or lower case; it is stored in lower case
+   and forwarded as received.
+9. PC92 K: the packet is dropped before any state is changed, and not
+   forwarded, when the NODE does not have flags 4 to 7, its callsign is not
+   exactly the ORIGIN (SSID included), or NODES or USERS are not integers
+   from 0 to 9999 without leading zeros. NODE may omit its version, its
+   build or both (5CALL::940, 5CALL::). A K never carries a LEGACY_NODE or a
+   RELAY.
+10.PC92 A/C/D/K: a build of more than four digits is kept locally with its
+   last four digits only (12345 is 2345, 10001 is 1), with a debug trace of
+   both values; the packet is forwarded with the build as received. A build
+   that ends as zero does not replace a known positive build.
+11.PC92 K: the software family, the complete VERSION_ID (generic or git),
+   the operating system and the architecture announced in the extended
+   identification are kept for each remote node (swfamily, swversion, swos
+   and swarch of the node route) and shown by the supervisor snapshot as
+   sw_family, sw_version, sw_os and sw_arch. They are not stored in the
+   database. A K without identification or with an incorrect one keeps what
+   was known; a valid one replaces the four values, and a lone ":" empties
+   them. git_branch and git_version are obtained as before.
+12.DXSSH: add docs/dxssh/SSH_Node_Link_Guide.en.pdf and
+   SSH_Node_Link_Guide.es.pdf (revision 1.7, 14 pages): "How SSH works" on
+   page 1 (server identity, client identity, DXSpider admission, the four
+   key pairs of two nodes), then step by step SSH links between two nodes
+   with password or public key, examples in both directions, public key
+   exchange, automatic SSH negotiation, first start, where the SSH data is
+   kept and known_hosts. Referenced from README_DXSSH.en/.es. Examples use
+   fictitious callsigns and domains.
+13.DXSSH: replace the six SSH_User_Guide_{Windows,macOS,Linux}.{en,es}.pdf
+   by revision 1.7 (build 978; Linux and macOS 6 pages, Windows 8): new page
+   1 "How SSH works" (server verified first, then client by password or key,
+   then DXSpider admission) and the page on generating the key pair once and
+   reusing the same public key on every compatible node, authorised by each
+   sysop for the exact callsign including SSID.
+14.DXSSH: update README_DXSSH.en/.es, docs/dxssh/SSH_Sysop_Guide.en/.es.txt
+   and SSH_Recovery_Guide.en/.es.txt: common concept "how SSH authentication
+   works" (server identity precedes and is common to password and key; four
+   pairs for two nodes; trusting the server does not authorise the client);
+   automatic first-start generation of the server pair and the node
+   authentication pair (no ssh-keygen or set/sshnodekey needed; valid pairs
+   are reused and inconsistent or incomplete ones are not replaced); how the
+   node key is sent to each peer and registered with set/sshkey (same key
+   for all peers, link data flows both ways); stat/user and show/sshnodekey
+   display semantics stated; persistence in the user database and
+   local_data/ssh; behaviour of known_hosts (it does not authorise users nor
+   fix key_denied) and its recovery with and without files, record fields or
+   copies; what to keep before updating or reinstalling and the case of a
+   damaged record with no key files; set/sshnodekey replace requires
+   authorising the new key on every peer. No code, command, field,
+   permission or dependency changes.
+15.DXSSH: update docs/dxssh/SSH_Integration_Spec.en/.es.txt: new section 0
+   (two distinct identities, in this order) and section 9 (clarifications
+   for integrators: host key verified with the client trust store and not
+   replaced by the show/sshnodekey fingerprint, known_hosts is not an
+   authorised-user list, login identity is the full callsign with SSID, no
+   Linux account needed, a key received in the negotiation is not an
+   authorisation, do not report a session as established before
+   authentication and shell opening, "auth key" is DXSpider link-script
+   syntax and not an SSH command, no automatic fallback from key to
+   password). The rest of the specification, including interoperability
+   limits, is unchanged. No code, command or protocol changes.
+16.PC92 A/C/D/K generation follows specification v0.18. A PC92 C now
+   describes the node itself as NODE:VERSION:BUILD[:IP] (BUILD only when
+   it has one to four digits, otherwise it is left out, never altered; 0 is
+   a valid BUILD when Git described the tree, i.e. the version is exactly
+   on the tag, and is left out when there is no Git information) and
+   a K sends FLAGS CALL[:[VERSION][:BUILD]], the number of nodes and users
+   (at most 9999), the public IP address and an IDENTIFICATION
+   DXSpider:VERSION_ID:OS:ARCH. The VERSION_ID is built from the Git
+   branch and the first eight hexadecimals of the commit, with the state
+   letter, as known to the node, or from the generic version when there are
+   no Git data; OS and ARCH come from the platform the node runs on, and
+   anything outside the grammar is left out. The IP address of an object
+   is the real public address of the node or user, a node or user reached
+   through loopback, LAN or a shared outgoing address is described with the
+   public address of this node, and private addresses of neighbours are
+   not sent; IPv6 is sent in lower case with commas. The RADIO marker is
+   sent only for a node with no public address and a radio (AX.25)
+   connection in use, and for users reached through it; when a node has
+   never obtained a public address and has no radio evidence nothing is
+   invented: the PC92 A, C and K, which need it, are not generated, a
+   diagnostic is logged (at most once an hour) and the discovery goes on
+   (see 17). A PC92 D never
+   carries an IP address. The packets received are forwarded as before,
+   changing only the hop count. cluster.pl now asks "git describe --long
+   --abbrev=8", so that the commit has at least eight hexadecimals; the K
+   sends exactly eight. The other uses of the Git description (show/version,
+   show/health, DXWeb Admin) compare the commit by prefix and are not
+   affected. $DXProt::pc92c_ipaddr_enable keeps its default of 1 (IP in the
+   C enabled without sysop intervention); an explicit 0 still disables it.
+   Modules: DXPublicIP.pm, DXProtHandle.pm, DXProtout.pm, cluster.pl; no new
+   module, parameter or command.
+17.PC92: the ordinal of the ID (<second>.<ordinal>) ranges from 1 to 999.
+   It is received with one to three digits (.1, .01 and .001 are the same
+   ordinal, and .10 and .100 are different ones; .0, .000 and four digits
+   are not valid) and a node generates .01-.99 for 1-99 and .100-.999 for
+   100-999; a PC92 A, C or D is no longer sent after the ordinal 999 of a
+   second. The extended identification of a K is FAMILY:VERSION_ID:OS:ARCH
+   (see 6 and 16); the former spelling OS/ARCH is not part of the format,
+   so a K that uses it keeps its routing and forwarding and its
+   identification is ignored with a debug trace. A node that has never
+   obtained a public IP address and has no radio evidence does not generate
+   the PC92 A, C and K that need it (a C with $pc92c_ipaddr_enable set to 0
+   does not); the discovery retries every 60 seconds, the first valid
+   address schedules those packets at once, a public address already known
+   is kept when a later query fails, a new one replaces it, and a private,
+   LAN or loopback address is never taken for it. When a PC92 arrives
+   without a public IP address, or with one that is not, it is accepted,
+   used and forwarded as before and the anomaly is traced in the existing
+   debug (a K with an empty IP position is now traced too); the same
+   applies to a PC91 and to a PC61, which is no longer dropped for a missing
+   or non-public address (only the badip list still rejects it). Modules:
+   DXPublicIP.pm, DXProtHandle.pm, DXProtout.pm, DXProt.pm; no new module,
+   parameter or command.
 26Dec26======================================================================
 1. DXReg: accepting a registration request no longer rewrites the
    passwords of the SSIDs already registered. The password (the existing

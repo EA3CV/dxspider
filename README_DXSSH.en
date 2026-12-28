@@ -16,15 +16,24 @@ Do not change the existing DXSpider user, group or directory ownership.
 Diagram (a network with SSH and Telnet nodes and users, build 971 or later):
 docs/dxssh/DXSpider_SSH_Telnet_EN.png
 
-User guides (PDF, written for the build 977 and still valid in the 978;
-password or public-key login with the OpenSSH client, and PuTTY on Windows),
-one per system and language:
+User guides (PDF, revision 1.7, build 978; Linux and macOS 6 pages, Windows 8;
+page 1 explains "How SSH works"; password or public-key login with the OpenSSH
+client, and PuTTY on Windows; they include how to reuse one key pair on
+several nodes), one per system and language:
   docs/dxssh/SSH_User_Guide_Windows.en.pdf   docs/dxssh/SSH_User_Guide_Windows.es.pdf
   docs/dxssh/SSH_User_Guide_macOS.en.pdf     docs/dxssh/SSH_User_Guide_macOS.es.pdf
   docs/dxssh/SSH_User_Guide_Linux.en.pdf     docs/dxssh/SSH_User_Guide_Linux.es.pdf
 They are for the end user; the registration of a key and the sysop side are
 described below in this file. The PuTTY procedure has not been tested with a
 real PuTTY client.
+
+Node link guide (PDF, revision 1.7, 14 pages; for sysops):
+  docs/dxssh/SSH_Node_Link_Guide.en.pdf      docs/dxssh/SSH_Node_Link_Guide.es.pdf
+It starts with "How SSH works" (server, client and DXSpider admission, with the
+four key pairs of the two nodes). Step by step SSH link with password or public
+key, with examples in both directions, key exchange, automatic negotiation,
+first start, where the SSH data is kept and known_hosts. The examples use
+fictitious callsigns and domains; they are not real sessions.
 
 Further guides (text, build 978), in English and Spanish (.en.txt / .es.txt):
   docs/dxssh/SSH_Sysop_Guide.en.txt        the sysop: what the node keeps (host
@@ -137,6 +146,64 @@ record of the node's own callsign (fields ssh_host_pubkey, ssh_host_privkey,
 ssh_known_hosts), so that a database backup, a restore or a move to another
 machine keeps the same SSH identity. The files stay the operative copy; an
 existing key is never replaced by the other copy (see SSH_Sysop_Guide.en.txt).
+
+How SSH authentication works. SSH verifies two distinct identities, in this
+order, with a password and with a public key alike:
+  1. The client authenticates the server. The server presents its public host
+     key and proves possession of the private key by a signature; the client
+     verifies it through known_hosts or an equivalent trust mechanism. For an
+     outgoing DXSSH link with no previous entry, TOFU learns the key: verify
+     the fingerprint over an independent channel before trusting it. A changed
+     key must not be accepted without verification.
+  2. The server authenticates the client, by one of two methods: the DXSpider
+     password (set/password) or a public key plus a signature made with its
+     private key (public key authorized with set/sshkey for the exact callsign).
+  3. DXSpider applies its native admission checks, as with Telnet; a valid
+     credential does not guarantee admission if another check fails.
+                        Password               Public key
+  Server (phase 1)      server key             server key
+  Client (phase 2)      DXSpider password      client key
+Phase 1 is common to both methods: the server pair already existed when DXSSH
+only supported passwords; public-key authentication added the node's own pair
+for acting as a client. They are not two public keys of one pair: each has its
+own private key. Two nodes with DXSSH have two pairs per node, four in total:
+  Public key      EA4URE-90                     EA2CW-4
+  Server          its ssh_host_ed25519_key.pub  its ssh_host_ed25519_key.pub
+  Client          its show/sshnodekey           its show/sshnodekey
+Example: EA4URE-90 starts the link towards EA2CW-4 (the direction is the one in
+which the link is initiated, not a restriction on spot traffic):
+  EA4URE-90 (client)                           EA2CW-4 (server)
+            <------  1. EA2CW-4 server public key + signature
+  verifies its identity
+            ------>  2. EA4URE-90 password, or its public key + signature
+                        checks the credential in the EA4URE-90 record
+                     3. DXSpider admission
+Public host keys are presented automatically during the negotiation: sysops
+give each other the server fingerprint (or the verified public key) so it can be
+checked against the client's trust information; a peer's host key is NOT
+registered with set/sshkey. For auth key, the initiating sysop runs
+show/sshnodekey and sends that public key and its fingerprint to the receiver,
+who runs set/sshkey with the full callsign of the origin. If the direction is
+reversed, the other node's authentication public key is authorized on the new
+receiver; two simultaneous connections are not needed. The node's own pair is
+reused for every peer and the private key is never sent. An end user generates
+the authentication pair once, on their own computer, and needs no local server
+pair; with a password no client pair is needed. Trusting the server does NOT
+mean the server has authorized the client.
+
+First start and identities. There is no need to run ssh-keygen or
+set/sshnodekey to prepare a node: when started with an SSH listener, DXSpider
+itself generates, if they do not exist, TWO different Ed25519 pairs:
+  * Server identity (ssh_host_ed25519_key and its .pub in local_data/ssh):
+    checked by the users and nodes that connect to this node.
+  * Node authentication identity (ssh_node_pubkey / ssh_node_privkey, in the
+    record of the node's own callsign): the one this node uses when it starts
+    a link with "auth key". It is not a file in local_data/ssh.
+Valid existing pairs are reused; an incomplete or inconsistent pair is not
+replaced automatically. Updating or restarting generates no new keys and does
+not rebuild the user database (fields are only added to the existing record).
+They are different keys: one identifies the server to the client and the other
+authenticates the node that starts the link; neither authorises users by itself.
 
 To test a user connection, use the existing DXSpider callsign and password:
 
@@ -286,13 +353,19 @@ Nothing is ever printed or logged about a private key.
 For the sysop: enabling it
   1. Nothing to install: a node with DXSSH enabled creates its own ED25519
      key pair on first start if it has none (never replacing an existing one;
-     an inconsistent pair is reported and left alone). show/sshnodekey shows the
-     public part; set/sshnodekey replace creates a new pair at once: the peers
-     that trust the old one must then be given the new public key.
-  2. Give the public key of the node to the remote sysop, who registers it for
-     the callsign of this node: on the remote node, as sysop,
+     an inconsistent pair is reported and left alone). show/sshnodekey
+     (privilege 9, verified login) shows the public part and its fingerprint;
+     set/sshnodekey replace creates a new pair at once: the peers that trust
+     the old one must then be given the new public key.
+  2. Give the COMPLETE public key of the node (type and Base64) and its
+     fingerprint to the remote sysop, who registers it for the callsign of
+     this node, SSID included: on the remote node, as sysop,
         set/sshkey LOCAL-NODE-CALL ssh-ed25519 AAAA...
-     (the remote DXUser of the LOCAL node must exist, as for any link).
+        show/sshkey LOCAL-NODE-CALL           (compare the fingerprint)
+     (the remote DXUser of the LOCAL node must exist, as for any link). It is
+     the SAME key for all peers: none is generated per link. An established
+     link carries data both ways; if the other node must also be able to start
+     it, repeat the exchange in the opposite direction (link guide).
   3. In the connect script use "auth key" instead of the password line
      (see above). "auth password" is a synonym of the usual password pair. A
      script has one method or the other; there is no fallback between them.
@@ -305,11 +378,24 @@ For the sysop: enabling it
      See docs/dxssh/SSH_Recovery_Guide.en.txt.
   5. Host keys (identity of this server towards clients) are separate from
      the node's authentication key pair; do not mix them. Both are stored in
-     the record of the node's own callsign.
+     the record of the node's own callsign. The server fingerprint is seen in
+     the operating system (ssh-keygen -lf on the .pub in local_data/ssh); the
+     authentication one, with show/sshnodekey. A private key is never sent.
+  6. known_hosts keeps the identity of the remote servers this node connects
+     to; it does not authorise users or nodes and does not replace set/sshkey.
+     If lost, the copy in the record rebuilds it at start; with no copy at
+     all, the key is learned again by TOFU at the first connection (no
+     authorisations are lost, but the pinned trust is: verify the fingerprints
+     through an independent channel). Details in SSH_Sysop_Guide.en.txt, section 2.
   The private key is stored in the same DXUser record as the node's own call
   and is only used to authenticate outgoing links; it is never shown.
 
 For users: registering a key
+  The pair is generated once on the user's own computer, not in DXSpider, and
+  the same public key can be registered on every compatible SSH node (each
+  sysop authorises it for the exact callsign, SSID included). If the private
+  key is lost with no valid copy, a new pair must be created and authorised
+  again on all destinations.
   Linux and macOS (OpenSSH):
      ssh-keygen -t ed25519
      cat ~/.ssh/id_ed25519.pub        # copy this one line
@@ -371,6 +457,10 @@ Troubleshooting
     public and private halves do not match; nothing was replaced. Use
     set/sshnodekey replace after checking the backup.
   * Remote link "key_denied": the remote node does not have this node's public
-    key registered for the local node call.
+    key registered for the local node call. The server identity (known_hosts)
+    has already been learned; the failure is in authentication. Compare
+    show/sshnodekey on the sender with show/sshkey SENDER-CALL on the receiver
+    (fingerprints, full callsign and "auth key" in the script). Do not delete
+    known_hosts as a remedy: it does not fix it.
   * The native repeated-login policy (TML) limits fast repeated logins of the
     same callsign; it is not modified and applies to keys as well.

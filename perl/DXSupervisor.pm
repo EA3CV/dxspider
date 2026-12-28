@@ -235,6 +235,8 @@ sub connections {
             dxspider_version => $c ? _dxspider_version($c, (defined $c->{version} && $c->{version} ne '') ? $c->{version} : ($rnode ? $rnode->version : undef)) : undef,
             build => $c ? (defined $c->{build} && $c->{build} ne '' ? $c->{build} : ($rnode ? $rnode->build : undef)) : undef,
             git_branch => $rnode ? $rnode->gitbranch : undef, git_version => $rnode ? $rnode->gitversion : undef,
+            sw_family => $rnode ? $rnode->swfamily : undef, sw_version => $rnode ? $rnode->swversion : undef,
+            sw_os => $rnode ? $rnode->swos : undef, sw_arch => $rnode ? $rnode->swarch : undef,
             do_pc9x => $c ? ($rnode ? _maybe_bool($rnode->do_pc9x) : (defined $c->{do_pc9x} ? _maybe_bool($c->{do_pc9x}) : undef)) : undef,
             via_pc92 => $rnode ? _maybe_bool($rnode->via_pc92) : undef,
             do_pc91 => $c ? (defined $c->{do_pc91} ? _maybe_bool($c->{do_pc91}) : undef) : undef,

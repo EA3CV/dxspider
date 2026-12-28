@@ -16,15 +16,24 @@ No cambiar el usuario, grupo ni propietarios de la instalacion existente.
 Diagrama (red con nodos y usuarios SSH y Telnet, build 971 o posterior):
 docs/dxssh/DXSpider_SSH_Telnet_ES.png
 
-Guías de usuario (PDF, redactadas para la build 977 y válidas también en la
-978; acceso con contraseña o clave pública con el cliente OpenSSH, y PuTTY en
-Windows), una por sistema e idioma:
+Guías de usuario (PDF, revisión 1.7, build 978; Linux y macOS 6 páginas,
+Windows 8; la primera página explica «Cómo funciona SSH»; acceso con contraseña
+o clave pública con el cliente OpenSSH, y PuTTY en Windows; incluyen cómo
+reutilizar una misma pareja de claves en varios nodos), una por sistema e idioma:
   docs/dxssh/SSH_User_Guide_Windows.es.pdf   docs/dxssh/SSH_User_Guide_Windows.en.pdf
   docs/dxssh/SSH_User_Guide_macOS.es.pdf     docs/dxssh/SSH_User_Guide_macOS.en.pdf
   docs/dxssh/SSH_User_Guide_Linux.es.pdf     docs/dxssh/SSH_User_Guide_Linux.en.pdf
 Están dirigidas al usuario final; el registro de una clave y la parte del
 sysop se describen más abajo en este fichero. El procedimiento con PuTTY no
 se ha probado con un cliente PuTTY real.
+
+Guía de enlaces entre nodos (PDF, revisión 1.7, 14 páginas; para sysops):
+  docs/dxssh/SSH_Node_Link_Guide.es.pdf      docs/dxssh/SSH_Node_Link_Guide.en.pdf
+Empieza por «Cómo funciona SSH» (servidor, cliente y admisión DXSpider, con las
+cuatro parejas de los dos nodos). Paso a paso de un enlace SSH con contraseña o
+con clave pública, con ejemplos en ambos sentidos, intercambio de claves,
+negociación automática, primer arranque, dónde se guardan los datos SSH y
+known_hosts. Los ejemplos usan indicativos y dominios ficticios; no son sesiones reales.
 
 Otras guías (texto, build 978), en español e inglés (.es.txt / .en.txt):
   docs/dxssh/SSH_Sysop_Guide.es.txt        el sysop: qué conserva el nodo (clave
@@ -145,6 +154,66 @@ ssh_host_pubkey, ssh_host_privkey, ssh_known_hosts), de modo que una copia de
 la base, una restauración o un traslado a otra máquina conservan la misma
 identidad SSH. Los ficheros siguen siendo la copia operativa; una clave
 existente nunca se sustituye por la otra copia (véase SSH_Sysop_Guide.es.txt).
+
+Cómo funciona la autenticación SSH. SSH comprueba dos identidades distintas, en
+este orden, tanto con contraseña como con clave pública:
+  1. El cliente autentica al servidor. El servidor presenta su clave pública de
+     servidor y demuestra con una firma que posee la privada; el cliente la
+     comprueba con known_hosts o su mecanismo de confianza equivalente. En un
+     enlace saliente de DXSSH sin entrada anterior, TOFU aprende la clave:
+     verificar la huella por un canal independiente antes de confiar en ella.
+     Una clave cambiada no debe aceptarse sin comprobarla.
+  2. El servidor autentica al cliente, por uno de dos métodos: la contraseña
+     DXSpider (set/password) o una clave pública con la firma de su privada
+     (pública autorizada con set/sshkey para el indicativo exacto).
+  3. DXSpider aplica sus controles nativos de admisión, como en Telnet; una
+     credencial válida no garantiza la admisión si falla otro control.
+                        Contraseña             Clave pública
+  Servidor (fase 1)     clave de servidor      clave de servidor
+  Cliente  (fase 2)     contraseña DXSpider    clave del cliente
+La fase 1 es común a ambos métodos: la pareja de servidor ya existía cuando
+DXSSH solo admitía contraseña; la autenticación por clave añadió la pareja
+propia del nodo para actuar como cliente. No son dos públicas de una misma
+pareja: cada una tiene su propia privada. Dos nodos con DXSSH tienen dos parejas
+por nodo, cuatro en total:
+  Clave pública   EA4URE-90                     EA2CW-4
+  Servidor        su ssh_host_ed25519_key.pub   su ssh_host_ed25519_key.pub
+  Cliente         su show/sshnodekey            su show/sshnodekey
+Ejemplo: EA4URE-90 inicia el enlace hacia EA2CW-4 (el sentido es el de inicio,
+no una restricción del flujo de spots):
+  EA4URE-90 (cliente)                          EA2CW-4 (servidor)
+            <------  1. pública de servidor de EA2CW-4 + firma
+  verifica su identidad
+            ------>  2. contraseña de EA4URE-90, o su pública + firma
+                        comprueba la credencial del registro de EA4URE-90
+                     3. admisión DXSpider
+Las públicas de servidor se presentan solas en la negociación: los sysops se
+facilitan la huella (o la pública verificada) para comprobarla con la confianza
+del cliente; la host key del vecino NO se registra con set/sshkey. Con auth key,
+el sysop que inicia el enlace consulta show/sshnodekey y envía esa pública y su
+huella al receptor, que ejecuta set/sshkey con el indicativo completo del
+origen. Si se invierte el sentido, se autoriza la pública del otro nodo en el
+nuevo receptor; no hacen falta dos conexiones simultáneas. Se reutiliza la
+misma pareja propia con todos los vecinos y nunca se envía la privada. Un
+usuario final genera su pareja de autenticación una sola vez en su ordenador y
+no necesita pareja de servidor local; con contraseña no necesita pareja de
+cliente. Que el cliente confíe en el servidor NO significa que el servidor haya
+autorizado al cliente.
+
+Primer arranque e identidades. No hay que ejecutar ssh-keygen ni set/sshnodekey
+para preparar un nodo: al arrancar con una escucha SSH, DXSpider genera por sí
+mismo, si no existen, DOS parejas Ed25519 distintas:
+  * Identidad de servidor (ssh_host_ed25519_key y su .pub en local_data/ssh):
+    la comprueban los usuarios y nodos que se conectan a este nodo.
+  * Identidad de autenticación del nodo (ssh_node_pubkey / ssh_node_privkey, en
+    el registro del indicativo propio): la que este nodo usa al iniciar un
+    enlace con "auth key". No es un fichero de local_data/ssh.
+Las parejas válidas existentes se reutilizan; una pareja incompleta o
+inconsistente no se sustituye automáticamente. Actualizar o reiniciar no genera
+claves nuevas ni reconstruye la base de usuarios (solo se añaden campos al
+registro existente). Son claves distintas: una identifica el servidor ante el
+cliente y la otra autentica al nodo que inicia el enlace; ninguna autoriza a
+usuarios por sí misma.
 
 Para probar un acceso de usuario, usar el indicativo y la contrasena
 existentes en DXSpider:
@@ -302,13 +371,20 @@ varios indicativos. Nunca se muestra ni se registra nada de una clave privada.
 Para el sysop
   1. Nada que instalar: un nodo con DXSSH habilitado crea su propio par ED25519
      en el primer arranque si no lo tiene (nunca sustituye uno existente; un
-     par inconsistente se avisa y se deja). show/sshnodekey muestra la parte
-     publica; set/sshnodekey replace crea un par nuevo de inmediato: los nodos
-     que confiaban en el anterior deben recibir la clave publica nueva.
-  2. Entregar la clave publica del nodo al sysop remoto, que la registra para
-     el indicativo de este nodo; en el nodo remoto, como sysop:
+     par inconsistente se avisa y se deja). show/sshnodekey (privilegio 9,
+     entrada verificada) muestra la parte publica y su huella; set/sshnodekey
+     replace crea un par nuevo de inmediato: los nodos que confiaban en el
+     anterior deben recibir la clave publica nueva.
+  2. Entregar la clave publica del nodo COMPLETA (tipo y Base64) y su huella al
+     sysop remoto, que la registra para el indicativo de este nodo, SSID
+     incluido; en el nodo remoto, como sysop:
         set/sshkey INDICATIVO-NODO-LOCAL ssh-ed25519 AAAA...
-     (el registro DXUser del nodo LOCAL debe existir en el remoto).
+        show/sshkey INDICATIVO-NODO-LOCAL     (cotejar la huella)
+     (el registro DXUser del nodo LOCAL debe existir en el remoto). Es la MISMA
+     clave para todos los vecinos: no se genera una por enlace. Un enlace
+     establecido transporta datos en ambos sentidos; si tambien debe poder
+     iniciarlo el otro nodo, repetir el intercambio en sentido inverso (guia de
+     enlaces).
   3. En el script de conexion usar "auth key" en lugar de la linea de
      contrasena (ver arriba). "auth password" es sinonimo del par habitual.
      Un script usa un metodo u otro; no hay retroceso entre ellos.
@@ -322,11 +398,26 @@ Para el sysop
      contrasenas. Véase docs/dxssh/SSH_Recovery_Guide.es.txt.
   5. Las claves del servidor (identidad de este nodo ante los clientes) son
      distintas del par de autenticacion del nodo; no mezclarlas. Ambos pares
-     se guardan en el registro del indicativo propio del nodo.
+     se guardan en el registro del indicativo propio del nodo. La huella de
+     servidor se ve en el sistema operativo (ssh-keygen -lf sobre el .pub de
+     local_data/ssh); la de autenticacion, con show/sshnodekey. Nunca se envia
+     una clave privada.
+  6. known_hosts guarda la identidad de los servidores remotos a los que se
+     conecta este nodo; no autoriza usuarios ni nodos y no sustituye a
+     set/sshkey. Si se pierde, la copia del registro lo reconstruye al
+     arrancar; sin ninguna copia, la clave se vuelve a aprender por TOFU en la
+     primera conexion (no se pierden autorizaciones, pero si la confianza
+     fijada: verificar las huellas por un canal independiente). Detalle en
+     SSH_Sysop_Guide.es.txt, seccion 2.
   La clave privada se guarda en el mismo registro DXUser del indicativo del
   propio nodo y solo se usa para autenticar enlaces salientes; nunca se muestra.
 
 Para usuarios: registrar una clave
+  La pareja se genera una sola vez en el ordenador del usuario, no en
+  DXSpider, y la misma clave publica puede registrarse en todos los nodos SSH
+  compatibles (cada sysop la autoriza para el indicativo exacto, SSID
+  incluido). Si se pierde la privada sin copia valida, hay que crear una
+  pareja nueva y volver a autorizarla en todos los destinos.
   Linux y macOS (OpenSSH):
      ssh-keygen -t ed25519
      cat ~/.ssh/id_ed25519.pub        # copiar esta unica linea
@@ -387,6 +478,10 @@ Resolucion de problemas
     la privada guardadas no coinciden; no se sustituyo nada. Usar set/sshnodekey
     replace tras revisar la copia de seguridad.
   * Enlace "key_denied": el nodo remoto no tiene registrada la clave publica de
-    este nodo para el indicativo del nodo local.
+    este nodo para el indicativo del nodo local. La identidad del servidor
+    (known_hosts) ya se habra aprendido; el fallo es de autenticacion. Comparar
+    show/sshnodekey en el emisor con show/sshkey INDICATIVO-EMISOR en el
+    receptor (huellas, indicativo completo y "auth key" en el script). No borrar
+    known_hosts como remedio: no lo soluciona.
   * La politica nativa de entradas repetidas (TML) limita las entradas
     rapidas de un mismo indicativo; no se modifica y tambien aplica a claves.

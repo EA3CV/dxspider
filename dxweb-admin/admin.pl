@@ -848,6 +848,9 @@ sub push_feed( $kind, $raw ) {
 }
 sub send_line($l) {
     my $s=$stream or return 0;
+    # The node (IntMsg::dequeue) decodes %XX in every line it receives:
+    # escape '%', controls and bytes >= 0x7f as IntMsg::enqueue does.
+    $l =~ s/([%\x00-\x1f\x7f-\xff])/sprintf('%%%02X',ord($1))/ge;
     my $n=length($l)+1; # ASCII protocol, including the terminating newline
     unless (DXWeb::Admission::transport_can_write($s,$n,$DXS_OUTBOUND_MAX,$DXS_FRAME_MAX)) {
         ++$counters{transport_output_overflow};
@@ -1341,6 +1344,9 @@ sub handle_response($msg) {
 sub handle_line($line) {
     $line =~ s/\r$//;
     return if $line eq '';
+    # The node (IntMsg::enqueue) escapes '%', controls and bytes >= 0x7f as
+    # %XX in every line it sends. Decode once, after framing, as IntMsg::dequeue.
+    $line =~ s/%([0-9A-F]{2})/chr(hex($1))/ge;
     if ( !$state{web_call} && $line =~ /^C(#WEB-\d+)\s*$/ ) {
         $state{web_call} = $1;
         set_state('wait_prompt');
