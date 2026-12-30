@@ -397,6 +397,7 @@ sub _list_commit
         for my $path (sort keys %repair_backup) {
             my $old=$snapshots->{$path};
             _badlist_log("repaired $path format=$old->{kind} removed=$old->{removed} backup=$repair_backup{$path}");
+            _badlist_prune("$main::local_data/badlist-backups",basename($path));
         }
     }
     # Recovery backups are retained on success or if rollback was incomplete.
@@ -630,6 +631,24 @@ sub _badlist_log {
         eval { DXDebug::dbg("DXHash badlist: $msg"); 1 } or eval { warn "DXHash badlist: $msg\n"; 1 };
     }
 }
+# Keep only the most recent copies in badlist-backups for one list; older ones
+# are removed when a new copy is made. Failures here never affect the repair.
+my $badlist_backups_keep = 20;
+sub _badlist_prune {
+    my ($dir,$name) = @_;
+    my $removed = eval {
+        opendir(my $dh,$dir) or die "opendir $dir: $!";
+        my @f = map { $_->[0] } sort { $b->[1] <=> $a->[1] || $b->[0] cmp $a->[0] }
+                map { [$_,(lstat "$dir/$_")[9]] }
+                grep { /^\Q$name\E\.\d+-/ && -f "$dir/$_" && !-l "$dir/$_" } readdir($dh);
+        closedir($dh);
+        my $n = 0;
+        for my $f (@f[$badlist_backups_keep .. $#f]) { $n++ if unlink("$dir/$f"); }
+        $n;
+    };
+    _badlist_log("removed $removed old backup(s) of $name in $dir") if $removed;
+    return;
+}
 sub _badlist_write {
     my ($path,$src,$out,$removed,$kind) = @_;
     return if $src eq $out;
@@ -643,6 +662,7 @@ sub _badlist_write {
     $current = '' if !defined($current) && -z $path;
     die "source changed during repair $path" unless defined($current) && $current eq $src;
     copy($path,$bak) or die "backup $path -> $bak: $!";
+    _badlist_prune($backup_dir,basename($path));
     my ($fh,$tmp) = tempfile('.badlist-check-XXXXXX',DIR=>dirname($path),UNLINK=>0);
     my @st = stat($path);
     my $mode = $st[2] & 07777;

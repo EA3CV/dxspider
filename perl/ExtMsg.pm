@@ -201,6 +201,12 @@ sub dequeue
                 } elsif (is_callsign($msg)) {
 					my $call = normalise_call($msg);
 					if ($main::allowslashcall || $msg !~ m|/|) {
+						# is_callsign accepts forms that normalise_call cannot normalise (EA3CV-5/P)
+						unless (defined $call) {
+							$conn->send_now("Sorry $msg is an invalid callsign");
+							$conn->disconnect;
+							last;
+						}
 						my $sort = $conn->{csort};
 						$sort = 'local' if _direct_local($conn);
 						my $uref;
