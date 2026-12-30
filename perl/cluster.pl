@@ -663,8 +663,10 @@ sub new_channel
                     if ($conn->{sort} && $conn->{sort} =~ /^I/) {
                         my ($count, @calls) = Route::basecall_no($call);
                         --$count if $main::routeroot->is_user($call);
-                        if ($maxconnect_user && $count > $maxconnect_user + $allowmultiple) {
-                            already_conn($conn, $call, DXM::msg($lang, 'contomany', $call, $maxconnect_user, join(' ', @calls)));
+                        my $m = $maxconnect_user;
+                        if ($user) { my $um = $user->maxconnect; $m = $um if defined $um; }
+                        if ($m && $count > $m + $allowmultiple) {
+                            already_conn($conn, $call, DXM::msg($lang, 'contomany', $call, $m, join(' ', @calls)));
                             return;
                         }
                     }
@@ -704,6 +706,10 @@ sub new_channel
 			my $m = $maxconnect_user;;
 			if ($user && $user->is_node  ) {
 			    $m = $maxconnect_node;
+			} elsif ($user) {
+			    # the user's own limit when defined, as Web.pm does; the system default otherwise
+			    my $um = $user->maxconnect;
+			    $m = $um if defined $um;
 			}
 			if ($m && $callcount > $m+$allowmultiple) {
 				LogDbg('*', "$call has too many connections ($callcount > $m) disconnected");
