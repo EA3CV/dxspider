@@ -1,4 +1,33 @@
 30Dec26======================================================================
+1. DXWeb Admin: new "Reset live counters" button on every page that shows
+   counters (Overview, Peers, Connections, Users, Traffic, Nodes, RBN, Web
+   and Diagnostics). It sets the live counters to zero from that moment on:
+   the 18 counters kept in memory by DXWeb Admin and, as shown on the pages,
+   the cumulative counters reported by the node (traffic, protocol, PC92,
+   connection, user and diagnostic counters). Nothing is deleted or changed
+   in the node: the history database, graphs, burst snapshots, DXHealth, the
+   web feed counters and the queues are untouched, and the history still
+   receives the raw values. RBN values are rolling windows recalculated by
+   the node and are not affected. Only a sysop (privilege 9) can use it. It
+   opens a dialog that explains what is reset and asks for the word RESET in
+   a labelled field; behind it the server uses a one-use token valid for 30
+   seconds and allows one reset every 10 seconds. Every attempt is written
+   to the DXWeb Admin journal with the user, address, result and previous
+   values, never the token. The status carries boot_id, counters_generation,
+   counters_reset_at and counters_reset_by, and the pages show who reset the
+   counters and when. Updated DXWeb Admin to 2.0.39.
+2. DXWeb installer v0.60: after restarting the services, the health check
+   now waits up to 60 seconds, retrying every second, for each service to
+   answer with the expected version. A service that is active but not
+   listening yet (Admin can take a few seconds to start) no longer makes
+   the installation fail; if the time runs out, or a service stays in the
+   failed state, the installation fails and is recovered automatically, as
+   before. The port check made before changing anything now accepts a port
+   held by the service being updated, including its child processes (as
+   recorded in its systemd control group), and still refuses a port held
+   by any other process. Updated DXWeb to 4.0.21 (version and cache
+   parameters only; DXWeb itself is unchanged).
+29Dec26======================================================================
 1. DXWeb Admin: the terminal now reports the "connected" status. Until
    now the status went from "starting" straight to "disconnected" and never
    said that the session was up. It is sent once, when the SSH process
@@ -65,12 +94,12 @@
    configuration). Before, cluster.pl overwrote all of them with its
    defaults, so a value set earlier had no effect. The defaults are the same
    as before when nothing sets them (0, 300, 15, 0, 12, 0, 0.5 and 2).
-10. PC92 K: a K never reclassifies, locks out or changes the privilege of an
+10.PC92 K: a K never reclassifies, locks out or changes the privilege of an
    existing ordinary user record (sort U or W) that has the callsign of the
    announcing node. The route data is still kept; the user record is only
    changed on a copy that is not saved. K packets for nodes, for new records
    or for any other kind of record are handled as before.
-11. User database at node start: the node refuses to start, with an error
+11.User database at node start: the node refuses to start, with an error
    that names the file, instead of creating a new empty user database. With
    SQLite this happens when the database file does not exist, or exists
    without a users table, and there is nothing to restore or import (the
@@ -78,10 +107,10 @@
    DB_File it happens when the user file does not exist. create_sysop.pl and
    the other tools, which open the database in another mode, still create it
    when it is new, and an existing users.v3j is still imported.
-12. MRTG: writing the MRTG configuration and data files now requires sysop
+12.MRTG: writing the MRTG configuration and data files now requires sysop
    privilege (9) or execution by the local node. Lower-privileged users and
    remote commands are rejected.
-13. load/badnode, load/baddx, load/badspotter and load/badip: a manual load
+13.load/badnode, load/baddx, load/badspotter and load/badip: a manual load
    now keeps the table in use, and does not rewrite the file, when the file
    is not a complete and valid list. Before, an empty file, a file with
    garbage or a truncated one replaced the table and was rewritten; only an
@@ -92,7 +121,7 @@
    empty file is still accepted as a deliberate emptying, and a last line
    without a final newline is accepted if it is complete and valid. Loading
    at node start is unchanged.
-14. DXWeb Admin: the Users and Connections lists have a new Type column, and
+14.DXWeb Admin: the Users and Connections lists have a new Type column, and
    the neighbour detail a Connection field, that show how each session is
    really connected: SSH, Telnet, AX.25, Local, Web or RBN. The value is taken
    from the session itself (the transport of the connection and the kind of
@@ -100,34 +129,6 @@
    for example for a station that is offline. Local is the internal console
    of the node. The existing columns are unchanged. Updated DXWeb Admin to
    2.0.37.
-15. DXWeb Admin: new "Reset live counters" button on every page that shows
-   counters (Overview, Peers, Connections, Users, Traffic, Nodes, RBN, Web
-   and Diagnostics). It sets the live counters to zero from that moment on:
-   the 18 counters kept in memory by DXWeb Admin and, as shown on the pages,
-   the cumulative counters reported by the node (traffic, protocol, PC92,
-   connection, user and diagnostic counters). Nothing is deleted or changed
-   in the node: the history database, graphs, burst snapshots, DXHealth, the
-   web feed counters and the queues are untouched, and the history still
-   receives the raw values. RBN values are rolling windows recalculated by
-   the node and are not affected. Only a sysop (privilege 9) can use it. It
-   opens a dialog that explains what is reset and asks for the word RESET in
-   a labelled field; behind it the server uses a one-use token valid for 30
-   seconds and allows one reset every 10 seconds. Every attempt is written
-   to the DXWeb Admin journal with the user, address, result and previous
-   values, never the token. The status carries boot_id, counters_generation,
-   counters_reset_at and counters_reset_by, and the pages show who reset the
-   counters and when. Updated DXWeb Admin to 2.0.39.
-16. DXWeb installer v0.60: after restarting the services, the health check
-   now waits up to 60 seconds, retrying every second, for each service to
-   answer with the expected version. A service that is active but not
-   listening yet (Admin can take a few seconds to start) no longer makes
-   the installation fail; if the time runs out, or a service stays in the
-   failed state, the installation fails and is recovered automatically, as
-   before. The port check made before changing anything now accepts a port
-   held by the service being updated, including its child processes (as
-   recorded in its systemd control group), and still refuses a port held
-   by any other process. Updated DXWeb to 4.0.21 (version and cache
-   parameters only; DXWeb itself is unchanged).
 28Dec26======================================================================
 1. DXWeb and DXWeb Admin: a percent sign in the text sent to or received from
    the node is no longer altered. The node escapes %, control characters and
@@ -4282,10 +4283,10 @@ for titling in the save command above.
 + a random factor between 0 and 9.
 9. Added Italian translation of Messages from Luca IT9ROT (thank you
 very much).
-10. Added the /<cmd> feature (as in talk) to execute a cmd whilst typing a
+10.Added the /<cmd> feature (as in talk) to execute a cmd whilst typing a
 message, then enhanced it so that if you do //sh/dx (for instance) it will
 put the result into the message (as well as show it to you).
-11. Added the // feature to talk as well.
+11.Added the // feature to talk as well.
 02Jan02=======================================================================
 1. updated the copyright dates
 2. modernised and extended the Windows instructions a bit.
@@ -4604,7 +4605,7 @@ error messages) and fix set/iso on PC18 input.
 7. Improve stat/route_node and stat/route_user for diagnostics.
 8. strip top bit of comments in ann/spots.
 9. fix the announce filtering problem.
-10. Fix the double announcement of node disconnections?
+10.Fix the double announcement of node disconnections?
 01Sep01=======================================================================
 1. Change build number calc (hopefully for the last time)
 27Aug01=======================================================================
@@ -5187,8 +5188,8 @@ execute it and it will automatically reload your user database.
 7. stopped a few more things being done by rcmd (eg send, talk, ann, dx)
 8. tidied up the talking a bit more.
 9. Increase default hop counts all round.
-10. Adjust hex encoding so that 8 bit characters should now go thru
-11. check more of the essential protocol fields for 8 bit characters.
+10.Adjust hex encoding so that 8 bit characters should now go thru
+11.check more of the essential protocol fields for 8 bit characters.
 29Jul00=======================================================================
 1. added forward/latlong which will forward ALL the users that have a latitude
 and longitude set on them to one or more locally connected nodes - with a hop
@@ -5225,16 +5226,16 @@ export the user data in ascii from cron.
 8. added export_users command to allow arbitary exporting of user files
 9. added set and unset/dxgrid command to allow control over the grid squares
 on DX announcements
-10. Removed export_user.pl (no longer needed)
-11. made import_users.pl accept a non related input filename and always
+10.Removed export_user.pl (no longer needed)
+11.made import_users.pl accept a non related input filename and always
 update the current user file.
-12. added an 'auto rcmd <node> for/oper <call>' for people I can see on the
+12.added an 'auto rcmd <node> for/oper <call>' for people I can see on the
 cluster that issue spots and for whom I have no qra info (no more than once
 a month). This isn't the default - set $send_opernam in
 /spider/local/DXProtVars.pm (copied from /spider/perl). Good for gateways.
-13. Despace spot texts properly again for deduping purposes.
-14. Corrected Pc84/85 handling a bit.
-15. Sync the user database every 15 secs to see whether we can reduce the
+13.Despace spot texts properly again for deduping purposes.
+14.Corrected Pc84/85 handling a bit.
+15.Sync the user database every 15 secs to see whether we can reduce the
 corruptions and duplicates.
 25Jul00=======================================================================
 1. ignore \n in ax25 mode for C client.
@@ -5525,10 +5526,10 @@ an issue for any AK1A clusters you are connected to.
 7. rewrote send so that an SB doesn't send a buckshee bull to NOPRIVATE!
 8. Changed default colouration on console so that all spots >= 50Mhz are red
 9. Fixed init command so that PC21s are sent down non-initted channels
-10. Allow forwarding of unknown private mail. This means that you can set up
+10.Allow forwarding of unknown private mail. This means that you can set up
 forwarding of 'foreign' mail across to and by gateways using the same
 mechanism as bulletins (/spider/msg/forward.pl).
-11. Allow line wrapping on the console (G0RDI, G0VGS et al).
+11.Allow line wrapping on the console (G0RDI, G0VGS et al).
 18Oct99=======================================================================
 1. changed help command so that it works correctly with multiple title lines.
 2. added to address to the list of things a message checks to see whether it
@@ -5789,11 +5790,11 @@ the call is connected to the node.
 of merely generating the message)[who wrote this rubbish?].
 9. Hooked $SIG{__WARN__} and $SIG{__DIE__} so we store these nasty error
 messages.
-10. Print the no of users on restricted protocol links if we have had PC50
-11. Had a go at making the sh/cl stats more accurate.
-12. PC11 was trying to call Local::spot1 instead of Local::spot, no warning
+10.Print the no of users on restricted protocol links if we have had PC50
+11.Had a go at making the sh/cl stats more accurate.
+12.PC11 was trying to call Local::spot1 instead of Local::spot, no warning
 previously.
-13. Added a simple lockfile to prevent more than one cluster running at a time
+13.Added a simple lockfile to prevent more than one cluster running at a time
 17Jan99========================================================================
 1. fixed some permission problems on DXLog.
 2. There is a circumstance in DXMsg which caused the cluster to stop on an
