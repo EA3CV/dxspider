@@ -50,14 +50,17 @@ if ($error) {
     # volatile "(eval N)" identifiers. Never expose them in operator logs.
     my $reason = 'read_error';
     my $detail = 'unable to read source';
-    if ($error =~ /(?:syntax error|compilation errors|invalid \S+|invalid list name|invalid entry|does not return|not a hash|bad format)/i) {
+    if ($error =~ /HTML\/XML document rejected/) {
+        $reason = 'invalid_format';
+        $detail = 'HTML or XML document rejected';
+    } elsif ($error =~ /(?:syntax error|compilation errors|invalid \S+|invalid list name|invalid entry|does not return|not a hash|bad format)/i) {
         $reason = 'invalid_format';
         $detail = 'invalid native DXHash data';
     } elsif ($error =~ /local_data not initialized/) {
         $reason = 'configuration_error';
         $detail = 'local_data not initialized';
     }
-    my $message = "load/$name: ERROR file=$reading_path reason=$reason action=reload_aborted memory=unchanged";
+    my $message = "load/$name: ERROR file=$reading_path reason=$reason action=reload_aborted memory=unchanged detail='$detail'";
     DXDebug::dbg($message);
     return (1, "Operation failed");
 }

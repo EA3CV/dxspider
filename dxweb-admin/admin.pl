@@ -441,6 +441,239 @@ my ( $history_bytes, $fanout_bytes, $fanout_scheduled ) = ( 0, 0, 0 );
 my %counters = map { $_ => 0 }
   qw(human rbn ann wwv wcy wx total reconnects input_overflow transport_output_overflow transport_write_errors fanout_dropped ws_sent ws_dropped ws_slow_disconnects auth_ok auth_failed commands);
 my $last_feed_at;
+
+# BEGIN counters_reset: global "Reset live counters" (sysop only, two steps, one-use token). It zeroes the 18 live %counters of
+# this process and, for the supervisor pages, records a display baseline of the cumulative counters the node reports, so every
+# page counts from the reset. Nothing is deleted or changed in the node, DXHealth, web_feed_*, queues, DXWebHistory or the
+# burst snapshots; history receives the raw snapshots as always.
+our $COUNTERS_CLOCK = sub { time };
+use constant { COUNTERS_TOKEN_TTL => 30, COUNTERS_RESET_MIN_INTERVAL => 10, COUNTERS_CAPTURE_TIMEOUT => 15 };
+my @COUNTER_NAMES = sort keys %counters;
+my $COUNTERS_BOOT_ID = join( '-', time(), $$, int( rand(0x7fffffff) ) );
+my ( $COUNTERS_GENERATION, $COUNTERS_RESET_AT, $COUNTERS_RESET_BY, $COUNTERS_RESET_LAST ) = ( 0, undef, undef, 0 );
+my ( $COUNTERS_RESET_BUSY, $COUNTERS_RESET_SEQ ) = ( 0, 0 );
+my %COUNTERS_RESET_TOKENS;
+my %LIVE_KINDS = map { $_ => 1 } qw(traffic connections web self_health);
+my %LIVE_BASELINE;
+my @LIVE_SCOPE = (
+    'Traffic: transport, spot, PC protocol, PC92, protocol-input and operator counters',
+    'Nodes and Peers: per-neighbour PC traffic and connection counters',
+    'Connections and Users: connect, disconnect, too-many, error, byte and line counters, and the connection totals',
+    'Diagnostics: supervisor request and error counters, protocol rejects and operator events',
+    'Web: feed accepted and dropped per channel (display only)',
+    'RBN: its per-minute, 10-minute and hourly values are rolling windows recalculated by the node; they have no cumulative counter to reset',
+    'DXWeb Admin: its 18 internal live counters (listed above) are set to zero',
+);
+
+sub counters_token() {
+    open my $fh, '<:raw', '/dev/urandom' or return undef;
+    my $n = read $fh, my $buf, 16;
+    close $fh;
+    return undef unless defined $n && $n == 16;
+    return unpack( 'H*', $buf );
+}
+
+# Constant-time comparison of two strings of the same length.
+sub counters_eq( $x, $y ) {
+    return 0 unless defined $x && defined $y && !ref($x) && !ref($y) && length($x) == length($y);
+    my $d = 0;
+    $d |= ord( substr( $x, $_, 1 ) ) ^ ord( substr( $y, $_, 1 ) ) for 0 .. length($x) - 1;
+    return $d == 0 ? 1 : 0;
+}
+
+# ---- display baseline of the cumulative counters reported by the node -------------------------------------------------
+sub live_is_num($v) { return defined $v && !ref($v) && $v =~ /\A-?[0-9]+(?:\.[0-9]+)?\z/ ? 1 : 0 }
+
+sub live_skip_key($k) {
+    return 1 if $k =~ /\A(?:schema_version|supervisor_version|boot_id|collected_at|generation_ms|capabilities|telemetry_caps|origin_scope|id)\z/;
+    return 1 if $k =~ /(?:_percent|_at|_ms|_seconds)\z/;
+    return 0;
+}
+
+# Numeric leaves of a tree of hashes; each entry is [ path, reference to the scalar ].
+sub live_walk( $node, $path, $out ) {
+    return unless ref $node eq 'HASH';
+    for my $k ( sort keys %$node ) {
+        next if live_skip_key($k);
+        my $v = $node->{$k};
+        if ( ref $v eq 'HASH' )          { live_walk( $v, "$path/$k", $out ) }
+        elsif ( live_is_num($v) )        { push @$out, [ "$path/$k", \$node->{$k} ] }
+    }
+}
+
+sub live_rows( $rows, $fields, $tag, $out ) {
+    return unless ref $rows eq 'ARRAY';
+    for my $r (@$rows) {
+        next unless ref $r eq 'HASH' && defined $r->{call} && !ref $r->{call};
+        for my $f (@$fields) { push @$out, [ "$tag/$r->{call}/$f", \$r->{$f} ] if live_is_num( $r->{$f} ) }
+    }
+}
+
+sub live_paths( $kind, $res ) {
+    my @o;
+    return \@o unless ref $res eq 'HASH';
+    if ( $kind eq 'traffic' ) { live_walk( $res, '', \@o ) }
+    elsif ( $kind eq 'self_health' ) {
+        my $h = $res->{health};
+        if ( ref $h eq 'HASH' ) { for my $f (qw(requests errors)) { push @o, [ "/health/$f", \$h->{$f} ] if live_is_num( $h->{$f} ) } }
+    }
+    elsif ( $kind eq 'connections' ) {
+        live_rows( $res->{connections}, [qw(connect_count disconnect_count too_many_count errors bytes_in bytes_out lines_in lines_out)], 'row', \@o );
+        for my $g (qw(connection_totals incoming_login)) {
+            my $h = $res->{$g};
+            next unless ref $h eq 'HASH';
+            for my $f ( sort keys %$h ) { push @o, [ "/$g/$f", \$h->{$f} ] if live_is_num( $h->{$f} ) && !live_skip_key($f) }
+        }
+    }
+    elsif ( $kind eq 'web' ) { live_rows( $res->{channels}, [qw(feed_accepted feed_dropped)], 'chan', \@o ) }
+    return \@o;
+}
+
+sub live_capture( $kind, $res ) {
+    my %v;
+    $v{ $_->[0] } = 0 + ${ $_->[1] } for @{ live_paths( $kind, $res ) };
+    return { boot_id => ref $res eq 'HASH' ? $res->{boot_id} : undef, vals => \%v };
+}
+
+# Applied only to what is sent to the browsers; history keeps receiving the raw snapshots.
+sub live_counters_apply( $kind, $res ) {
+    my $b = $LIVE_BASELINE{$kind} or return $res;
+    return $res unless ref $res eq 'HASH';
+    if ( defined $b->{boot_id} && defined $res->{boot_id} && $b->{boot_id} ne $res->{boot_id} ) {
+        delete $LIVE_BASELINE{$kind};    # the node restarted: its counters already start from zero
+        return $res;
+    }
+    for my $e ( @{ live_paths( $kind, $res ) } ) {
+        my ( $p, $ref ) = @$e;
+        my $base = $b->{vals}{$p};
+        next unless defined $base;
+        if ( $$ref >= $base ) { $$ref = $$ref - $base }
+        else                  { delete $b->{vals}{$p} }    # that counter restarted (for example a new connection)
+    }
+    $res->{live_reset} = { generation => 0 + $COUNTERS_GENERATION, reset_at => $COUNTERS_RESET_AT, reset_by => $COUNTERS_RESET_BY };
+    return $res;
+}
+
+# Fresh snapshots of the kinds in scope, requested from the node like any page request.
+sub live_baseline_capture( $id, $done ) {
+    my $cl    = $clients{$id};
+    my @kinds = sort keys %LIVE_KINDS;
+    my ( %cap, @missing );
+    my $left = scalar @kinds;
+    my $one  = sub ( $k, $res ) {
+        if ($res) { $cap{$k} = live_capture( $k, $res ) } else { push @missing, $k }
+        $done->( \%cap, \@missing ) unless --$left;
+    };
+    for my $k (@kinds) {
+        my $rid = dxs_request( $id, 'live_baseline', { type => 'supervisor', call => $cl->{call}, what => $k },
+            sub ($msg) { $one->( $k, ( ( $msg->{status} // '' ) eq 'ok' && ref $msg->{result} eq 'HASH' ) ? $msg->{result} : undef ) } );
+        $one->( $k, undef ) unless defined $rid;
+    }
+}
+
+# One journal line per attempt; it never contains the token.
+sub counters_audit( $event, $result, $id, %x ) {
+    my $cl = $clients{$id} || {};
+    my %r = (
+        event => $event, result => $result,
+        user  => $cl->{call} // '', priv => 0 + ( $cl->{priv} // 0 ),
+        client => $id, ip => $cl->{ip} // '',
+        boot_id => $COUNTERS_BOOT_ID, generation => 0 + $COUNTERS_GENERATION,
+        %x
+    );
+    delete $r{token};
+    my $level = $result =~ /\A(?:ok|prepared)\z/ ? 'info' : 'warn';
+    app->log->$level( 'counters_reset ' . encode_json( \%r ) );
+}
+
+sub counters_reset_request( $id, $t, $m ) {
+    my $cl = $clients{$id} or return;
+    $m = {} unless ref $m eq 'HASH';
+    my $now   = $COUNTERS_CLOCK->();
+    my $reply = sub (%f) { ws_send_guarded( $id, encode_json( { type => $t . '_result', %f } ) ) };
+    my $fail  = sub ( $result, $error ) {
+        counters_audit( $t, $result, $id, error => $error );
+        $reply->( status => 'error', error => $error );
+    };
+    for my $k ( keys %COUNTERS_RESET_TOKENS ) {
+        next if $k eq $id;
+        delete $COUNTERS_RESET_TOKENS{$k}
+          if !$clients{$k} || $COUNTERS_RESET_TOKENS{$k}{expires} <= $now;
+    }
+    if ( $t eq 'counters_reset_prepare' ) {
+        my $token = counters_token();
+        return $fail->( 'token_unavailable', 'token_unavailable' ) unless defined $token;
+        $COUNTERS_RESET_TOKENS{$id} = {
+            token => $token, generation => $COUNTERS_GENERATION,
+            client_generation => $cl->{generation} // '',
+            expires => $now + COUNTERS_TOKEN_TTL
+        };
+        counters_audit( $t, 'prepared', $id, ttl => COUNTERS_TOKEN_TTL );
+        return $reply->(
+            status => 'ok', token => $token, ttl => COUNTERS_TOKEN_TTL, confirm_word => 'RESET',
+            boot_id => $COUNTERS_BOOT_ID, generation => 0 + $COUNTERS_GENERATION,
+            names => [@COUNTER_NAMES], counters => {%counters}, scope => [@LIVE_SCOPE]
+        );
+    }
+    return $fail->( 'busy', 'reset_in_progress' ) if $COUNTERS_RESET_BUSY;
+    my $tk = delete $COUNTERS_RESET_TOKENS{$id};    # one use: consumed by any attempt
+    return $fail->( 'bad_token', 'token_invalid' )
+      unless $tk && defined $m->{token} && !ref $m->{token};
+    return $fail->( 'expired', 'token_expired' ) if $tk->{expires} <= $now;
+    return $fail->( 'bad_token', 'token_invalid' )
+      unless counters_eq( $tk->{token}, $m->{token} )
+      && $tk->{client_generation} eq ( $cl->{generation} // '' );
+    return $fail->( 'generation_changed', 'generation_changed' )
+      unless $tk->{generation} == $COUNTERS_GENERATION
+      && defined $m->{generation} && !ref $m->{generation}
+      && $m->{generation} =~ /\A[0-9]+\z/ && $m->{generation} == $COUNTERS_GENERATION;
+    return $fail->( 'no_confirm', 'confirm_required' )
+      unless defined $m->{confirm} && !ref $m->{confirm} && $m->{confirm} eq 'RESET';
+    return $fail->( 'rate_limited', 'rate_limited' )
+      if $COUNTERS_RESET_LAST && $now - $COUNTERS_RESET_LAST < COUNTERS_RESET_MIN_INTERVAL;
+
+    my $seq = $COUNTERS_RESET_BUSY = ++$COUNTERS_RESET_SEQ;
+    my $commit = sub ( $cap, $missing ) {
+        return unless $COUNTERS_RESET_BUSY == $seq;    # already finished or timed out
+        $COUNTERS_RESET_BUSY = 0;
+        my $cur = $clients{$id};
+        unless ( $cur && $cur == $cl && ( $cur->{generation} // '' ) eq $tk->{client_generation} ) {
+            counters_audit( $t, 'client_gone', $id, error => 'client_gone' );
+            return;
+        }
+        # Single synchronous step on the event loop: no other handler can see a half-reset state.
+        my %prev   = %counters;
+        my $before = $COUNTERS_GENERATION;
+        @counters{@COUNTER_NAMES} = (0) x @COUNTER_NAMES;
+        %LIVE_BASELINE = %$cap;
+        my $when = $COUNTERS_CLOCK->();
+        $COUNTERS_GENERATION++;
+        ( $COUNTERS_RESET_AT, $COUNTERS_RESET_BY, $COUNTERS_RESET_LAST ) = ( $when, $cl->{call} // '', $when );
+        my %paths = map { $_ => scalar keys %{ $cap->{$_}{vals} } } keys %$cap;
+        counters_audit( $t, 'ok', $id, generation_before => $before, generation_after => 0 + $COUNTERS_GENERATION,
+            previous => \%prev, reset => [@COUNTER_NAMES], baseline_paths => \%paths, baseline_missing => [ sort @$missing ] );
+        $reply->(
+            status => 'ok', boot_id => $COUNTERS_BOOT_ID, generation => 0 + $COUNTERS_GENERATION,
+            reset_at => $COUNTERS_RESET_AT, reset_by => $COUNTERS_RESET_BY,
+            previous => \%prev, reset => [@COUNTER_NAMES], baseline_kinds => [ sort keys %$cap ], baseline_missing => [ sort @$missing ]
+        );
+        for my $cid ( keys %clients ) {
+            ws_send_guarded( $cid, encode_json( client_status($cid) ) ) if $clients{$cid}{authenticated};
+        }
+    };
+    eval {
+        Mojo::IOLoop->timer(
+            COUNTERS_CAPTURE_TIMEOUT() => sub {
+                return unless $COUNTERS_RESET_BUSY == $seq;
+                $COUNTERS_RESET_BUSY = 0;
+                $fail->( 'capture_timeout', 'capture_timeout' );
+            }
+        );
+    };
+    live_baseline_capture( $id, $commit );
+    return;
+}
+# END counters_reset
 my $persistence_logger = sub {
     my ( $level, $message ) = @_;
     $level = 'debug' unless $level =~ /\A(?:debug|info|warn|error)\z/;
@@ -475,6 +708,10 @@ sub public_status() {
         dxs_host              => $DXS_HOST,
         dxs_port              => 0 + $DXS_PORT,
         counters              => {%counters},
+        boot_id               => $COUNTERS_BOOT_ID,
+        counters_generation   => 0 + $COUNTERS_GENERATION,
+        counters_reset_at     => $COUNTERS_RESET_AT,
+        counters_reset_by     => $COUNTERS_RESET_BY,
         last_feed_at          => $last_feed_at,
         websocket_clients     => scalar( keys %clients ),
         history_items         => scalar(@history),
@@ -606,6 +843,7 @@ sub release_client( $id, $reason = 'browser_disconnect', $code = undef ) {
     log_window_stop_all($id);
     terminal_stop($id, 1);
     $admission->disconnect( $cl->{ip} );
+    delete $COUNTERS_RESET_TOKENS{$id};
     for my $rid ( keys %pending ) {
         my $entry=$pending{$rid} or next;
         if ( defined($entry->{client}) && $entry->{client} == $id ) {
@@ -1311,6 +1549,12 @@ sub handle_response($msg) {
       )
     {
         my $result = $msg->{result};
+        if (   ref($result) eq 'HASH'
+            && ( $msg->{status} // '' ) eq 'ok'
+            && $p->{action} =~ /\Asupervisor_(traffic|connections|web|self_health)\z/ )
+        {
+            $result = live_counters_apply( $1, $result );
+        }
         if ( $p->{action} eq 'supervisor_web' && ref($result) eq 'HASH' ) {
             $result =
               { %$result, browser_clients => browser_client_snapshot() };
@@ -1629,7 +1873,7 @@ sub send_overview_snapshot($id) {
                 return unless $valid->();
                 return $reply->(undef, $msg->{error} || 'traffic_snapshot_failed')
                     unless ($msg->{status} // '') eq 'ok' && ref($msg->{result}) eq 'HASH';
-                $snap{traffic} = $msg->{result}; $at{traffic} = time;
+                $snap{traffic} = live_counters_apply( 'traffic', $msg->{result} ); $at{traffic} = time;
                 $finish->();
             });
         $reply->(undef, 'request_unavailable') unless defined $rid;
@@ -1754,7 +1998,7 @@ sub _refresh_disk_usage {
 }
 
 sub local_system_snapshot {
-    my %r = ( collected_at => time, admin_pid => 0 + $$ );
+    my %r = ( collected_at => time, admin_pid => 0 + $$, counters_generation => 0 + $COUNTERS_GENERATION );
     if ( open my $fh, '<', '/proc/uptime' ) {
         my $line = <$fh> // '';
         $r{host_uptime_seconds} = 0 + $1 if $line =~ /^([0-9.]+)/;
@@ -2953,6 +3197,8 @@ sub terminal_start( $id, $m ) {
             my $buf = '';
             my $n   = sysread( $pty, $buf, 8192 );
             if ( defined($n) && $n > 0 ) {
+                # "connected" means that the SSH process produced its first output; it does not mean that the user has been authenticated.
+                terminal_event( $id, 'connected', 'SSH output received' ) unless $session->{connected}++;
                 ws_send_guarded(
                     $id,
                     encode_json(
@@ -3331,6 +3577,7 @@ websocket '/ws' => sub($c) {
             my $owner_generation=$owner->{generation};
             my $required_priv = 9;
             if ( ( $clients{$id}{priv} // 0 ) < $required_priv ) {
+                counters_audit( $t, 'denied_priv', $id ) if $t =~ /\Acounters_reset(?:_prepare)?\z/;
                 ws_send_guarded(
                     $id,
                     encode_json(
@@ -3341,6 +3588,10 @@ websocket '/ws' => sub($c) {
                         }
                     )
                 );
+                return;
+            }
+            if ( $t eq 'counters_reset_prepare' || $t eq 'counters_reset' ) {
+                counters_reset_request( $id, $t, $m );
                 return;
             }
             if ( $t eq 'software_versions' || $t eq 'update_status' ) {

@@ -8,6 +8,10 @@
 
 my ($self, $line) = @_;
 my @list = map { uc } split /\s+/, $line;           # list of callsigns of nodes
+# an argument is a regular expression: refuse an invalid one instead of dying in the match below
+for my $re (@list) {
+	return (1, $self->msg('e2', "invalid regular expression: $re")) unless eval { qr/$re/; 1 };
+}
 my @out;
 my @users = sort {$a->call cmp $b->call} values %Route::User::list;
 

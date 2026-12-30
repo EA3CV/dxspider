@@ -33,6 +33,9 @@ sub handle
 {
 	my ($self, $line) = @_;
 
+	# Generates files and may run mrtg: sysop only. The node itself (crontab) is always allowed.
+	return (1, $self->msg('e5')) unless $self->priv >= 9 || $self == $main::me;
+
 #	$DB::single = 1;
 	
 	# create the arg list

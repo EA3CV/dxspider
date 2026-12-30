@@ -1,3 +1,133 @@
+29Dec26======================================================================
+1. DXWeb Admin: the terminal now reports the "connected" status. Until
+   now the status went from "starting" straight to "disconnected" and never
+   said that the session was up. It is sent once, when the SSH process
+   produces its first output; it means that the session has output, not that
+   the user has been authenticated. The SSH options and the way the terminal
+   is read are unchanged. Updated DXWeb Admin to 2.0.36.
+2. DXWeb installer v0.58: new option --perl PATH, the Perl interpreter used
+   by the services (default /usr/bin/perl, as before). It must be an
+   absolute path without .. and an executable file; it is used in the
+   ExecStart line of the services and in the module and syntax checks, so a
+   system with Perl somewhere else can be installed. Updated DXWeb to
+   4.0.19 (version and cache parameters only; DXWeb itself is unchanged).
+3. cluster.pl: the first line of a web (A#WEB) login is rewritten to the
+   callsign assigned to the session as the protocol describes, for example
+   A#WEB|dxweb enhanced becomes A#WEB-5|dxweb enhanced. The pattern was
+   missing the backslash before the |, so the line became A#WEB-5||dxweb
+   enhanced, with an empty field and a text that began with |. That line is
+   only written to the connection log of the session; nothing else uses it.
+4. Scripts (Script.pm): a script that has already produced output stops
+   after a line whose command is exactly pr, pri, priv or prv (case
+   insensitive, alone or followed by arguments). Before, it also stopped
+   after any command that merely began with those letters, such as print,
+   prefix, pro or private. Scripts that do not use priv are not affected.
+5. stat/userconfig: each argument is a regular expression, as before. An
+   invalid one, for example an unbalanced parenthesis, is now refused with
+   the message "invalid regular expression: ARGUMENT" and nothing is listed;
+   before, the command raised an error while matching. Valid expressions
+   and the output are unchanged.
+6. Console client (src/client.c): the questions the node sends in an I frame
+   are now shown to the user, like the D frames, for example "Another
+   session for CALL is already connected. Disconnect the existing session
+   and continue? (Y/N):". Before, the client ignored the frame and the
+   question never appeared, although the node was waiting for the answer.
+   The client has to be rebuilt (make) to get the change; nothing else in it
+   is modified.
+7. set/privilege: the answer now says whether the new privilege has been
+   stored. Before, the privilege of the running session was changed first and
+   the result of saving the user record was not checked. Now a lowering is
+   applied to the session at once and is never undone, and a raise is applied
+   to the session only after the record has been saved. If the record cannot
+   be saved, the command answers "Set Privilege: cannot save the record" and
+   says that the privilege was not
+   changed (raise) or that it was lowered in memory only and the stored one is
+   unchanged (lowering); the case is also written to the command log. An
+   administrative DXWeb Admin session is still disconnected when its
+   privilege falls below 9, saved or not.
+8. PC41 (user information, types 1 to 5): a PC41 for a station that is local
+   to this node, that is, one whose home node is this node, which is
+   registered here, which has a privilege above 0 or whose record is of sort
+   A, C, R, S, X or L, no longer changes its record; the frame is neither
+   applied nor passed on. The duplicate check now includes the value: an
+   exact repeat (callsign, type and value) is ignored for 18 hours, as
+   before, but a new value for the same callsign and type is accepted at
+   most once every 30 minutes; before, any second PC41 of that callsign and
+   type within 18 hours was ignored whatever its value, so a correction was
+   lost. Different values cannot be pushed through faster than that. A frame
+   ignored because the station is local no longer starts the 18-hour period.
+   Types other than 1 to 5 are still passed on without touching any user
+   record, with the duplicate check on callsign and type only. If the user
+   record cannot be created the frame is ignored and the error is logged.
+9. cluster.pl: allowmultiple, min_reconnection_rate, max_ssid, allowdxby,
+   maxconnect_user, maxconnect_node, idle_interval and log_flush_interval
+   keep a value set before cluster.pl runs (for example in the local
+   configuration). Before, cluster.pl overwrote all of them with its
+   defaults, so a value set earlier had no effect. The defaults are the same
+   as before when nothing sets them (0, 300, 15, 0, 12, 0, 0.5 and 2).
+10. PC92 K: a K never reclassifies, locks out or changes the privilege of an
+   existing ordinary user record (sort U or W) that has the callsign of the
+   announcing node. The route data is still kept; the user record is only
+   changed on a copy that is not saved. K packets for nodes, for new records
+   or for any other kind of record are handled as before.
+11. User database at node start: the node refuses to start, with an error
+   that names the file, instead of creating a new empty user database. With
+   SQLite this happens when the database file does not exist, or exists
+   without a users table, and there is nothing to restore or import (the
+   user_json directory and users.v3j are tried first, as before). With
+   DB_File it happens when the user file does not exist. create_sysop.pl and
+   the other tools, which open the database in another mode, still create it
+   when it is new, and an existing users.v3j is still imported.
+12. MRTG: writing the MRTG configuration and data files now requires sysop
+   privilege (9) or execution by the local node. Lower-privileged users and
+   remote commands are rejected.
+13. load/badnode, load/baddx, load/badspotter and load/badip: a manual load
+   now keeps the table in use, and does not rewrite the file, when the file
+   is not a complete and valid list. Before, an empty file, a file with
+   garbage or a truncated one replaced the table and was rewritten; only an
+   HTML or XML error page was refused. Now a file whose list is not closed,
+   or that has invalid records, is refused with an error in the log that
+   says why (for example "HTML or XML document rejected" or "invalid list
+   format") and the previous table stays. For badip.global, a completely
+   empty file is still accepted as a deliberate emptying, and a last line
+   without a final newline is accepted if it is complete and valid. Loading
+   at node start is unchanged.
+14. DXWeb Admin: the Users and Connections lists have a new Type column, and
+   the neighbour detail a Connection field, that show how each session is
+   really connected: SSH, Telnet, AX.25, Local, Web or RBN. The value is taken
+   from the session itself (the transport of the connection and the kind of
+   channel), never from the address, and it is empty when it cannot be told,
+   for example for a station that is offline. Local is the internal console
+   of the node. The existing columns are unchanged. Updated DXWeb Admin to
+   2.0.37.
+15. DXWeb Admin: new "Reset live counters" button on every page that shows
+   counters (Overview, Peers, Connections, Users, Traffic, Nodes, RBN, Web
+   and Diagnostics). It sets the live counters to zero from that moment on:
+   the 18 counters kept in memory by DXWeb Admin and, as shown on the pages,
+   the cumulative counters reported by the node (traffic, protocol, PC92,
+   connection, user and diagnostic counters). Nothing is deleted or changed
+   in the node: the history database, graphs, burst snapshots, DXHealth, the
+   web feed counters and the queues are untouched, and the history still
+   receives the raw values. RBN values are rolling windows recalculated by
+   the node and are not affected. Only a sysop (privilege 9) can use it. It
+   opens a dialog that explains what is reset and asks for the word RESET in
+   a labelled field; behind it the server uses a one-use token valid for 30
+   seconds and allows one reset every 10 seconds. Every attempt is written
+   to the DXWeb Admin journal with the user, address, result and previous
+   values, never the token. The status carries boot_id, counters_generation,
+   counters_reset_at and counters_reset_by, and the pages show who reset the
+   counters and when. Updated DXWeb Admin to 2.0.39.
+16. DXWeb installer v0.60: after restarting the services, the health check
+   now waits up to 60 seconds, retrying every second, for each service to
+   answer with the expected version. A service that is active but not
+   listening yet (Admin can take a few seconds to start) no longer makes
+   the installation fail; if the time runs out, or a service stays in the
+   failed state, the installation fails and is recovered automatically, as
+   before. The port check made before changing anything now accepts a port
+   held by the service being updated, including its child processes (as
+   recorded in its systemd control group), and still refuses a port held
+   by any other process. Updated DXWeb to 4.0.21 (version and cache
+   parameters only; DXWeb itself is unchanged).
 28Dec26======================================================================
 1. DXWeb and DXWeb Admin: a percent sign in the text sent to or received from
    the node is no longer altered. The node escapes %, control characters and

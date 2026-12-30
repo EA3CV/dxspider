@@ -239,9 +239,9 @@ $reqreg = 0;					# 1 = registration required, 2 = deregister people
 $bumpexisting = 1 unless defined $bumpexisting;	# 1 = allow new connection to disconnect old, 0 - don't allow it
 $debug_show_passwords = 0 unless defined $debug_show_passwords;	# 1 = chan debug shows password input (local debug only, never rebroadcast)
 our $dxssh_manager;              # optional managed SSH listener
-our $allowmultiple = 0;				# This is used in conjunction with $bumpexisting, in a rather weird way.
-our $min_reconnection_rate = 5*60;		# minimum value of seconds between connections per user to allow co-existing users
-our $max_ssid = 15;					# highest ssid to be searched for a spare one on multiple connections
+our $allowmultiple = $main::allowmultiple // 0;				# This is used in conjunction with $bumpexisting, in a rather weird way.
+our $min_reconnection_rate = $main::min_reconnection_rate // 5*60;		# minimum value of seconds between connections per user to allow co-existing users
+our $max_ssid = $main::max_ssid // 15;					# highest ssid to be searched for a spare one on multiple connections
 
 # If $allowmultiple > 0 and the $reconnection_rate is some value of seconds
 # based on the average connection time calculated from the $user->conntimel entries / frequency is
@@ -249,14 +249,14 @@ our $max_ssid = 15;					# highest ssid to be searched for a spare one on multipl
 # to connect "at once". In which case we probe for a spare SSID for a user callsign to allow up to 
 # $allowmultiple connections per callsign. 
 
-$allowdxby = 0;					# 1 = allow "dx by <othercall>", 0 - don't allow it
-$maxconnect_user = 12;			# the maximum no of concurrent connections a base callsign can have on the cluster at a time
+$allowdxby = 0 unless defined $allowdxby;					# 1 = allow "dx by <othercall>", 0 - don't allow it
+$maxconnect_user = 12 unless defined $maxconnect_user;			# the maximum no of concurrent connections a base callsign can have on the cluster at a time
                                                     # NOTE: this IGNORES SSIDs which are stripped off. 
-$maxconnect_node = 0;			# Ditto but for nodes. In either case if a new incoming connection
+$maxconnect_node = 0 unless defined $maxconnect_node;			# Ditto but for nodes. In either case if a new incoming connection
 								# takes the no of references in the routing table above these numbers
 								# then the connection is refused. This only affects INCOMING connections.
-$idle_interval = 0.500;	        # the wait between invocations of the main idle loop processing.
-$log_flush_interval = 2;		# interval to wait between log flushes
+$idle_interval = 0.500 unless defined $idle_interval;	        # the wait between invocations of the main idle loop processing.
+$log_flush_interval = 2 unless defined $log_flush_interval;		# interval to wait between log flushes
 
 our $ending = 0;					# signal that we are ending;
 our $exit_status = 0;				# status that cease() exits with
@@ -407,7 +407,7 @@ sub new_channel
 		$dxchan = Web->new($call, $conn, $user);
 		$dxchan->enhanced(1);
 		$dxchan->ve7cc(1);
-		$msg =~ s/^A#WEB|/A$call|/;
+		$msg =~ s/^A#WEB\|/A$call|/;
 		$conn->send_now("C$call");
 	} else {
 		# "Normal" connections

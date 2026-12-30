@@ -768,6 +768,14 @@ sub _badlist_text {
     }
     return (\@tokens,join('',@keep),$removed);
 }
+# A complete native list is a closed envelope: bless( { ... }, 'DXHash' ) or { ... }. Empty, garbage and truncated
+# files do not have it. Read-only check used by manual loads.
+sub _badlist_envelope_ok {
+    my ($src) = @_;
+    my $b = $src; $b =~ s/\A\xEF\xBB\xBF//;
+    return $b =~ /\A\s*bless\s*\(\s*\{.*\}\s*,\s*['"]DXHash['"]\s*\)\s*;?\s*\z/s if $b =~ /\A\s*bless\s*\(/;
+    return $b =~ /\A\s*\{.*\}\s*;?\s*\z/s;
+}
 sub _badlist_source {
     my ($path,$type,$readonly,$strict_write,$info) = @_;
     die "not a regular source $path" unless -f $path;
@@ -793,6 +801,12 @@ sub _badlist_source {
         ($tokens,$out,$removed)=_badlist_text($src,$type,$dated ? \%stamps : undef);
         $obj=$dated ? \%stamps : ($type eq 'call' || $type eq 'word') ? {map { uc($_)=>($main::systime || time) } @$tokens} : $tokens;
         $kind=$type;
+    }
+    # Manual load (strict): never replace the active table, nor rewrite the file, with content that is not a complete
+    # and valid list. Startup and read-only callers do not pass strict_write and keep the historical recovery.
+    if ($strict_write) {
+        die "invalid list format (incomplete or missing envelope): $path\n" if $kind =~ /\Ahash/ && !_badlist_envelope_ok($src);
+        die "invalid list format ($removed invalid records): $path\n" if $removed;
     }
     if ($src ne $out && !$readonly && !-l $path) {
         my $ok=eval { _badlist_write($path,$src,$out,$removed,$kind); 1 };

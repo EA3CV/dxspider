@@ -36,6 +36,7 @@ my $engine_available;
 our $reload_parse_cache;
 # Set by _read() when a source cannot be used.
 our $source_failed;
+our $reload_strict = 0;	# manual load/badip: refuse partial or invalid sources and never rewrite them
 # True once a reload has put an index in place.
 my $have_index;
 
@@ -50,7 +51,14 @@ sub _read
     my $fn = _fn();
     $fn .= ".$suffix" if defined($suffix) && length($suffix);
     my $entries;
-    my $ok=eval { ($entries)=DXHash::_badlist_source($fn,'ip'); 1 };
+    my $ok=eval {
+        my (%info, $removed);
+        ($entries,undef,$removed)=DXHash::_badlist_source($fn,'ip',$reload_strict ? 1 : undef,0,\%info);
+        if ($reload_strict) {
+            die "invalid list format ($removed invalid records): $fn\n" if $removed;
+        }
+        1;
+    };
     unless ($ok) { DXHash::_badlist_log("DXCIDR source skipped $fn: $@"); $source_failed = 1; return (); }
     # Populate the existing cache for add() without evaluating file content.
     return @$entries;
@@ -547,6 +555,7 @@ sub _touch
 
 sub reload
 {
+	my ($strict) = @_;
 	return 0 unless $active;
 
 
@@ -565,6 +574,7 @@ sub reload
 	my @old = ($ipv4, $ipv6, $count4, $count6, [@blocked_intervals],
 			   {%fallback}, {%fallback_index}, {%vpn_index});
 	local $source_failed = 0;
+	local $reload_strict = $strict ? 1 : 0;
 
 	new();
 	while (my $fn = readdir $dir) {

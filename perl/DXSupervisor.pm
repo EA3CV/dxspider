@@ -70,6 +70,19 @@ sub _kind {
     return 'user' if eval { $c->is_user };
     return 'other';
 }
+# Real transport of a live session, taken from the connection object: ssh, telnet, ax25 or local; web and rbn come from
+# the channel kind. Undefined when it cannot be told (for example an offline row), never guessed from the address.
+sub _conn_type {
+    my ($c, $kind) = @_;
+    return 'web' if $kind eq 'web';
+    return 'rbn' if $kind eq 'rbn';
+    my $conn = $c ? $c->{conn} : undef;
+    return undef unless ref $conn;
+    return 'local' if eval { $conn->isa('IntMsg') };
+    my $s = lc($conn->{csort} // '');
+    return $s if $s =~ /\A(?:telnet|ssh|ax25|local)\z/;
+    return undef;
+}
 sub _base {
     return {
         schema_version => $SCHEMA_VERSION,
@@ -203,7 +216,7 @@ sub connections {
         my $owner = $logical ? $c->{web_owner} : undef;
         my $owned = $owner ? $owner->{web_users}{$call} : undef;
         push @rows, {
-            call => $call, kind => $logical ? 'web' : $kind, logical_web => $logical ? 1 : 0, web_channel => $owner ? $owner->{call} : undef, configured => $configured->{$call} ? 1 : 0, online => $c ? 1 : 0,
+            call => $call, kind => $logical ? 'web' : $kind, conn_type => $c ? _conn_type($c, $logical ? 'web' : $kind) : undef, logical_web => $logical ? 1 : 0, web_channel => $owner ? $owner->{call} : undef, configured => $configured->{$call} ? 1 : 0, online => $c ? 1 : 0,
             sort => $c ? ($c->{sort} || '') : ($local_dxu ? ($local_dxu->{sort} || '') : ''), state => $c ? ($c->{state} || '') : 'offline',
             connected_since => $c ? _num($c->{startt}) : 0,
             outbound => $c ? (defined $c->{outbound} ? _bool($c->{outbound}) : ($conn && defined $conn->{outgoing} ? _bool($conn->{outgoing}) : undef)) : (($h->{last_direction}//'') eq 'out' ? 1 : ($h->{last_direction}//'') eq 'in' ? 0 : undef),
@@ -275,7 +288,7 @@ sub connections {
         push @rows, {
             registered => $web_dxu ? _bool($web_dxu->{registered}) : undef,
             password_configured => $web_dxu ? ((eval { $web_dxu->passwd }) ? 1 : 0) : undef,
-            call => $e->{call}, kind => 'web', online => 0, logical_web => 1,
+            call => $e->{call}, kind => 'web', conn_type => 'web', online => 0, logical_web => 1,
             state => 'offline', outbound => undef, ip => $e->{ip} || '',
             connected_since => 0, cnum => undef, queue_depth => undef,
             errors => undef, bytes_in => undef, bytes_out => undef,

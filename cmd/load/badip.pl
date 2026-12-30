@@ -13,7 +13,7 @@ return (1, q{Please install Net::CIDR::Lite or libnet-cidr-lite-perl to use this
 my @out;
 
 my $count = 0;
-eval{ $count = DXCIDR::reload(); };
+eval{ $count = DXCIDR::reload(1); };
 return (1, "load/badip: $_ $@") if $@;
 return (1, "load/badip: reload failed; previous index retained") unless defined $count;
 

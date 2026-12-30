@@ -1,7 +1,7 @@
 DXWEB Y DXWEB ADMIN - INSTALACIÓN, ACTUALIZACIÓN Y RECUPERACIÓN
 ================================================================
 Manual operativo en español.
-Revisión: 22 de diciembre de 2026 (motor v0.57, menú v0.12; adenda proxy remoto).
+Revisión: 30 de diciembre de 2026 (motor v0.60, menú v0.12; espera del health check, comprobación de puertos).
 
 ÍNDICE
 ------
@@ -224,6 +224,13 @@ El plan no compila las aplicaciones, por lo que no detecta errores de
 sintaxis ni una versión de módulo demasiado antigua. Apply sí: ejecuta
 perl -c sobre cada aplicación como cuenta del servicio, con los valores
 Environment= de la unidad, y se detiene antes de modificar nada si falla.
+El intérprete de Perl de estas comprobaciones y de los servicios es
+/usr/bin/perl salvo que el motor se ejecute con --perl RUTA (motor v0.58;
+véase el apartado A). RUTA debe ser una ruta absoluta a un fichero
+ejecutable, sin «..»; si no, el motor se detiene antes de hacer nada. La
+opción afecta a la línea ExecStart de las unidades de servicio y a las
+comprobaciones del servicio (la de módulos del plan y el perl -c de
+apply). El menú no la solicita.
 En modo directo, el puerto seleccionado se configura en systemd; en
 Nginx es el público y los puertos internos 7480/7481 siguen en loopback.
 Al actualizar, conserve el modo de acceso existente. En modo directo,
@@ -251,6 +258,17 @@ El motor realiza primero una simulación. El menú solo aplica después
 de la confirmación explícita del SYSOP. Si falla el plan no ofrece
 Apply. La instalación puede crear o actualizar servicios, configurar
 Nginx si se seleccionó y reiniciar los servicios afectados.
+Tras reiniciar, el motor espera hasta 60 segundos, reintentando cada segundo,
+a que cada servicio responda en su URL de versión con la versión esperada
+(motor v0.59 y posteriores; un servicio activo que aún no escucha, como ocurre con Admin,
+ya no es un fallo). Solo si se agota el tiempo, o un servicio queda en estado
+failed, se declara el fallo de la instalación y actúa la recuperación
+automática, como antes.
+Antes de cambiar nada, el motor comprueba que los puertos TCP que va a usar
+están libres. Se acepta un puerto ocupado por el servicio que se está
+actualizando (el propio servicio o cualquiera de sus procesos hijos, según
+su grupo de control de systemd; motor v0.60); un puerto ocupado por
+cualquier otro proceso detiene la instalación antes de modificar nada.
 Los nuevos servicios seleccionados se arrancan y habilitan al terminar;
 no es necesario iniciarlos manualmente. Las actualizaciones conservan
 el estado intencionadamente parado o deshabilitado de los existentes.
@@ -1030,6 +1048,19 @@ certificados, identidades y transacciones deben adaptarse al nodo real.
 --components dxweb o --components admin seleccionan una sola aplicación;
 --components both selecciona ambas. La instalación no requiere copiar
 manualmente archivos .service.
+
+--perl RUTA (motor v0.58) fija el intérprete de Perl de los servicios. El
+valor predeterminado es /usr/bin/perl, como en versiones anteriores. RUTA
+debe ser una ruta absoluta a un fichero ejecutable y no puede contener
+«..». Se usa en la línea ExecStart de las unidades de servicio y en las
+comprobaciones del servicio (la de módulos del plan y el perl -c de apply),
+de modo que lo que se comprueba es lo que se ejecutará. Una unidad ya
+instalada se reescribe con el intérprete indicado (o el predeterminado) al
+aplicar la instalación. Ejemplo, con Perl en una ubicación no estándar:
+
+  perl dxweb/dxweb-manager.pl --action plan \
+    --root /spider --components both --mode direct \
+    --scheme http --user sysop --group spider --perl /usr/local/bin/perl
 
   perl dxweb/dxweb-manager.pl --action plan \
     --root /spider --components both --mode direct \

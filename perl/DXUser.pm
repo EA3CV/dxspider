@@ -201,6 +201,12 @@ sub init
 			_restore_from_user_json_if_missing($main::root, $main::userdsn)
 				if $mode != 3 && $db_missing;
 
+			# Fail closed at node start (mode 4): never start with a new, empty user database when there is nothing to restore or import. Installation
+			# (create_sysop.pl and the other tools use another mode) still creates it, and a legacy users.v3j is still imported below.
+			if ($mode == 4 && !-e $db_path && !-l $db_path && !-e "$main::root/local_data/users.v3j") {
+				die "DXUser: user database $db_path does not exist and there is nothing to restore or import (users.v3j, user_json); refusing to start with an empty user database. Restore it, or run create_sysop.pl to create a new one\n";
+			}
+
 
 			$dbh = DBI->connect($main::userdsn, $main::dbuser, $main::dbpass, {
 													 RaiseError     => 1,
@@ -211,6 +217,10 @@ sub init
 			my $table_exists = _table_exists();
 
 			unless ($table_exists) {
+				if ($mode == 4 && !-e "$main::root/local_data/users.v3j") {
+					eval { $dbh->disconnect }; undef $dbh;
+					die "DXUser: $db_path has no users table and there is nothing to import (users.v3j); refusing to start with an empty user database. Restore it from user_json (remove the empty file first), or run create_sysop.pl to create a new one\n";
+				}
 				print "[DXUser] Creating SQLite table and importing from users.v3j...\n";
 				_create_sqlite_users($mode);
 			}
@@ -242,6 +252,9 @@ sub init
 				return;
 			}
 		}
+		# Fail closed at node start (mode 4): do not create an empty user file in place of a missing one.
+		die "DXUser: user file $filename does not exist; refusing to start with an empty user file. Restore it, or run create_sysop.pl to create a new one\n"
+			if $mode == 4 && !-e $filename;
 		if (-e $filename || $mode) {
 			if ($mode) {
 				$dbm = tie (%u, 'DB_File', $filename, O_CREAT|O_RDWR, 0666, $DB_BTREE) or confess "can't open user file: $fn ($!) [rebuild it from user_json?]";

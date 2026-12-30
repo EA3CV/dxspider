@@ -77,7 +77,7 @@ sub run
 			# never leave the channel marked as running a script
 			$dxchan->inscript(0) if $self->{inscript};
 			die $error unless $ok;
-			last if @out && $l =~ /^pri?v?/i;
+			last if @out && $l =~ /^pri?v?(?:\s|$)/i;
 		}
 	}
 	if ($return_output) {

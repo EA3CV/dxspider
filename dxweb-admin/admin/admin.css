@@ -1896,3 +1896,14 @@ body.v2-shell #supervisionTabs .supervisionRefresh.refreshAwaiting{background:#d
 
 /* Peers: keep large diagrams readable and independently scrollable. */
 .neighViewport{min-width:0;height:600px;overflow:auto;border:1px solid var(--border,#34485f);border-radius:9px;background:#0c192a}.neighViewport .neighSvg{display:block;max-width:none;max-height:none;border:0;border-radius:0}.neighWorkspace{min-height:0}.neighDetail{max-height:600px;box-sizing:border-box}@media(max-width:800px){.neighViewport{height:460px}.neighDetail{max-height:330px}}
+
+/* Reset live counters (2.0.39) */
+.liveResetBar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:0 0 10px}
+.liveResetBtn{padding:6px 12px}
+.liveResetInfo{font-size:12px;opacity:.85}
+#liveResetDialog .liveResetCard{width:min(680px,calc(100vw - 32px));max-width:680px}
+#liveResetDialog h3{margin:12px 0 4px;font-size:14px}
+.liveResetList{max-height:150px;overflow:auto;margin:0 0 8px;padding:8px;border:1px solid #8ba4bd66;border-radius:6px;font:12px/1.4 ui-monospace,monospace;white-space:pre-wrap}
+#liveResetDialog label{display:block;margin:10px 0 4px;font-weight:600}
+#liveResetDialog input{width:100%;box-sizing:border-box;padding:6px 8px;font-size:15px;letter-spacing:.08em}
+.liveResetHelp{font-size:12px;margin:6px 0;opacity:.9}

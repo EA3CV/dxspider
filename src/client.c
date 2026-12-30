@@ -743,6 +743,7 @@ void process_node()
 					in->buffer_it = *p - '0';
 				break;
 			case 'D':
+			case 'I':	/* a question from the node (e.g. session takeover) is shown like ordinary text */
 				if (p) {
 					int l = mp->inp - (UC *) p;
 					send_text(in, p, l, 1);

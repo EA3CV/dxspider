@@ -1,7 +1,7 @@
 DXWEB AND DXWEB ADMIN - INSTALLATION, UPDATE AND RECOVERY
 ========================================================
 Operational manual in English.
-Revision: December 22, 2026 (installer v0.57, menu v0.12; remote proxy addendum).
+Revision: December 30, 2026 (installer v0.60, menu v0.12; health check wait, port check).
 
 
 CONTENTS
@@ -235,6 +235,13 @@ The plan does not compile the applications, so it cannot detect syntax
 errors or a module version that is too old. Apply does: it runs
 perl -c on each application as the service account, with the unit's
 Environment= values, and stops before modifying anything if it fails.
+The Perl interpreter used for these checks and for the services is
+/usr/bin/perl unless the engine is run with --perl PATH (installer v0.58;
+see section A). PATH must be an absolute path to an executable file,
+without ".."; otherwise the engine stops before doing anything. The option
+affects the ExecStart line of the service units and the service checks
+(the module check of the plan and the perl -c of apply). The menu does not
+ask for it.
 In direct mode, the selected port is configured in systemd; in Nginx
 mode, it is used as the public port and the internal ports 7480/7481
 remain on loopback.
@@ -267,6 +274,17 @@ only after explicit confirmation by the SYSOP.
 If the plan fails, Apply is not offered. Installation may create or
 update services, configure Nginx if selected and restart affected
 services.
+After restarting, the engine waits up to 60 seconds, retrying every second,
+for each service to answer its version URL with the expected version
+(installer v0.59 and later; a service that is active but not listening yet, as
+happens with Admin, is no longer a failure). Only if the time runs out, or a
+service stays in the failed state, is the installation declared failed and
+the automatic recovery runs, as before.
+Before changing anything, the engine checks that the TCP ports it will use
+are free. A port already held by the service that is being updated (the
+service itself or any of its child processes, as recorded in its systemd
+control group) is accepted (installer v0.60); a port held by any other
+process stops the installation before anything is modified.
 After a successful first installation, the selected new services are
 started and enabled; there is no need to start them manually.
 Updates preserve the intentionally stopped or disabled state of
@@ -1206,6 +1224,19 @@ Replace example hostnames, certificates, identities and transaction paths
 with actual values. --components dxweb or --components admin selects one
 application; --components both selects both. Do not copy service units
 manually as part of normal installation.
+
+--perl PATH (installer v0.58) sets the Perl interpreter of the services.
+The default is /usr/bin/perl, as in earlier versions. PATH must be an
+absolute path to an executable file and must not contain "..". It is used
+in the ExecStart line of the service units and in the service checks (the
+module check of the plan and the perl -c of apply), so that what is
+checked is what will run. An installed unit is rewritten with the
+interpreter given (or the default) when the installation is applied.
+Example, with Perl in a non-standard location:
+
+  perl dxweb/dxweb-manager.pl --action plan \
+    --root /spider --components both --mode direct \
+    --scheme http --user sysop --group spider --perl /usr/local/bin/perl
 
   perl dxweb/dxweb-manager.pl --action plan \
     --root /spider --components both --mode direct \

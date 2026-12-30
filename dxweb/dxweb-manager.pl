@@ -51,6 +51,45 @@ sub service_property {
     return $value;
 }
 
+# Processes of a service are those in its systemd control group (the main process and any child, such as the helpers Admin starts, which
+# also hold the listening socket they inherit). Anything outside that group is an external process.
+my $PROC_ROOT = '/proc';
+sub service_cgroup {
+    my ($svc) = @_;
+    my $cg = service_property($svc, 'ControlGroup') // '';
+    return undef unless $cg =~ m{\A/[A-Za-z0-9_.:@\\/-]+\z} && $cg !~ m{(?:\A|/)\.\.(?:/|\z)};
+    return undef unless $cg =~ m{/\Q$svc\E\z};
+    return $cg;
+}
+sub pid_cgroup_path {
+    my ($pid) = @_;
+    return undef unless $pid =~ /\A[1-9]\d*\z/;
+    open my $fh, '<', "$PROC_ROOT/$pid/cgroup" or return undef;
+    my $path;
+    while (my $l = <$fh>) { chomp $l; if ($l =~ m{\A(?:0::|\d+:name=systemd:)(/.*)\z}) { $path = $1; last } }
+    close $fh;
+    return $path;
+}
+sub pid_in_cgroup {
+    my ($pid, $cg) = @_;
+    my $p = pid_cgroup_path($pid);
+    return 0 unless defined $p;
+    return $p eq $cg || index($p, "$cg/") == 0 ? 1 : 0;
+}
+# True only if the service is active and every process holding this listening socket belongs to its control group.
+sub service_owns_listener {
+    my ($svc, $line) = @_;
+    return 0 unless (service_property($svc, 'ActiveState') // '') eq 'active';
+    my $main = service_property($svc, 'MainPID') // '';
+    return 0 unless $main =~ /\A[1-9]\d*\z/;
+    my $cg = service_cgroup($svc);
+    return 0 unless defined $cg;
+    my @pids = $line =~ /\bpid=(\d+)(?:,|\))/g;
+    return 0 unless @pids && pid_in_cgroup($main, $cg);
+    return 0 if grep { !pid_in_cgroup($_, $cg) } @pids;
+    return 1;
+}
+
 sub service_stopped_or_absent {
     my ($svc) = @_;
     my $load = service_property($svc, 'LoadState') // '';
@@ -179,12 +218,26 @@ sub release_version {
     return $v;
 }
 
+# A service can be active before it listens (Admin loads its modules and history first), so a refused connection is retried inside a
+# bounded window before the installation is declared failed. The recovery path uses the same probe. A unit that stays in the failed
+# state is not waited for.
+my $PROBE_WAIT = 60;
+my $PROBE_FAILED_MAX = 5;
 sub probe_service {
     my ($svc, $url, $kind, $expected, $peer_expected) = @_;
     my $reason = 'not attempted';
-    for (1 .. 8) {
+    my $deadline = time + $PROBE_WAIT;
+    my $failed = 0;
+    for my $try (1 .. $PROBE_WAIT + 10) {
+        last if $try > 1 && time > $deadline;
         sleep 1;
+        if ($try > 1 && $try % 10 == 1) {
+            (my $w = $reason) =~ s/[\r\n\x00-\x1f]/ /g;
+            print "HEALTH WAIT: $svc not ready yet ($w); retrying\n";
+        }
         my $state = service_property($svc, 'ActiveState') // 'unknown';
+        $failed = $state eq 'failed' ? $failed + 1 : 0;
+        last if $failed >= $PROBE_FAILED_MAX;
         if ($state ne 'active') { $reason = "service state=$state"; next; }
         my $pid = service_property($svc, 'MainPID') // '';
         unless ($pid =~ /\A[1-9]\d*\z/) { $reason = 'no MainPID'; next; }
@@ -622,6 +675,7 @@ sub access_addresses {
 
 my %o = (
     root       => '/spider',
+    perl       => '/usr/bin/perl',
     components => 'both',
     mode       => 'direct',
     scheme     => 'http',
@@ -632,6 +686,7 @@ GetOptions(
     'web-port=s'   => \$o{web_port},
     'admin-port=s' => \$o{admin_port},
     'root=s'       => \$o{root},
+    'perl=s'       => \$o{perl},
     'components=s' => \$o{components},
     'mode=s'       => \$o{mode},
     'scheme=s'     => \$o{scheme},
@@ -648,9 +703,10 @@ GetOptions(
 ) or die "Invalid options\n";
 if ( $o{help} ) {
     print <<'HELP';
-DXWeb Installer v0.57
+DXWeb Installer v0.60
   --action plan|install|rollback|status|defaults    Default: plan
   --root /spider                    Installation root
+  --perl /usr/bin/perl              Perl interpreter for the services (absolute path)
   --components dxweb|admin|both     Default: both
   --mode direct|nginx               Default: direct
   --scheme http|https               Default: http
@@ -960,6 +1016,9 @@ $o{mode}            =~ /^(direct|nginx)$/
   && $o{components} =~ /^(both|dxweb|admin)$/
   or die "Invalid mode/scheme/components\n";
 $o{action} =~ /^(plan|install|defaults)$/ or die "Invalid action\n";
+$o{perl} =~ m{^/[A-Za-z0-9_./+-]+$} && $o{perl} !~ m{(?:^|/)\.\.(?:/|$)}
+  or die "Unsafe --perl\n";
+-x $o{perl} && !-d $o{perl} or die "--perl is not an executable file: $o{perl}\n";
 my @components =
   $o{components} eq 'both' ? qw(dxweb admin) : ( $o{components} );
 my $nginx   = $o{mode} eq 'nginx';
@@ -1234,7 +1293,7 @@ for my $c (@components) {
     my $host_line = $isweb || $keeps_host ? "Environment=DXS_HOST=$dxs_host\n" : '';
     $unit{$c} =
 "${lead}[Unit]\nDescription=DXSpider $folder\nAfter=network.target\n$extra_unit\n[Service]\nType=simple\nUser=$username\nGroup=$groupname\nWorkingDirectory=$o{root}/$folder\n${host_line}Environment=DXS_PORT=$dxs_port\n$env"
-      . "ExecStart=/usr/bin/perl $o{root}/$folder/$command\nRestart=on-failure\nRestartSec=3\n$extra_service\n[Install]\nWantedBy=multi-user.target\n$extra_install";
+      . "ExecStart=$o{perl} $o{root}/$folder/$command\nRestart=on-failure\nRestartSec=3\n$extra_service\n[Install]\nWantedBy=multi-user.target\n$extra_install";
 }
 my $nginx_conf = '';
 if ($nginx) {
@@ -1369,17 +1428,20 @@ sub check_ports {
         my $c = $claimed{$port};
         next unless $selected{$c};
         my $svc = $c eq 'dxweb' ? 'dxweb.service' : 'dxweb-admin.service';
-        my $pid = service_property($svc, 'MainPID') // 0;
-        my $own = defined($prior_port{$c}) && $prior_port{$c} == $port && $pid =~ /\A[1-9]\d*\z/ && $line =~ /\bpid=$pid(?:,|\))/;
+        # The port the installed service already uses (its unit, or the default when the unit sets none).
+        my $established = defined($prior_port{$c}) ? $prior_port{$c} : (exists $prior_unit{$c} ? $default_port{$c} : undef);
+        my $own = defined($established) && $established == $port && service_owns_listener($svc, $line);
         my ($old_public) = ($prior_nginx{$c} // '') =~ /^listen (\d+)/m;
         my @pids = $line =~ /\bpid=(\d+)(?:,|\))/g;
-        $own = 0 if grep { $_ ne $pid } @pids;
         my $managed_link = '/etc/nginx/sites-enabled/dxweb-installer.conf';
         my $proxy_own = $nginx && defined($old_public) && $old_public == $port
             && $port == $public_port{$c} && @pids
             && -l $managed_link && (readlink($managed_link) // '') eq $proxy_path
             && !grep { $line !~ /"nginx",pid=\Q$_\E(?:,|\))/ } @pids;
-        die "TCP port $port already occupied; no configuration changed\n" unless $own || $proxy_own;
+        unless ($own || $proxy_own) {
+            for my $p (@pids) { warn "PORT HOLDER: port $port pid $p cgroup " . (pid_cgroup_path($p) // 'unknown') . "; $svc cgroup " . (service_cgroup($svc) // 'unknown') . "\n" }
+            die "TCP port $port already occupied; no configuration changed\n";
+        }
         # A direct-to-proxy migration may reuse the old public port. Release
         # that listener before nginx reload, after journaling its old state.
         $stop{$c} = 1 if $own && $nginx && $port == $public_port{$c};
@@ -1426,9 +1488,9 @@ sub preflight_application {
             "LOGNAME=$account", ($compile ? @env : grep { /^PERL5?LIB=/ } @env));
         if ($compile) {
             for my $script (@scripts) {
-                system(@as_service, '/usr/bin/perl', '-e',
+                system(@as_service, $o{perl}, '-e',
                     'chdir shift or die "WorkingDirectory: $!\n"; exec @ARGV or die "exec: $!\n";',
-                    "$src/$folder", '/usr/bin/perl', '-c', "$src/$folder/$script") == 0
+                    "$src/$folder", $o{perl}, '-c', "$src/$folder/$script") == 0
                   or die "Perl source syntax/dependencies failed as $account:$group: $script\n";
             }
         } else {
@@ -1439,7 +1501,7 @@ sub preflight_application {
                 system(@identity, '/usr/bin/test', '-r', $file) == 0
                     or die "Application file not readable by $account:$group: $file\n";
             }
-            my ($missing, $ok) = command_output(@as_service, '/usr/bin/perl', '-e',
+            my ($missing, $ok) = command_output(@as_service, $o{perl}, '-e',
                 'for my $m (@ARGV) { (my $f = "$m.pm") =~ s{::}{/}g; print "$m\n" unless grep { !ref && -r "$_/$f" } @INC }',
                 @$external);
             die "Cannot check Perl modules as $account:$group\n" unless $ok;

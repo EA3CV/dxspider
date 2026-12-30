@@ -1666,11 +1666,6 @@ sub handle_41
 	my $sort = $pc->[2];
 	my $val = $pc->[3];
 
-	my $l = "PC41^$call^$sort";
-	if (eph_dup($l, $eph_info_restime)) {
-		return;
-	}
-
 	# input filter if required
 	#			my $ref = Route::get($call) || Route->new($call);
 	#			return unless $self->in_filter_route($ref);
@@ -1693,13 +1688,38 @@ sub handle_41
 	# only types 1 to 5 carry data: any other is passed on, but must not
 	# create or change a user
 	unless ($sort =~ /^\s*0*[1-5]\s*$/) {
+		return if eph_dup("PC41^$call^$sort", $eph_info_restime);
 		DXChannel::broadcast_nodes($line, $self) unless $self->{isolate};
 		return;
 	}
 
 	# add this station to the user database, if required
 	my $user = DXUser::get_current($call);
+	# Fail closed: a PC41 never changes the record of a station that is local to this node (home node is this node, registered here, with
+	# any privilege, or a node); it is neither applied nor passed on.
+	if ($user && (($user->{homenode} // '') eq $main::mycall || $user->{registered} || ($user->{priv} // 0) > 0 || ($user->{sort} // '') =~ /^[ACRSXL]$/)) {
+		dbg("DXPROT: PC41 for local/protected user $call via $origin, ignored") if isdbg('chanerr') || isdbg('routelow');
+		return;
+	}
+	# Duplicate control. An exact repeat (call, type and value) is ignored for 18 h, as before, and every repeat renews the period. A NEW value for the same call and type
+	# is accepted at most once every 30 minutes: a correction is not ignored for 18 h, but a neighbour cannot make this node process and pass on an unlimited number of
+	# different values. A value that is held back leaves nothing behind in %eph.
+	my $l = "PC41^$call^$sort^$val";
+	if (eph_dup($l, $eph_info_restime)) {
+		return;
+	}
+	my $gate = "PC41N^$call^$sort";
+	if (exists $eph{$gate}) {
+		delete $eph{$l};
+		return;
+	}
+	$eph{$gate} = $main::systime + 30*60;
+
 	$user = DXUser->new($call) unless $user;
+	unless ($user) {
+		LogDbg('err', "DXPROT: PC41 for $call ignored, the user record cannot be created");
+		return;
+	}
 
 	if ($sort == 1) {
 		if (($val =~ /spotter/i || $val =~ /self/i) && $user->name && $user->name ne $val) {
@@ -3806,6 +3826,13 @@ sub _pc92_handle_92_original
 			my $oldversion = $parent->version || 0;
 			my $user = check_add_user($parent->call, 'S');
 			my $oldsort = $user->sort // '';
+			# Fail closed: a K never reclassifies, locks out or changes the privilege of an existing ordinary user (U/W) record. The route
+			# metadata is still kept, but the user record is only changed on a detached copy, which is never saved.
+			my $detached = $oldsort =~ /\A[UW]\z/;
+			if ($detached) {
+				dbg("PCPROT: PC92 K for $call ignored for the existing user record (sort $oldsort); peer=$self->{call}") if isdbg('chanerr') || isdbg('pc92');
+				$user = bless({ %$user }, ref $user);
+			}
 			my $ipaddr = @ent > 10 ? $ent[9] : '';
 			my $kident = _pc92_k_ident($pc->[8]);
 			# Git data only; an absence of it is not an error (D-K1: historical).
@@ -3883,7 +3910,7 @@ sub _pc92_handle_92_original
 					$user->K(1);
 					++$changed;
 				}
-				$user->put if $changed;
+				$user->put if $changed && !$detached;
 				$parent->K(1); # mark this as come in on a K
 			}
 			# Report only admitted K packets, never duplicates or rejected frames.
