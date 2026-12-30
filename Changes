@@ -27,6 +27,32 @@
    recorded in its systemd control group), and still refuses a port held
    by any other process. Updated DXWeb to 4.0.21 (version and cache
    parameters only; DXWeb itself is unchanged).
+3. USDB (US callsign database): while the file downloaded for the database is
+   read, a line longer than 4096 bytes or more than 1 GiB of data in total is
+   now refused and the database is not replaced, so a damaged or altered
+   download can no longer use up memory or disk. Valid files (CALL|CITY|STATE
+   records) are loaded exactly as before.
+4. PC92 A/C/D (route updates): these frames are processed only when the user
+   database is SQLite (the default, $userdsn = "dbi:SQLite:..."), because
+   the routing table and the user records are changed together and only
+   SQLite can undo both. With MySQL or DB_File they are ignored, as before,
+   and the node now writes one line to the log, once per process, saying so.
+   PC92 K and all other frames are not affected, and nothing changes with
+   SQLite.
+5. PC frames: if processing a received PC frame fails with an error, only that
+   frame is now dropped, and a line saying so is written to the log. The other
+   lines received together with it are still processed and the link stays up
+   (before, the error also cut short the processing of those lines). Changes
+   that the handler had already made before failing are not undone.
+6. Web logins: a call listed in badspotter (users) or badnode (nodes) is now
+   refused when it logs in through the web interface, as it already was on
+   telnet; a call that is not yet a user is checked against both lists. The
+   refusal is reported as "locked_out" and logged. Sysops are not exempt.
+7. Connections: when a new connection takes the table entry of a call that is
+   still connected and then goes away before replacing it (for example because
+   its login is refused), the connection that is still connected is now put
+   back in the connection table, so that show/connect, connect and disconnect
+   keep finding it. Before, it was left out of the table.
 29Dec26======================================================================
 1. DXWeb Admin: the terminal now reports the "connected" status. Until
    now the status went from "starting" straight to "disconnected" and never

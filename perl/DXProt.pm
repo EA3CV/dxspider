@@ -466,14 +466,24 @@ sub normal
 		eval { $r = Local::pcprot($self, $pcno, $line,  $origin, \@field); };
 		return if $r;			# i.e don't process it
 	}
-	# send it out for processing
+	# send it out for processing; if the handler fails, only this frame is dropped (and
+	# logged), so that the lines read together with it are still processed
 	no strict 'subs';
 	my $sub = "handle_$pcno";
 	my $handler_exists = $self->can($sub);
-	if ($handler_exists) {
-		$self->$sub($pcno, $line, $origin, \@field);
-	} else {
-		$self->handle_default($pcno, $line, $origin, \@field);
+	my $handled = eval {
+		if ($handler_exists) {
+			$self->$sub($pcno, $line, $origin, \@field);
+		} else {
+			$self->handle_default($pcno, $line, $origin, \@field);
+		}
+		1;
+	};
+	unless ($handled) {
+		my $err = (defined $@ && length $@) ? $@ : 'unknown error';
+		$err =~ s/\s+/ /g;
+		$err = substr($err, 0, 200);
+		LogDbg('err', "PC$pcno from $origin dropped: handler error: $err");
 	}
 }
 

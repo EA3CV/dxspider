@@ -3212,6 +3212,9 @@ sub _pc92_admission_trace
         . ' reason=' . $safe->($reason));
 }
 
+# Set when the one-per-process notice about PC92 A/C/D being ignored (user database not SQLite) has been logged.
+my $pc92_acd_not_sqlite_warned = 0;
+
 # A/C/D atomic handling: mutation journal for routing and bounded DXUser cache
 # snapshot, with SQLite SAVEPOINT for persistent changes.
 sub _pc92_acd_guarded
@@ -3311,6 +3314,10 @@ sub _pc92_acd_guarded
     # Fail closed for unsupported storage; do not claim graph+SQL atomicity there.
     my $dbh = $DXUser::dbh;
     unless ($dbh && ($main::userdsn || '') =~ /:sqlite:/i) {
+        # The requirement is documented in Changes; say once per process that the packets are being ignored.
+        if (($main::userdsn || '') !~ /:sqlite:/i && !$pc92_acd_not_sqlite_warned++) {
+            LogDbg('err', "PC92 A/C/D frames are ignored because the user database is not SQLite (\$userdsn must be a dbi:SQLite DSN); PC92 K and the other frames are not affected. This notice is logged once per process");
+        }
         _pc92_admission_trace($self, $pc, 'sqlite_unavailable');
         return;
     }

@@ -19,6 +19,11 @@ use File::Copy qw(copy);
 
 use vars qw(%db $present $dbfn);
 
+# Limits applied while a USDB input is read (the file is downloaded by DXWeb Admin and is untrusted).
+# A valid record is CALL|CITY|STATE, far below the line limit; the total limit stops a decompression bomb.
+our $MAX_LINE_BYTES  = 4096;
+our $MAX_TOTAL_BYTES = 1073741824;
+
 %db = ();                       # retained for external compatibility; storage is SQLite
 $present = undef;
 localdata_mv("usdb.v1");
@@ -327,7 +332,11 @@ sub _each_line
     my $name = $input->{name};
     if ($input->{fh}) {
         my $fh = $input->{fh};
+        my $total = 0;
         while (defined(my $line = $fh->getline)) {
+            $total += length $line;
+            die "USDB: $name is larger than $MAX_TOTAL_BYTES bytes; database not replaced\n" if $total > $MAX_TOTAL_BYTES;
+            die "USDB: a line of $name is longer than $MAX_LINE_BYTES bytes; database not replaced\n" if length($line) > $MAX_LINE_BYTES;
             $cb->($line);
         }
         die "Cannot read $name: $!\n" if $fh->error;
@@ -336,12 +345,18 @@ sub _each_line
     }
 
     my $gz = $input->{gz};
-    my ($len, $buf, $pending) = (0, '', '');
+    my ($len, $buf, $pending, $total) = (0, '', '', 0);
     while (($len = $gz->read($buf, 4096)) > 0) {
+        $total += $len;
+        die "USDB: $name expands to more than $MAX_TOTAL_BYTES bytes; database not replaced\n" if $total > $MAX_TOTAL_BYTES;
         $pending .= $buf;
         while ($pending =~ s/^(.*?\n)//) {
-            $cb->($1);
+            my $line = $1;
+            die "USDB: a line of $name is longer than $MAX_LINE_BYTES bytes; database not replaced\n" if length($line) > $MAX_LINE_BYTES;
+            $cb->($line);
         }
+        # what is left has no newline yet: it is the start of a line that is already too long
+        die "USDB: a line of $name is longer than $MAX_LINE_BYTES bytes; database not replaced\n" if length($pending) > $MAX_LINE_BYTES;
     }
     die "Cannot read compressed file $name: " . $gz->error . "\n"
         unless defined $len && $len == 0 && !$gz->error;

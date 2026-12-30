@@ -19,6 +19,7 @@ use Mojo::IOLoop::Stream;
 
 use DXDebug;
 use DXTimer;
+use Scalar::Util qw(weaken);
 
 use vars qw($now %conns $noconns $cnum $total_in $total_out $total_lines_in $total_lines_out $connect_timeout $disc_waittime);
 
@@ -99,6 +100,13 @@ sub conns
 		dbg((ref $pkg) . " changing $pkg->{call} to $call") if isdbg('connll') && exists $pkg->{call} && $call ne $pkg->{call};
 		delete $conns{$pkg->{call}} if exists $pkg->{call} && exists $conns{$pkg->{call}} && $pkg->{call} ne $call; 
 		$pkg->{call} = $call;
+		# if this replaces a connection that is still live, remember it so that disconnect
+		# can put it back should this one go away first (e.g. refused before it logs in)
+		my $old = $conns{$call};
+		if ($old && $old != $pkg && !$old->{disconnecting} && $old->{sock}) {
+			$pkg->{displaced}{$call} = $old;
+			weaken($pkg->{displaced}{$call});
+		}
 		$ref = $conns{$call} = $pkg;
 		dbg((ref $pkg) . " Connection $pkg->{cnum} $call stored") if isdbg('connll');
 	} else {
@@ -295,7 +303,12 @@ sub disconnect
 	my $call;
 	if ($call = $conn->{call}) {
 		my $ref = $conns{$call};
-		delete $conns{$call} if $ref && $ref == $conn;
+		if ($ref && $ref == $conn) {
+			delete $conns{$call};
+			# put back the live connection that this one had displaced, if any
+			my $old = $conn->{displaced} ? delete $conn->{displaced}{$call} : undef;
+			$conns{$call} = $old if $old && !$old->{disconnecting} && $old->{sock};
+		}
 	}
 	$call ||= 'unallocated';
 

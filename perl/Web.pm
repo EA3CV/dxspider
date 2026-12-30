@@ -1156,7 +1156,7 @@ sub _normalise_user_call
 }
 
 # Same rule as telnet (main::new_channel): the call's own setting, or that of
-# the base call when the SSID has none.
+# the base call when the SSID has none; and the badspotter / badnode lists.
 sub _locked_out
 {
 	my ($call, $user) = @_;
@@ -1170,8 +1170,29 @@ sub _locked_out
 		my $baseuser = DXUser::get_current($basecall);
 		$lock = $baseuser->lockout if $baseuser;
 	}
+	return 1 if $lock;
 
-	return $lock ? 1 : 0;
+	# badspotter / badnode as in main::new_channel for telnet: a user is checked
+	# against badspotter, a node against badnode, an unknown call against both
+	my $listed = sub { my $l = shift; $l && ($l->in($call) || $l->in($basecall)) };
+	my $inspot = $listed->($DXProt::badspotter);
+	my $innode = $listed->($DXProt::badnode);
+	return 0 unless $inspot || $innode;
+	my $buser = $user || DXUser::get_current($basecall);
+	my $bad = '';
+	if ($buser && $buser->is_user) {
+		$bad = 'badspotter' if $inspot;
+	} elsif ($buser && $buser->is_node) {
+		$bad = 'badnode' if $innode;
+	} else {
+		$bad = $inspot ? 'badspotter' : 'badnode';
+	}
+	if ($bad) {
+		LogDbg('*', "$call is in $bad, web login refused");
+		return 1;
+	}
+
+	return 0;
 }
 
 sub _admin_peer_is_loopback
