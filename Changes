@@ -1,4 +1,4 @@
-29Dec26======================================================================
+30Dec26======================================================================
 1. DXWeb Admin: the terminal now reports the "connected" status. Until
    now the status went from "starting" straight to "disconnected" and never
    said that the session was up. It is sent once, when the SSH process
