@@ -117,6 +117,8 @@ sub outgoing {
     my $login=$spec->{login};
     delete $conn->{cmd};
     bless $conn,'DXSSH::Spider::Conn';
+    # Real authentication method of this link, for reports ($spec->{auth} is always 'key' or 'password').
+    $conn->{authmethod} = (($spec->{auth} // 'password') eq 'key') ? 'publickey' : 'password';
     $conn->{state}='SX_TX'; $conn->{csort}='ssh'; $conn->{sort}='Outgoing';
     $conn->{observed_peer_login}=uc $login;
     DXDebug::dbg("DXSSH outgoing $target to [$spec->{host}]:$spec->{port}");

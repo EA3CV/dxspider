@@ -1,3 +1,32 @@
+01Jan27======================================================================
+1. Node login and logout notices ("Node CALL has logged in" and "Node CALL
+   has logged out") now end with the local time of the node as HH:MM:SS,
+   in Telnet, SSH and DXWeb, for the users who have set/login. The time is
+   computed once per event and every recipient receives the same text.
+   User login and logout notices are unchanged. The time follows the call
+   sign in the seven languages of the Messages file that define these
+   notices; Dutch keeps using the English text.
+2. Outgoing SSH connections now record how they authenticated (publickey
+   for "auth key" connect scripts, password otherwise), as incoming SSH
+   connections already did. Reports of the connection type use it to show
+   the authentication method of these links. Authentication itself is not
+   changed.
+3. show/node now identifies legacy software families from the VERSION
+   registry and displays structured PC92 K SOFTWARE_FAMILY, OS and ARCH data
+   in separate columns: Node Call, Sort, Version, Build, Branch, OS and Arch
+   ("-" when a datum is missing). Sort is only the software family: as
+   announced by a structured K (DXSpider stays DXSpider, ARC stays ARC) or, if
+   there is none, from the VERSION code: 3397 CCC, 5401 Unknown, 5455, 5457
+   and 5500 Spider, 5960, 5970 and 5499 ARC, 9999 Experim; any other code is
+   Unknown. Version comes from the VERSION code (5457 is 1.57, 5500 is 2.0,
+   5960 is 6.6, 5970 is 6.7) and the DXSpider formula is not applied to other
+   families; a code without a defined conversion, such as 5499, is shown as
+   received. Build is the BUILD field of the K, with a trailing ".0" removed
+   (108.0 is shown as 108). Branch is the Git branch (the part before "/")
+   and only for DXSpider, and a Git VERSION_ID is never shown in Version.
+   Columns have fixed widths; a longer value is cut and ends in "~". The node
+   type (sort), routing and the handling of PC92 are not changed; this is
+   only display.
 31Dec26======================================================================
 1. send < CALL (and send <CALL), which sets the sender of a message, now
    requires privilege 9 when CALL is not the user's own call. Other users

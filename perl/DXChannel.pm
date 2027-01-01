@@ -610,12 +610,24 @@ sub _grouped_web_notice_recipient
         && $u->{generation} == $c->{web_generation} ? 1 : 0;
 }
 
+# Local time (HH:MM:SS) of the node that raises the notice. It is computed once per event in
+# tell_login and handed already formatted to every recipient (Telnet, SSH and DXWeb); no
+# recipient computes it again.
+sub _login_event_time
+{
+	my @t = localtime(time);
+	return sprintf('%02d:%02d:%02d', $t[2], $t[1], $t[0]);
+}
+
 sub tell_login
 {
 	my ($self, $m, $call, $origin) = @_;
 	
 	$call ||= $self->{call};
 	
+	# Only node notices (loginn/logoutn) carry the time; user notices are unchanged.
+	my $when = $m =~ /\A(?:login|logout)n\z/ ? _login_event_time() : undef;
+
 	# send info to all logged in thingies
 	my @dxchan = get_all_users();
 	my $dxchan;
@@ -624,12 +636,12 @@ sub tell_login
 		next if $dxchan->{call} eq $main::mycall;
 		next if _grouped_web_notice_recipient($dxchan);
 		if ($dxchan->{logininfo}) {
-			my $message = $dxchan->msg($m, $call);
+			my $message = $dxchan->msg($m, $call, $when);
 			$message .= " from WEB" if defined $origin && $origin eq "WEB";
 			$dxchan->send($message);
 		}
 	}
-	Web::publish_user_notice('logininfo', $m, $call, undef, $origin)
+	Web::publish_user_notice('logininfo', $m, $call, $when, $origin)
 		if Web->can('publish_user_notice');
 }
 
