@@ -121,13 +121,24 @@ if ($self->state eq "prompt") {
 		} elsif ($notincalls && ($f eq 'RR')) {
 			$loc->{rrreq} = '1';
 		} elsif ($f eq '<' && @f) {     # this is bbs syntax  for from call
-			$loc->{from} = uc shift @f;
+			my $from = uc shift @f;
+			# a sender other than the user's own call needs privilege 9
+			if ($from ne uc $self->call && $self->priv < 9) {
+				delete $self->{loc};
+				return (1, $self->msg('e5'));
+			}
+			$loc->{from} = $from;
 		} elsif (($f =~ /^[\@\.\#\$]$/ || $f eq '.#') && @f) {       # this is bbs syntax, for send it 'to node'
 			shift @f;
 		} elsif ($f =~ /^\$/) {     # this is bbs syntax  for a bid
 			next;
 		} elsif ($f =~ /^<(\S+)/) {     # this is bbs syntax  for from call
-			$loc->{from} = $1;
+			my $from = $1;
+			if ($from ne uc $self->call && $self->priv < 9) {
+				delete $self->{loc};
+				return (1, $self->msg('e5'));
+			}
+			$loc->{from} = $from;
 		} elsif ($f =~ /^\$\S+/) {     # this is bbs syntax  for bid
 			;
 		} else {

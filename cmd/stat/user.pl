@@ -26,10 +26,16 @@ foreach $call (@list) {
 	my $ref = DXUser::get_current($call);
 	if ($ref) {
 		my @block;	# this callsign's lines, so that earlier results are kept
+		# e-mail and location of other users need privilege 9 (the user's own record is shown in full)
+		my $view = $ref;
+		if ($self->priv < 9 && $call ne uc $self->call) {
+			$view = bless { %$ref }, ref $ref;
+			delete @{$view}{qw(email qth qra lat long)};
+		}
 		if ($self->consort eq 'ax25') {
-			@block = grep { !/(Password|Privilege)/ } print_all_fields($self, $ref, "User Information $call");
+			@block = grep { !/(Password|Privilege)/ } print_all_fields($self, $view, "User Information $call");
 		} else {
-			@block = print_all_fields($self, $ref, "User Information $call");
+			@block = print_all_fields($self, $view, "User Information $call");
 		}
 		# Password (priv >= 9, never on AX.25): "No" without a password, the real
 		# value otherwise, in ONE line on the same colon column (the debug and

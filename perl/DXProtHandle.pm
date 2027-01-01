@@ -2027,6 +2027,7 @@ sub _encode_pc92_call
 	return $ref unless ref $ref;
 
 	my $ext = shift || 0;
+	my $old = shift;		# force the Old form of the ORIGIN object of a C
 	my $flag = 0;
 	my $call = $ref->call;
 	my $extra = '';
@@ -2050,6 +2051,15 @@ sub _encode_pc92_call
 				$bcode = $b + 0 if defined $b && $b =~ /\A(?:0|[1-9][0-9]{0,3})\z/ && ($b > 0 || (defined $main::gitversion && $main::gitversion =~ /\A[0-9a-fA-F]+(?:\[[A-Za-z]\])?\z/));
 				# BUILD 0 is a real value (exactly on the Git tag) only when Git described the tree; otherwise 0 is "unknown"	# longer builds are not representable: omitted, never altered
 			}
+			unless ($ext & 4) {
+					# C, ORIGIN object: v2.0 is FLAG ORIGIN:VERSION:BUILD:IP with the four present (IP public or RADIO);
+					# Old is FLAG ORIGIN[:IP|:VERSION] (VERSION of four digits), never both. Nothing is invented.
+					undef $vcode unless defined $vcode && $vcode =~ /\A[0-9]{4}\z/;
+					my $oip = ($ext & 2) ? _pc92_gen_ip($ref, $call) : undef;
+					return "$flag$call:$vcode:$bcode:$oip" if !$old && defined $vcode && defined $bcode && defined $oip;
+					return "$flag$call:$oip" if defined $oip;
+					return defined $vcode ? "$flag$call:$vcode" : "$flag$call";
+				}
 			if (defined $vcode) {
 				$extra .= ":$vcode";
 				$extra .= ":$bcode" if defined $bcode;
@@ -2621,12 +2631,33 @@ sub _pc92_k_preflight
     # NODES and USERS: integers 0-9999 without insignificant zeros.
     return 'invalid node count' unless defined $pc->[5] && $pc->[5] =~ /\A(?:0|[1-9][0-9]{0,3})\z/;
     return 'invalid user count' unless defined $pc->[6] && $pc->[6] =~ /\A(?:0|[1-9][0-9]{0,3})\z/;
-    # The separate K address is advisory: diagnose it only after admission.
-    # Keep every other wire-format gate unchanged.
+    # NODES and USERS are strict. The K address (field 7) and the IDENTIFICATION (field 8) are validated
+    # below: a malformed IP discards the packet; a well-formed one that is not public is accepted.
     return 'invalid field count' if @$pc > 10;
     if (@$pc == 10) {
         return 'invalid K metadata' unless defined $pc->[8]
             && length $pc->[8] && $pc->[8] !~ /\s/;
+        # An IDENTIFICATION with ':' is the structured (v2.0) form: its format is strict and the IP
+        # position is mandatory (a well-formed address, public or not, or the RADIO literal). The historical form without
+        # ':' keeps the optional IP.
+        if ($pc->[8] =~ /:/) {
+            my $k = _pc92_k_ident($pc->[8]);
+            return 'invalid K identification (' . $k->{error} . ')' if $k->{error};
+            my $ip = $pc->[7];
+            return 'invalid K ip (missing)' unless defined $ip && length $ip;
+            if ($ip ne 'RADIO') {
+                my (undef, $status) = _pc92_acd_local_ip('K', $ip);
+                return 'invalid K ip (malformed)' unless $status eq 'public' || $status eq 'nonpublic';
+            }
+        }
+    }
+    # In a 10-field K, field 7 is unambiguously the IP: when present it must be a well-formed address (public or not) or
+    # RADIO. A 9-field K (Old) is NOT classified: its optional field 7 may be an IP or a VERSION_ID and the
+    # historical structure cannot tell them apart, so no IP rule is applied there (compatibility exception
+    # due to the structural ambiguity of the Old format; no content-based guess is made).
+    if (@$pc == 10 && defined $pc->[7] && length $pc->[7] && $pc->[7] ne 'RADIO') {
+        my (undef, $status) = _pc92_acd_local_ip('K', $pc->[7]);
+        return 'invalid K ip (malformed)' unless $status eq 'public' || $status eq 'nonpublic';
     }
     return '';
 }
@@ -2634,7 +2665,7 @@ sub _pc92_k_preflight
 sub _pc92_malformed_reject
 {
     my ($self, $pc, $reason, $badfield) = @_;
-    return unless $DXProt::checkcpu >= 1;
+    return unless isdbg('chanerr');
     my ($origin, $id, $type) = map { defined $_ ? $_ : '?' } @$pc[1,2,3];
     my $peer = defined $self->{call} ? $self->{call} : '?';
     # Single-line escaped wire representation, preserving every field.
@@ -2645,9 +2676,8 @@ sub _pc92_malformed_reject
     if (defined $badfield) {
         my $value = $badfield;
         $value =~ s/([^\x20-\x7e])/sprintf('\\x%02X', ord($1))/ge;
-        $reason = "invalid object: $value" if $reason =~ /\Ainvalid object:/;
-        $reason = "invalid relay: $value" if $reason =~ /\Ainvalid relay:/;
-        $reason .= ": $value" unless $reason =~ /\Ainvalid (?:object|relay):/;
+        $reason =~ s/\Ainvalid (object|relay): (.*)\z/invalid $1: $value ($2)/s;
+        $reason .= ": $value" unless $reason =~ /\Ainvalid (?:object|relay): /;
     }
     dbg("PC92_MALFORMED drop peer=$peer origin=$origin id=$id type=$type reason=$reason packet=$wire");
     return;
@@ -2668,24 +2698,85 @@ sub _pc92_acd_preflight
         unless (defined $pc->[$i]) { $$badref = 'field[' . $i . ']=undef' if $badref; return 'undefined field'; }
         if ($pc->[$i] =~ /\s/) { $$badref = $pc->[$i] if $badref; return 'space in field'; }
     }
-    # RELAY is a node, or the empty string; historical ORIGIN repetition
-    # is accepted, but a different RELAY must still be a valid node.
+    # Field 4 filled: its NODE is a LEGACY_NODE when it differs from ORIGIN (the following objects belong to it) or
+    # the Old structure of ORIGIN itself when it equals ORIGIN (not a LEGACY_NODE: never discarded for the equality).
+    # An empty field follows the normal structure of the type and the objects belong to ORIGIN.
     if (length $relay) {
         # v0.15: all A/C/D types may announce a classical node via RELAY.
-        # Historic origin repetition is also admitted on reception only.
-        my $err = _pc92_acd_wire_object($relay, 1, $sort);
+        my $err = _pc92_acd_wire_object($relay, 1, $sort, $origin);
         if ($err) { $$badref = $relay if $badref; return "invalid relay: $err"; }
+    }
+    # A C whose ORIGIN object is the new structured form (:VERSION:BUILD:IP) is a new-format C: the IP of
+    # every other object is then mandatory.
+    my $cv2 = 0;
+    if ($sort eq 'C' && !length $relay && $#$pc >= 6) {
+        my ($h, @mm) = split /:/, $pc->[5], -1;
+        $cv2 = 1 if @mm == 3 && $h =~ /\A[4-7]\Q$origin\E\z/ && $mm[0] =~ /\A[0-9]{4}\z/;
     }
     my %seen;
     for my $i (5 .. $#$pc - 1) {
         my $obj = $pc->[$i];
-        my $err = _pc92_acd_wire_object($obj, 0, $sort);
+        my $err = _pc92_acd_wire_object($obj, 0, $sort, $origin, $cv2);
         if ($err) { $$badref = $obj if $badref; return "invalid object: $err"; }
         my ($flag, $call) = $obj =~ /\A([0-7])([^:]+)/;
         my $key = (($flag & 4) ? 'N' : 'U') . ':' . $call;
         if ($seen{$key}++) { $$badref = $obj if $badref; return 'duplicate identity'; }
     }
     return '';
+}
+
+# IP position of an A/C/D object or LEGACY_NODE. Any IP present must be well formed (public or not) or the
+# RADIO literal; only a position that is optional (Old) also takes, for user objects, the historical ax25.
+sub _pc92_ip_position
+{
+    my ($raw, $required, $user) = @_;
+    return 'ip' unless defined $raw && length $raw;
+    return '' if $raw eq 'RADIO';
+    return 'ip' if $raw =~ m{[/\s]};
+    return '' if !$required && $user && lc($raw) eq 'ax25';
+    my (undef, $status) = _pc92_acd_local_ip('C', $raw);
+    return ($status eq 'public' || $status eq 'nonpublic') ? '' : 'ip';
+}
+
+# Exact structure of the metadata of a PC92 A/C/D object, by role:
+#   legacy  LEGACY_NODE: A/D <FLAG><NODE>[:<IP>], C <FLAG><NODE>[:<IP>|<VERSION>]
+#   origin1 the ORIGIN node object of a C: Old [:IP|:VERSION] (never both) | v2.0 :VERSION:BUILD:IP (all present, IP mandatory)
+#   object  any other object of A and C: <FLAG><CALL>[:<IP>]; of C Old also <FLAG><CALL>:<VERSION>; of D: <FLAG><CALL> (no metadata of any kind, IP included)
+sub _pc92_acd_structure
+{
+    my ($flag, $call, $meta, $sort, $role, $req) = @_;
+    my @m = @$meta;
+    return (@m ? 'D object metadata' : '') if $sort eq 'D' && $role ne 'legacy';
+    pop @m if @m && $m[-1] eq '';
+    for (@m) {
+        return 'empty metadata' unless length $_;
+        return 'metadata' if /[^\x21-\x7e]/;
+    }
+    return 'metadata count' if @m > 3;
+    if ($role eq 'legacy') {
+        return 'metadata count' if @m > 1;
+        return '' unless @m;
+        return '' if $sort eq 'C' && $m[0] =~ /\A[0-9]{4}\z/;
+        return _pc92_ip_position($m[0], 0, 0);
+    }
+    if ($role eq 'origin1') {
+        return '' unless @m;
+        return 'metadata count' if @m == 2;			# :VERSION:IP, :VERSION:BUILD and any other hybrid are not defined
+        if (@m == 1) {
+            return '' if $m[0] =~ /\A[0-9]{4}\z/;		# C Old: VERSION
+            return _pc92_ip_position($m[0], 0, 0);		# C Old: IP
+        }
+        return 'version' unless $m[0] =~ /\A[0-9]{4}\z/;
+        return 'build' unless _pc92_acd_build($m[1]);
+        return _pc92_ip_position($m[2], 1, 0);
+    }
+    return 'metadata count' if @m > 1;
+    # An object without IP is valid only in the Old forms: A (FLAG CALL[:IP]) and C Old. In a C whose ORIGIN is the
+    # v2.0 form (:VERSION:BUILD:IP) every other object must carry its IP ($req). A and D have no v2.0 marker on
+    # the wire: an A object with IP is valid in both formats and an A object without IP is the Old variant.
+    return ($req ? 'ip required' : '') unless @m;
+    return '' if $sort eq 'C' && !$req && $m[0] =~ /\A[0-9]{4}\z/;		# C Old: FLAG CALL:VERSION
+    return _pc92_ip_position($m[0], $req ? 1 : 0, !($flag & 4));
 }
 
 # Existing wire exception: an otherwise unrecognisable flag-1 badspotter
@@ -2700,14 +2791,14 @@ sub _pc92_acd_transit_only
 
 sub _pc92_acd_wire_object
 {
-    my ($wire, $must_node, $acd_sort) = @_;
+    my ($wire, $must_node, $acd_sort, $origin, $cv2) = @_;
     return 'empty' unless defined $wire && length $wire;
     my ($flag, @meta) = split /:/, $wire, -1;
     my $call;
     return 'flag' unless $flag =~ /\A[0-7]/;
     $call = substr($flag, 1);
     $flag = substr($flag, 0, 1);
-    return 'relay must be node' if $must_node && !($flag & 4);
+    return (defined $origin && $call eq $origin ? 'node flags' : 'legacy node flags') if $must_node && !($flag & 4);
     # A badspotter entry is a policy decision, not malformed wire syntax.
     # Only exempt user objects (flag 1); retain metadata/IP and all other checks.
     my $badlisted_user = $flag eq '1' && defined($badspotter)
@@ -2715,11 +2806,13 @@ sub _pc92_acd_wire_object
     return 'callsign' unless length $call
         && ($badlisted_user || (is_callsign($call)
             && normalise_call($call) eq $call && $call !~ /-0\z/));
-    # A/C/D accept an unusable IP attribute without losing the identity.
-    # K retains its historical validation until its separate upgrade.
+    # A/C/D: the exact structure of every object (metadata, IP position and role) is decided in
+    # _pc92_acd_structure; a malformed IP discards the packet (a well-formed one that is not public is accepted). K is not validated here
+    # but in _pc92_k_preflight.
     if (defined $acd_sort && $acd_sort =~ /\A[ACD]\z/) {
-        my ($error) = _pc92_acd_metadata(@meta);
-        return $error;
+        my $role = $must_node ? 'legacy'
+            : ($acd_sort eq 'C' && ($flag & 4) && defined $origin && $call eq $origin) ? 'origin1' : 'object';
+        return _pc92_acd_structure($flag, $call, \@meta, $acd_sort, $role, $cv2);
     }
     # A final colon denotes an omitted optional field (e.g. CALL:5300:).
     # Ignore only that empty suffix; never suppress empty interior fields.
@@ -2748,11 +2841,9 @@ sub _pc92_acd_wire_object
     return '';
 }
 
-# Parse the existing A/C/D metadata layouts. A four-digit initial token
-# remains VERSION and a numeric second token remains BUILD for historical
-# compatibility. The remaining final token is advisory IP, not identity.
-# Only IP content is relaxed: empty interior fields, extra metadata and
-# invalid BUILD in the explicit three-subfield layout remain malformed.
+# Decode the A/C/D metadata layouts of an object. The wire structure, including the IP position, is
+# admitted beforehand by _pc92_acd_structure; this routine only extracts VERSION, BUILD and IP and
+# does not decide whether a packet is accepted.
 sub _pc92_acd_metadata
 {
     my @meta = @_;
@@ -2788,18 +2879,53 @@ sub _pc92_acd_local_ip
     return ('', 'absent') unless defined $raw && length $raw;
     return ('', 'unexpected_d') if $sort eq 'D';
     return ('', 'radio') if $raw eq 'RADIO' || lc($raw) eq 'ax25';
+    return ('', 'malformed') if $raw =~ m{[/\s]};
     my $ip = _pc92_acd_ip($raw);
     # Check the original IPv6 syntax before unmapping. Blindly stripping
     # ::ffff: could otherwise turn malformed input into a valid address.
     if ($ip =~ /:/) {
         $ip = lc $ip;			# upper and lower case are accepted; stored in lower case
         my $packed = Socket::inet_pton(Socket::AF_INET6(), $ip);
-        return ('', 'invalid_or_nonpublic') unless defined $packed;
+        return ('', 'malformed') unless defined $packed;
         $ip = Socket::inet_ntop(Socket::AF_INET(), substr($packed, 12, 4))
             if substr($packed, 0, 12) eq ("\0" x 10 . "\xff\xff");
     }
-    return ('', 'invalid_or_nonpublic') unless is_public_ip($ip);
+    # A well-formed address that is not public keeps its own status: it is accepted (debug trace only), and is
+    # never stored or used locally. A malformed one is invalid.
+    return ('', 'malformed') unless $ip =~ /:/ || ($ip =~ /\A[0-9]{1,3}(?:\.[0-9]{1,3}){3}\z/ && defined Socket::inet_pton(Socket::AF_INET(), $ip));
+    return ('', 'nonpublic') unless is_public_ip($ip);
     return ($ip, 'public');
+}
+
+# Class of a well-formed-or-not IP token of the wire: 'public', 'nonpublic' (well formed, not public) or
+# 'malformed' (anything else, including RADIO and ax25, which are not addresses).
+sub _pc92_ip_class
+{
+    my ($raw) = @_;
+    return 'malformed' unless defined $raw && length $raw;
+    my (undef, $status) = _pc92_acd_local_ip('C', $raw);
+    return $status eq 'public' || $status eq 'nonpublic' ? $status : 'malformed';
+}
+
+# Irregularity trace of an A/C/D that carries well-formed IP addresses that are not public. The packet is not
+# discarded for this: it is accepted, used and forwarded unchanged, and only this trace records the irregularity.
+sub _pc92_acd_irregular_ip_trace
+{
+    my ($self, $pc, $sort, $origin, $id) = @_;
+    return unless isdbg('chanerr') || isdbg('pc92');
+    return unless $pc && ref($pc) eq 'ARRAY' && defined $sort && $sort =~ /\A[ACD]\z/;
+    my @odd;
+    for my $i (4 .. $#$pc - 1) {
+        my ($obj, @meta) = split /:/, (defined $pc->[$i] ? $pc->[$i] : ''), -1;
+        for my $m (@meta) { push @odd, "$obj:$m" if length $m && _pc92_ip_class($m) eq 'nonpublic' }
+    }
+    return unless @odd;
+    my $list = join(',', @odd[0 .. ($#odd < 3 ? $#odd : 3)]);
+    $list .= ',...' if @odd > 4;
+    $list =~ s/([^\x21-\x7e])/sprintf('\\x%02X', ord($1))/ge;
+    my $peer = defined $self->{call} ? $self->{call} : '?';
+    dbg("PC92_IRREGULAR accept peer=$peer origin=$origin id=$id type=$sort reason=ip not public (well formed): $list count=" . scalar(@odd));
+    return;
 }
 
 # Accept the original integer build and the historical 0.nn / 0.nnn
@@ -2832,13 +2958,13 @@ sub _pc92_build_trace
 #   generic                           when VERSION_ID is a generic version
 #   error                             set (and the rest empty) when the text does
 #                                     not follow the grammar or its limits
-# Format FAMILY:VERSION_ID:OS:ARCH (spec v0.18, 8.5). The four subfields are optional and
-# positional: ':' separates them, '/' only separates the branch from the commit inside a Git
-# VERSION_ID. A later subfield keeps the ':' of the empty ones before it ("ARC:::ARM64" is an
-# ARCH alone, "ARC::ARM64" an OS alone). There is no list of families, OS or ARCH. The
-# historical form without ':' (BRANCH/COMMIT) is still accepted. The absence of Git data is
-# not an error. The former OS/ARCH spelling is not part of the format: its '/' is not a
-# valid OS character, so such an IDENTIFICATION is ignored with the usual trace.
+# Format FAMILY:VERSION_ID[:OS:ARCH]. FAMILY (up to 15 characters) and VERSION_ID (up to 24) are
+# mandatory; OS and ARCH (up to 16 each) go together or not at all, so there are exactly two or four
+# groups and no empty position; the whole text is at most 74 printable characters without ':'
+# inside a group. All four are free text: there is no list of families, OS or ARCH. A VERSION_ID
+# shaped like a Git description gives its branch and commit; any other VERSION_ID is a generic
+# version and is valid. The historical form without ':' (BRANCH/COMMIT) is still accepted. A
+# structured IDENTIFICATION that breaks the format has an error, and the K is discarded.
 sub _pc92_k_ident
 {
     my ($id) = @_;
@@ -2852,23 +2978,22 @@ sub _pc92_k_ident
     return { %r, error => 'length' } if length $id > 74;
     return { %r, error => 'characters' } if $id =~ /[^\x21-\x7e]/;
     my @g = split /:/, $id, -1;
-    return { %r, error => 'groups' } if @g > 4;
+    return { %r, error => 'groups' } if @g != 2 && @g != 4;
+    my $ng = @g;
     return { %r, error => 'length' } if length($id) - length($g[0]) - 1 > 58;	# SOFTWARE_VERSION
     my ($family, $vid, $os, $arch) = map { defined $_ ? $_ : '' } @g[0 .. 3];
-    return { %r, error => 'family' } unless $family =~ /\A[A-Za-z0-9]{0,15}\z/;
-    return { %r, error => 'os' } unless $os =~ /\A[A-Za-z0-9]{0,16}\z/;
-    return { %r, error => 'arch' } unless $arch =~ /\A[A-Za-z0-9]{0,16}\z/;
+    return { %r, error => 'family' } unless $family =~ /\A[\x21-\x7e]{1,15}\z/;
+    return { %r, error => 'os' } unless $ng == 2 || $os =~ /\A[\x21-\x7e]{1,16}\z/;
+    return { %r, error => 'arch' } unless $ng == 2 || $arch =~ /\A[\x21-\x7e]{1,16}\z/;
     @r{qw(family version_id os arch)} = ($family, $vid, $os, $arch);
-    if (length $vid) {
-        return { %r, error => 'version_id' } if length $vid > 24;
-        if ($vid =~ m{[/\[]}) {			# Git: [BRANCH]["/"COMMIT]["["STATUS"]"]
-            my ($b, $c, $s) = $vid =~ m{\A([A-Za-z0-9]{0,12})(?:/([0-9A-Fa-f]{8}))?(?:\[([A-Za-z])\])?\z}
-                or return { %r, error => 'version_id' };
-            return { %r, error => 'version_id' } if $vid =~ m{/} && !defined $c;
+    {
+        return { %r, error => 'version_id' } unless length $vid && length $vid <= 24;
+        my @gm = $vid =~ m{\A([A-Za-z0-9]{0,12})(?:/([0-9A-Fa-f]{8}))?(?:\[([A-Za-z])\])?\z};
+        if (@gm && $vid =~ m{[/\[]} && !($vid =~ m{/} && !defined $gm[1])) {			# Git: [BRANCH]["/"COMMIT]["["STATUS"]"]
+            my ($b, $c, $s) = @gm;
             $r{git_branch} = $b if length $b;
             $r{git_version} = $c . (defined $s ? "[$s]" : '') if defined $c;	# a status alone carries no Git data
         } else {				# generic (a lone branch is a generic version)
-            return { %r, error => 'version_id' } unless $vid =~ /\A[A-Za-z0-9._-]{1,24}\z/;
             $r{generic} = $vid;
         }
     }
@@ -3231,8 +3356,10 @@ sub _pc92_acd_guarded
                 'invalid node count' => 5,
                 'invalid user count' => 6,
                 'invalid K metadata' => 8, 'invalid hops' => $#$pc,
+                'invalid K identification' => 8, 'invalid K ip' => 7,
             );
-            my $bad = exists $field{$reason} ? $pc->[$field{$reason}] : undef;
+            (my $rkey = $reason) =~ s/ \(.*\z//s;
+            my $bad = exists $field{$rkey} ? $pc->[$field{$rkey}] : undef;
             $bad = 'fields=' . scalar(@$pc) if $reason eq 'invalid field count';
             $bad = 'fields=' . scalar(@$pc) if $reason eq 'missing fields';
             # The packet is dropped before any state change and never forwarded.
@@ -3734,6 +3861,8 @@ sub _pc92_handle_92_original
 		}
 	}
 
+	_pc92_acd_irregular_ip_trace($self, $pc, $sort, $pcall, $t);
+
 	# don't create routing entries for D records that don't already exist
 	# this is what causes all those PC92 loops!
 	my $parent = check_pc9x_t($pcall, $t, 92, $sort ne 'D', 1);
@@ -3938,6 +4067,13 @@ sub _pc92_handle_92_original
 				} elsif ($status eq 'absent') {
 					# An empty IP position: the packet is still accepted, used and relayed (decision of 28-12-2026).
 					dbg("PCPROT: PC92 K anomaly: no public IP (empty IP field); origin=$pcall peer=$self->{call} id=$t version=$version build=$build (accepted)") if isdbg('chanerr') || isdbg('pc92');
+				} elsif (@$pc == 9 && $status ne 'public' && $status ne 'absent') {
+					# K Old of nine fields: field 7 is structurally ambiguous between an IP and a VERSION_ID, so it is not classified as an
+					# IP and gets no IP validation, trace or error (only a public address keeps its historical use above).
+					1;
+				} elsif ($status eq 'nonpublic') {
+					# A well-formed address that is not public: irregularity in debug, never stored, packet accepted.
+					dbg("PC92_IRREGULAR accept peer=$self->{call} origin=$pcall id=$t type=K reason=ip not public (well formed): $ip") if isdbg('chanerr') || isdbg('pc92');
 				} elsif ($status ne 'radio') {
 					my $safe = $ip;
 					$safe =~ s/([^\x21-\x7e])/sprintf('\\x%02X', ord($1))/ge;

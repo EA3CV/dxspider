@@ -415,11 +415,18 @@ sub _gen_pc92
 	return undef if ($sort eq 'A' || $sort eq 'D') && !@_;
 	return undef if $sort eq 'C' && (!@_ || !ref($_[0]) || $_[0]->call ne $main::mycall);
 	$s .= '^' if $sort eq 'A' || $sort eq 'C' || $sort eq 'D';
+	my $ext0 = $ext; my @enc;
 	for (@_) {
-		$s .= '^' . _encode_pc92_call($_, $ext);
+		push @enc, _encode_pc92_call($_, $ext);
 		$ext = 0 unless $sort eq 'A';				# only the first slot has an ext except A
 		$ext = 2 if $pc92c_ipaddr_enable && ($sort eq 'A' || $sort eq 'C');
 	}
+	# A C whose ORIGIN object is the v2.0 form needs an IP on every other object; if one has none, the whole
+	# C is announced in the Old form (an Old C has optional IP positions). No object is dropped or invented.
+	if ($sort eq 'C' && @enc && $enc[0] =~ /\A[0-7][^:]+(?::[^:]*){3}\z/ && grep { !/\A[0-7][^:]+:[^:]+\z/ } @enc[1 .. $#enc]) {
+		$enc[0] = _encode_pc92_call($_[0], $ext0, 1);
+	}
+	$s .= '^' . join('^', @enc) if @enc;
 	return $s . '^H99^';
 }
 
@@ -429,7 +436,7 @@ sub gen_pc92_with_time
 	my $sort = shift;
 	my $t = shift;
 	return undef unless defined $t && $t =~ /\A(?:0|[1-9][0-9]{0,4})(?:\.(?!0+\z)[0-9]{1,3})?\z/ && $t < 86400;
-	my $ext = 1;
+	my $ext = $sort eq 'D' ? 0 : $sort eq 'A' ? 2 : 1;
 	my $s = "PC92^$call^$t^$sort";
 	# Reserve field 4 explicitly for A/C/D. The origin is in the header.
 	# Preserve ORIGIN as OBJECT1 in C; omit redundant ORIGIN in A/D.
@@ -439,6 +446,7 @@ sub gen_pc92_with_time
 	$s .= '^' if $sort eq 'A' || $sort eq 'C' || $sort eq 'D';
 	for (@_) {
 		$s .= "^" . _encode_pc92_call($_, $ext);
+		$ext = 0 unless $sort eq 'A';
 	}
 	return $s . '^H99^';
 }
@@ -469,7 +477,7 @@ sub pc92c
 {
 	# With $pc92c_ipaddr_enable = 0 (set explicitly) the C carries no address and does not need one.
 	return undef if $pc92c_ipaddr_enable && !_pc92_origin_ip_known('PC92 C');
-	my $l = _gen_pc92('C', $pc92c_ipaddr_enable ? 3 : 1, @_);	# the origin's NODE: VERSION:BUILD:IP
+	my $l = _gen_pc92('C', $pc92c_ipaddr_enable ? 3 : 1, @_);	# the origin's NODE: VERSION:BUILD:IP, or the Old form when an object has no IP (see _gen_pc92)
 	return undef unless defined $l;
 	DXHealth::pc92_generated_line($l);
 	return $l;
@@ -494,9 +502,11 @@ sub pc92k
 	}
 	# Field 7 is the public IP of the originating node, not its listener; RADIO only with the
 	# evidence required by 9.3.1; otherwise empty (diagnosed in the debug log), never invented.
+	# Without an IP there is no IDENTIFICATION either: the K is then the Old form.
 	my $ip = _pc92_gen_ip($nref, $main::mycall);
 	$s .= "^" . (defined $ip ? $ip : '');
-	$s .= "^" . _pc92_identification();
+	my $ident = defined $ip ? _pc92_identification() : undef;
+	$s .= "^$ident" if defined $ident;
 	my $l = $s . '^H99^';
 	DXHealth::pc92_generated_line($l);
 	return $l;
@@ -510,9 +520,9 @@ sub _pc92_origin_ip_known
 
 # IDENTIFICATION of the K packet (specification v0.18, 8.5): FAMILY:VERSION_ID:OS:ARCH, built only
 # from what this node really knows (its Git description or its version, and the platform it runs on).
-# The four subfields are optional and positional: trailing empty ones are left out, and a later one
-# keeps the ':' of the empty ones before it. A value that does not fit the grammar is omitted,
-# never altered or invented.
+# FAMILY and VERSION_ID are mandatory, and OS and ARCH go together or not at all: no empty position is
+# ever sent. A value that does not fit the grammar is omitted, never altered or invented; without a
+# valid VERSION_ID there is no IDENTIFICATION.
 sub _pc92_platform
 {
 	my ($pc92_os, $pc92_arch);
@@ -550,11 +560,10 @@ sub _pc92_identification
 	} elsif (defined $main::version && $main::version =~ /\A[A-Za-z0-9._-]{1,24}\z/) {
 		$vid = $main::version;			# no Git data: the generic version
 	}
+	# VERSION_ID is mandatory and OS and ARCH go together or not at all; without a valid form there is no IDENTIFICATION
+	return undef unless length $vid;
 	my $s = "DXSpider:$vid";
-	if (defined $pc92_os || defined $pc92_arch) {
-		$s .= ':' . ($pc92_os // '');
-		$s .= ':' . $pc92_arch if defined $pc92_arch;
-	}
+	$s .= ":$pc92_os:$pc92_arch" if defined $pc92_os && defined $pc92_arch;
 	return $s;
 }
 

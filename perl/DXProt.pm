@@ -438,6 +438,18 @@ sub normal
 		return;
 	}
 
+	# PC92: the hop field as received on the wire must be H1-H99 or H01-H99; H0, H00, H099, H100 and
+	# anything else are discarded. This is checked before the local decrement below, which turns a
+	# received H1 into an internal H0.
+	if ($pcno == 92 && $self != $main::me) {
+		my $wh = $field[-1];
+		unless (@field > 1 && defined $wh && $wh =~ /\AH(?:[1-9]|0[1-9]|[1-9][0-9])\z/) {
+			DXHealth::protocol_reject_malformed($self->{call}, $pcno, $#field, $line);
+			_pc92_malformed_reject($self, \@field, 'invalid hops', defined $wh ? $wh : '');
+			return;
+		}
+	}
+
 	# check for and dump bad protocol messages
 	my $n = check($pcno, \@field);
 	if ($n) {
